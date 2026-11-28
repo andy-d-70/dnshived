@@ -89,7 +89,7 @@ func TestShadow_AgreesWithCentral(t *testing.T) {
 	off := exchangeVia(t, r, ci, c, clientPacket(t, dhcpserver.Discover, nil), nil)
 	exchangeVia(t, r, ci, c, clientPacket(t, dhcpserver.Request, map[uint8][]byte{54: {192, 168, 10, 1}, 50: off.YIAddr[:]}), nil)
 	s := ci.shadow.snapshot()
-	if s == nil || s.Requests != 2 || s.Compared != 2 || s.Matched != 2 || len(s.Differences) != 0 {
+	if s == nil || s.Requests != 2 || s.Compared != 2 || s.Matched != 2 || len(s.Differences) != 0 || s.Streak != 2 || s.LastDifference != nil {
 		t.Fatalf("both answers agree: %+v", s)
 	}
 }
@@ -98,6 +98,9 @@ func TestShadow_OptionDifference(t *testing.T) {
 	r, _, ci := newShadowRelay(t)
 	exchangeVia(t, r, ci, central(t), clientPacket(t, dhcpserver.Discover, nil), func(p *dhcpserver.Packet) { p.Options[42] = []byte{10, 0, 0, 1} })
 	s := ci.shadow.snapshot()
+	if s.Streak != 0 || s.LastDifference == nil {
+		t.Fatalf("a difference resets the streak: %+v", s)
+	}
 	if s.Matched != 0 || s.Differences["options"] != 1 || s.Options["42"] != 1 || len(s.Samples) != 1 || !strings.Contains(s.Samples[0].Detail, "42") {
 		t.Fatalf("an option only the central server sends is a difference: %+v", s)
 	}

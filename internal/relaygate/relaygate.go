@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"time"
@@ -90,3 +91,45 @@ func (c *Client) RevokeAll() error {
 	_, err := c.call(request{Command: "revoke-all"})
 	return err
 }
+
+// ShadowView is the part of a VLAN's shadow comparison the cutover check reads.
+type ShadowView struct {
+	Compared       uint64     `json:"compared"`
+	Streak         uint64     `json:"streak"`
+	LastDifference *time.Time `json:"last_difference,omitempty"`
+}
+
+// Shadows asks the relay for its status and returns the shadow comparison per client interface.
+func (c *Client) Shadows() (map[string]ShadowView, error) {
+	conn, err := net.DialTimeout("unix", c.Path, callTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("relay gate socket: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(callTimeout))
+	if err := json.NewEncoder(conn).Encode(request{Command: "status"}); err != nil {
+		return nil, fmt.Errorf("relay gate socket: send: %w", err)
+	}
+	var resp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+		VLANs map[string]struct {
+			Shadow *ShadowView `json:"shadow"`
+		} `json:"vlans"`
+	}
+	if err := json.NewDecoder(io.LimitReader(conn, maxStatusReply)).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("relay gate socket: reply: %w", err)
+	}
+	if !resp.OK {
+		return nil, errors.New(resp.Error)
+	}
+	out := make(map[string]ShadowView, len(resp.VLANs))
+	for name, v := range resp.VLANs {
+		if v.Shadow != nil {
+			out[name] = *v.Shadow
+		}
+	}
+	return out, nil
+}
+
+const maxStatusReply = 16 << 20

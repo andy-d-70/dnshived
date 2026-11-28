@@ -32,6 +32,13 @@ func LocalServeStatus(cluster config.Cluster, opts Options) map[string]string {
 	return out
 }
 
+// ServeCheck says why the scope cannot be answered by the relays' own server ("" = it can), leaving out the
+// multi-core lease replication condition the render checks live.
+func ServeCheck(cluster config.Cluster, name string) string {
+	_, why := serveScope(cluster, name, Options{LeaseSync: true})
+	return why
+}
+
 // serveScope converts one scope into the local server's configuration, from the same answer the central
 // dnsmasq gets. A scope it cannot convert faithfully keeps forwarding; why says the reason.
 func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.Scope, string) {

@@ -27,6 +27,10 @@ const AccessListVersion = "0.9.8.10~dev-10"
 // the release is higher.
 const OutageRulesVersion = "0.9.8.9~dev-3"
 
+// OwnDHCPVersion is the version every core member must run before a scope may move from dnsmasq to the relays'
+// own DHCP server. It is the first lab build that has it; the release is higher.
+const OwnDHCPVersion = "0.9.8.11~dev-3"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`

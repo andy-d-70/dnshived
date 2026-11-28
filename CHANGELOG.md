@@ -15,6 +15,7 @@
 
 **Internal**
 
+- Moving a scope from dnsmasq to the relays' own DHCP server is a guarded step: the change is refused unless every core runs a version that has the own server, the lease store is healthy, dnsmasq's leases have been copied and the shadow comparison on the serving core has agreed with dnsmasq many times in a row; each core reports these checks at `/api/v1/dhcp/cutover/<scope>`. Moving back is always allowed.
 - The web interface's lease lists, the Hosts page, the pool use and the client counts show the leases of the relays' own DHCP server next to dnsmasq's, and "Release" frees an address in either.
 - Clients of the relays' own DHCP server get their DNS names and reverse entries like dnsmasq's clients, on every core. Their leases are also pinned in dnsmasq's host list, so a scope that falls back to dnsmasq keeps every client's address.
 - Shadow mode: for every scope dnsmasq still answers, the relay works out the answer the cluster's own DHCP server would give and compares it with dnsmasq's, without sending anything. Differences (message type, address of a known client, each DHCP option) are counted per VLAN in the relay status with the latest examples, so a scope moves to the own server only once both agree.
