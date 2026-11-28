@@ -652,6 +652,18 @@ func (e *Engine) ProbeCancel(req ProbeRequest) {
 }
 
 // ReplRev is the replicated revision of a row the engine last saw (0 = none): the base of a write.
+// ClientKnown reports whether the client of p has a lease (in any state) or a reservation in its scope.
+func (e *Engine) ClientKnown(p *Packet, in Inbound) bool {
+	sc := e.scopeFor(p, in)
+	if sc == nil {
+		return false
+	}
+	if _, ok := sc.byClient[p.ClientKey()]; ok {
+		return true
+	}
+	return sc.reservationFor(p) != nil
+}
+
 func (e *Engine) ReplRev(id dnsstore.ID) uint64 { return e.replRev[id] }
 
 // ApplyRemote takes a lease the cluster committed (from another core or confirmed from this one) into the

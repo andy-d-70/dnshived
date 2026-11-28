@@ -81,6 +81,8 @@ type ExchangeIn struct {
 	Conflicts []dnsstore.ID `json:"conflicts,omitempty"`
 	Rows      []RemoteRow   `json:"rows,omitempty"`
 	Head      uint64        `json:"head"`
+	// After is the revision Rows start after (0 from older daemons: from the beginning).
+	After uint64 `json:"after,omitempty"`
 }
 
 // ExchangeOut is what the server hands back: its unconfirmed writes and the revision it holds.

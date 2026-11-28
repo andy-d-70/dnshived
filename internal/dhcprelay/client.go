@@ -82,6 +82,7 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	if r.serveLocally(ci, packet, now) {
 		return
 	}
+	shadowed := r.shadowDecode(ci, packet)
 
 	hops := packet[bootpHopsOffset]
 	if hops >= maxHops {
@@ -150,4 +151,5 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	}
 	r.metrics.requestsForwarded.Add(1)
 	ci.stats.requestsForwarded.Add(1)
+	r.shadowRequest(ci, shadowed, now)
 }

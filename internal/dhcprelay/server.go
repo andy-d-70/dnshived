@@ -65,6 +65,7 @@ func (r *Relay) handleServerReply(ci *clientInterface, packet []byte, from *net.
 	}
 
 	rewriteServerIdentifier(packet, ci.effectiveServerIdentifier())
+	r.shadowReply(ci, packet, time.Now())
 
 	dst := clientDestination(packet)
 

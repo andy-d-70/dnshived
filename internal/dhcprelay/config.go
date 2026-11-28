@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 
 	"dnshived/internal/access"
 	"dnshived/internal/dhcpserver"
@@ -53,6 +54,8 @@ type Config struct {
 	WatchOff     bool `json:"watch_off,omitempty"`
 	WatchGraceMS int  `json:"watch_grace_ms,omitempty"`
 	WatchMisses  int  `json:"watch_misses,omitempty"`
+
+	ShadowOff bool `json:"shadow_off,omitempty"`
 
 	// Flood report: 0 = default (4 requests per lease, burst 10, at least 60 per hour, suspicious over 3x and
 	// heavy over 20x the budget).
@@ -105,6 +108,10 @@ type ClientInterfaceConfig struct {
 
 	// Serve makes the relay answer this scope itself instead of forwarding it.
 	Serve *dhcpserver.Scope `json:"serve,omitempty"`
+
+	// Shadow lets the relay compute, next to the central server's answer, the answer its own server would give
+	// for this scope and compare both; it never sends anything. Ignored where Serve is set.
+	Shadow *dhcpserver.Scope `json:"shadow,omitempty"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -143,6 +150,11 @@ func (c *Config) Validate() error {
 	}
 	if c.WatchGraceMS < 0 || c.WatchMisses < 0 {
 		return fmt.Errorf("watch_grace_ms and watch_misses must not be negative")
+	}
+	if shadow := c.shadowConfig(); shadow != nil {
+		if err := shadow.Validate(); err != nil {
+			return fmt.Errorf("shadow: %w", err)
+		}
 	}
 	if serve := c.serveConfig(); serve != nil {
 		if err := serve.Validate(); err != nil {
@@ -228,12 +240,42 @@ func (c *Config) Validate() error {
 // serveConfig collects the locally served scopes; nil when there are none. Each scope is bound to its
 // interface and named like the relay's scope.
 func (c *Config) serveConfig() *dhcpserver.Config {
+	return c.scopesOf(func(ci ClientInterfaceConfig) *dhcpserver.Scope { return ci.Serve })
+}
+
+// shadowConfig collects the shadowed scopes (never ones served locally), with probing off; nil when there are
+// none or shadow_off is set.
+func (c *Config) shadowConfig() *dhcpserver.Config {
+	if c.ShadowOff {
+		return nil
+	}
+	out := c.scopesOf(func(ci ClientInterfaceConfig) *dhcpserver.Scope {
+		if ci.Serve != nil {
+			return nil
+		}
+		return ci.Shadow
+	})
+	if out != nil {
+		for i := range out.Scopes {
+			out.Scopes[i].Probe = dhcpserver.ProbeOff
+			out.Scopes[i].ProbeExempt = nil
+			for j := range out.Scopes[i].Reservations {
+				out.Scopes[i].Reservations[j].Probe = ""
+			}
+		}
+	}
+	return out
+}
+
+func (c *Config) scopesOf(pick func(ClientInterfaceConfig) *dhcpserver.Scope) *dhcpserver.Config {
 	var out dhcpserver.Config
 	for _, ci := range c.ClientInterfaces {
-		if ci.Serve == nil {
+		sc := pick(ci)
+		if sc == nil {
 			continue
 		}
-		s := *ci.Serve
+		s := *sc
+		s.Reservations = slices.Clone(sc.Reservations)
 		s.Name, s.Interface = ci.Scope, ci.Name
 		if s.Name == "" {
 			s.Name = ci.Name

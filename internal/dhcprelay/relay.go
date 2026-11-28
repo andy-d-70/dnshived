@@ -54,6 +54,7 @@ type clientInterface struct {
 
 	flood       *floodTracker
 	floodActive atomic.Bool
+	shadow      shadowStats
 }
 
 type metrics struct {
@@ -130,6 +131,7 @@ type Relay struct {
 	accessReport *access.Reporter
 
 	local      atomic.Pointer[localServing]
+	shadow     atomic.Pointer[shadowServing]
 	leaseStore *dhcpserver.LeaseStore
 
 	leaseSock     *unixsock.Server
@@ -328,6 +330,7 @@ func (r *Relay) Start() error {
 		}
 	}
 	r.applyLocal(r.cfg)
+	r.applyShadow(r.cfg)
 	r.applyLeaseSocket(r.cfg)
 
 	return nil
@@ -345,6 +348,7 @@ func (r *Relay) runGateChecks() {
 			r.gates.checkClock(now)
 			r.sweepWatches(now)
 			r.sweepFloods(now)
+			r.sweepShadow(now)
 		}
 	}
 }
@@ -490,6 +494,7 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 	r.applyAccess(newCfg)
 	r.cfg = newCfg
 	r.applyLocal(newCfg)
+	r.applyShadow(newCfg)
 	r.applyLeaseSocket(newCfg)
 	r.gates.applyConfig(newCfg.NodeID, newCfg.CoreCount)
 	keep := make(map[string]bool, len(newCfg.ClientInterfaces))
@@ -587,6 +592,7 @@ func (r *Relay) Stop() {
 		r.leaseSock.Close()
 	}
 	r.stopLocal()
+	r.shadow.Store(nil)
 	r.closeAll()
 	r.wg.Wait()
 	r.closeLeaseStore()

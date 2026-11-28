@@ -73,6 +73,9 @@ func RenderRelayConfigWith(cluster config.Cluster, serverAddr string, opts Optio
 		if sc.DHCPLocalServer {
 			ci.Serve, _ = serveScope(cluster, name, opts)
 		}
+		if ci.Serve == nil {
+			ci.Shadow, _ = serveScope(cluster, name, Options{LeaseSync: true})
+		}
 		cfg.ClientInterfaces = append(cfg.ClientInterfaces, ci)
 	}
 
@@ -115,6 +118,7 @@ func WriteRelayConfigWith(path string, cluster config.Cluster, serverAddr string
 			cfg.WatchOff = existing.WatchOff
 			cfg.WatchGraceMS = existing.WatchGraceMS
 			cfg.WatchMisses = existing.WatchMisses
+			cfg.ShadowOff = existing.ShadowOff
 			cfg.FloodOff = existing.FloodOff
 			cfg.FloodPerLease = existing.FloodPerLease
 			cfg.FloodBurst = existing.FloodBurst
