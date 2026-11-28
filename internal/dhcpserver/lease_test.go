@@ -96,3 +96,11 @@ func FuzzDecodeLease(f *testing.F) {
 		}
 	})
 }
+
+func TestLease_NeverExpiresRoundTrip(t *testing.T) {
+	l := Lease{Scope: "office", IP: [4]byte{10, 0, 10, 5}, ClientKey: "k", Start: 1, Expiry: NeverExpires, State: StateActive, LeaseSecs: 0xffffffff}
+	got, err := DecodeLease(l.Encode())
+	if err != nil || got.Expiry != NeverExpires || got.LeaseSecs != 0xffffffff {
+		t.Fatalf("an infinite lease survives the row format: %+v %v", got, err)
+	}
+}

@@ -5,6 +5,7 @@ package relayrender
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -42,9 +43,6 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 	if !ok {
 		return nil, "the scope is not complete (VIP, gateway, range)"
 	}
-	if len(ans.Options) > 0 {
-		return nil, "custom DHCP options are not supported by the local server yet"
-	}
 	lease, err := parseLeaseTime(ans.LeaseTime)
 	if err != nil {
 		return nil, err.Error()
@@ -56,7 +54,10 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 	out := &dhcpserver.Scope{
 		Name: name, Subnet: vip.Masked(), ServerID: vip.Addr(),
 		LeaseTime: dhcpserver.Duration(lease), MinLease: dhcpserver.Duration(dhcpserver.DefaultMinLease),
-		MaxLease: dhcpserver.Duration(max(lease, dhcpserver.DefaultMaxLease)),
+		MaxLease: dhcpserver.Duration(dhcpserver.DefaultMaxLease),
+	}
+	if out.LeaseTime != dhcpserver.InfiniteLease {
+		out.MaxLease = max(out.MaxLease, out.LeaseTime)
 	}
 	if out.RangeStart, err = netip.ParseAddr(ans.RangeStart); err != nil {
 		return nil, "the range start is not an address"
@@ -83,12 +84,35 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		out.Probe = dhcpserver.ProbeOff
 	}
 	out.Authoritative = sc.DHCPAuthoritative != nil && *sc.DHCPAuthoritative
+	seen := map[uint8]bool{}
+	for _, o := range ans.Options {
+		code, val, err := convertDnsmasqOption(o)
+		if err != nil {
+			return nil, fmt.Sprintf("DHCP option %q: %v", o, err)
+		}
+		if seen[code] {
+			return nil, fmt.Sprintf("DHCP option %d is set twice", code)
+		}
+		seen[code] = true
+		out.Options = append(out.Options, dhcpserver.ExtraOption{Code: code, Hex: hex.EncodeToString(val)})
+	}
 	for _, r := range sc.Reservations {
 		ip, err := netip.ParseAddr(r.IP)
 		if err != nil {
 			return nil, fmt.Sprintf("reservation %q has no valid address", r.IP)
 		}
-		out.Reservations = append(out.Reservations, dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip})
+		res := dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip}
+		if r.LeaseTime != "" {
+			d, err := parseLeaseTime(r.LeaseTime)
+			if err != nil {
+				return nil, fmt.Sprintf("reservation %q: %v", r.IP, err)
+			}
+			res.LeaseTime = dhcpserver.Duration(d)
+			if res.LeaseTime != dhcpserver.InfiniteLease {
+				out.MaxLease = max(out.MaxLease, res.LeaseTime)
+			}
+		}
+		out.Reservations = append(out.Reservations, res)
 	}
 	check := dhcpserver.Config{Scopes: []dhcpserver.Scope{*out}}
 	if err := check.Validate(); err != nil {
@@ -105,7 +129,7 @@ func floodInputs(cluster config.Cluster, name string) (int, int) {
 		return 0, 0
 	}
 	secs := 0
-	if d, err := parseLeaseTime(ans.LeaseTime); err == nil {
+	if d, err := parseLeaseTime(ans.LeaseTime); err == nil && d != time.Duration(dhcpserver.InfiniteLease) {
 		secs = int(d / time.Second)
 	}
 	pool := 0
@@ -124,8 +148,11 @@ func floodInputs(cluster config.Cluster, name string) (int, int) {
 // parseLeaseTime reads dnsmasq's lease time syntax: seconds, or a number with s, m, h, d or w.
 func parseLeaseTime(s string) (time.Duration, error) {
 	s = strings.TrimSpace(strings.ToLower(s))
-	if s == "" || s == "infinite" {
-		return 0, errors.New("an infinite or empty lease time is not supported by the local server")
+	if s == "infinite" {
+		return time.Duration(dhcpserver.InfiniteLease), nil
+	}
+	if s == "" {
+		return 0, errors.New("an empty lease time is not supported by the local server")
 	}
 	unit := time.Second
 	switch s[len(s)-1] {

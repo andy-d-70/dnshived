@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/netip"
 	"strings"
@@ -80,13 +81,21 @@ type ExtraOption struct {
 	Hex  string `json:"hex"`
 }
 
-// Duration reads "12h", "30m" and the like from JSON.
+// Duration reads "12h", "30m" and the like from JSON; "infinite" is InfiniteLease.
 type Duration time.Duration
+
+// InfiniteLease is a lease that never expires (RFC 2132 lease time 0xffffffff), allowed as a scope's or a
+// reservation's lease time outside the lease limits.
+const InfiniteLease = Duration(math.MaxInt64)
 
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var s string
 	if err := json.Unmarshal(b, &s); err != nil {
 		return fmt.Errorf("duration must be a string like \"12h\": %w", err)
+	}
+	if s == "infinite" {
+		*d = InfiniteLease
+		return nil
 	}
 	v, err := time.ParseDuration(s)
 	if err != nil {
@@ -96,7 +105,12 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-func (d Duration) MarshalJSON() ([]byte, error) { return json.Marshal(time.Duration(d).String()) }
+func (d Duration) MarshalJSON() ([]byte, error) {
+	if d == InfiniteLease {
+		return json.Marshal("infinite")
+	}
+	return json.Marshal(time.Duration(d).String())
+}
 
 // LoadConfig reads and validates a JSON configuration; unknown fields are refused.
 func LoadConfig(r io.Reader) (*Config, error) {
@@ -200,11 +214,11 @@ func (s *Scope) validateLeases() error {
 	if lo < floorLease || hi > ceilLease || lo > hi {
 		return fmt.Errorf("lease limits must satisfy %v <= min_lease <= max_lease <= %v", floorLease, ceilLease)
 	}
-	if lt := time.Duration(s.LeaseTime); lt < lo || lt > hi {
+	if lt := time.Duration(s.LeaseTime); s.LeaseTime != InfiniteLease && (lt < lo || lt > hi) {
 		return fmt.Errorf("lease_time %v is outside [%v, %v]", lt, lo, hi)
 	}
 	for _, r := range s.Reservations {
-		if lt := time.Duration(r.LeaseTime); lt != 0 && (lt < lo || lt > hi) {
+		if lt := time.Duration(r.LeaseTime); lt != 0 && r.LeaseTime != InfiniteLease && (lt < lo || lt > hi) {
 			return fmt.Errorf("reservation %v: lease_time %v is outside [%v, %v]", r.IP, lt, lo, hi)
 		}
 	}
@@ -253,18 +267,20 @@ func (s *Scope) validateReservations() error {
 }
 
 func validProbe(m string) bool {
-	return m == ProbeAuto || m == ProbeOff || m == ProbeARP || m == ProbeICMP
+	return m == ProbeAuto || m == ProbeOff || m == ProbeARP || m == ProbeICMP || m == ProbeBoth
 }
+
+func needsInterface(m string) bool { return m == ProbeARP || m == ProbeBoth }
 
 func (s *Scope) validateProbe() error {
 	if !validProbe(s.Probe) {
-		return fmt.Errorf("probe %q must be off, arp or icmp (empty: automatic)", s.Probe)
+		return fmt.Errorf("probe %q must be off, arp, icmp or both (empty: automatic)", s.Probe)
 	}
-	if s.Probe == ProbeARP && s.Interface == "" {
-		return errors.New("probe arp needs the scope's interface")
+	if needsInterface(s.Probe) && s.Interface == "" {
+		return fmt.Errorf("probe %s needs the scope's interface", s.Probe)
 	}
 	for _, r := range s.Reservations {
-		if !validProbe(r.Probe) || (r.Probe == ProbeARP && s.Interface == "") {
+		if !validProbe(r.Probe) || (needsInterface(r.Probe) && s.Interface == "") {
 			return fmt.Errorf("reservation %v: probe %q is not usable here", r.IP, r.Probe)
 		}
 	}

@@ -77,11 +77,16 @@ func TestServeScope_Refused(t *testing.T) {
 		why    string
 	}{
 		{name: "more than one core", mutate: func(_ *config.ScopeConfig, c *config.Cluster) { c.Peers = []string{"10.0.0.2:9443"} }, why: "more than one core"},
-		{name: "custom options", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
-			sc.DHCPOptions = []string{"option:ntp-server,10.0.0.1"}
-		}, why: "custom DHCP options"},
-		{name: "default options of the cluster", mutate: func(_ *config.ScopeConfig, c *config.Cluster) { c.DefaultDHCPOptions = []string{"42,10.0.0.1"} }, why: "custom DHCP options"},
-		{name: "infinite lease", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.DHCPLeaseTime = "infinite" }, why: "infinite"},
+		{name: "tagged option", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
+			sc.DHCPOptions = []string{"option:ntp-server,10.0.0.1", "tag:printers,42,10.0.0.2"}
+		}, why: "tags"},
+		{name: "default option the server sets", mutate: func(_ *config.ScopeConfig, c *config.Cluster) {
+			c.DefaultDHCPOptions = []string{"option:lease-time,3600"}
+		}, why: "option 51"},
+		{name: "option twice", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
+			sc.DHCPOptions = []string{"42,10.0.0.1", "option:ntp-server,10.0.0.2"}
+		}, why: "set twice"},
+		{name: "bad reservation lease", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Reservations[0].LeaseTime = "x" }, why: "reservation"},
 		{name: "incomplete scope", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Gateway = "" }, why: "not complete"},
 		{name: "DNS server name", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.ClientDNSServer = "dns.example" }, why: "not an address"},
 		{name: "reservation outside the subnet", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
@@ -126,7 +131,10 @@ func TestParseLeaseTime(t *testing.T) {
 			t.Errorf("parseLeaseTime(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	for _, bad := range []string{"", "infinite", "0", "h", "12x", "-5m", "99999999999"} {
+	if got, err := parseLeaseTime("infinite"); err != nil || got != time.Duration(dhcpserver.InfiniteLease) {
+		t.Errorf("parseLeaseTime(infinite) = %v, %v", got, err)
+	}
+	for _, bad := range []string{"", "0", "h", "12x", "-5m", "99999999999"} {
 		if _, err := parseLeaseTime(bad); err == nil {
 			t.Errorf("parseLeaseTime(%q) must fail", bad)
 		}
@@ -188,8 +196,51 @@ func TestRenderRelayConfig_FloodInputs(t *testing.T) {
 	if ci := cfg.ClientInterfaces[0]; ci.LeaseSecs != 12*3600 || ci.PoolSize != 101 {
 		t.Fatalf("every scope carries its lease time and pool size: %d s, %d", ci.LeaseSecs, ci.PoolSize)
 	}
-	inf := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.DHCPLeaseTime = "infinite"; sc.DHCPLocalServer = false })
+	inf := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
+		sc.DHCPLeaseTime = "infinite"
+		sc.DHCPLocalServer = false
+	})
 	if cfg, _ := RenderRelayConfig(inf, ""); cfg.ClientInterfaces[0].LeaseSecs != 0 {
 		t.Fatal("an infinite lease leaves the relay's default")
+	}
+}
+
+func TestServeScope_ConvertsOptions(t *testing.T) {
+	c := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
+		sc.DHCPOptions = []string{"option:ntp-server,10.0.0.1,10.0.0.2", "6,1.1.1.1", "252,http://wpad.corp.local/wpad.dat"}
+	})
+	s, why := serveScope(c, "office", Options{})
+	if s == nil {
+		t.Fatalf("refused: %s", why)
+	}
+	want := map[uint8]string{42: "0a0000010a000002", 6: "01010101", 252: "687474703a2f2f777061642e636f72702e6c6f63616c2f777061642e646174"}
+	if len(s.Options) != len(want) {
+		t.Fatalf("options %+v", s.Options)
+	}
+	for _, o := range s.Options {
+		if want[o.Code] != o.Hex {
+			t.Errorf("option %d = %s, want %s", o.Code, o.Hex, want[o.Code])
+		}
+	}
+	d := servingCluster(func(_ *config.ScopeConfig, cl *config.Cluster) {
+		cl.DefaultDHCPOptions = []string{"option:domain-search,corp.local"}
+	})
+	if s, why := serveScope(d, "office", Options{}); s == nil || len(s.Options) != 1 || s.Options[0].Code != 119 {
+		t.Fatalf("the cluster's default options are converted too: %v %q", s, why)
+	}
+}
+
+func TestServeScope_InfiniteLeases(t *testing.T) {
+	s, why := serveScope(servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.DHCPLeaseTime = "infinite" }), "office", Options{})
+	if s == nil || s.LeaseTime != dhcpserver.InfiniteLease || time.Duration(s.MaxLease) != dhcpserver.DefaultMaxLease {
+		t.Fatalf("an infinite scope lease is served, the limit for client requests stays: %v %q", s, why)
+	}
+	s, why = serveScope(servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Reservations[0].LeaseTime = "infinite" }), "office", Options{})
+	if s == nil || s.Reservations[0].LeaseTime != dhcpserver.InfiniteLease || time.Duration(s.LeaseTime) != 12*time.Hour {
+		t.Fatalf("the reservation gets its infinite lease, the scope keeps its own: %v %q", s, why)
+	}
+	s, _ = serveScope(servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Reservations[0].LeaseTime = "10d" }), "office", Options{})
+	if s == nil || time.Duration(s.Reservations[0].LeaseTime) != 240*time.Hour || time.Duration(s.MaxLease) != 240*time.Hour {
+		t.Fatalf("a long reservation lease raises the limit like a long scope lease: %v", s)
 	}
 }

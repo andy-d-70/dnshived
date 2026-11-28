@@ -269,6 +269,8 @@ added through the API needs no manual allowlist step. Consequence: an
 admin API token alone is enough to get a new scope's interface built;
 it is the same authority that writes `cluster.json`.
 
+The helper opens a second socket, `/run/dnshived/addr-probe.sock` (`root:dnshived-relay`, `0660`, peers checked by uid: root and `dnshived-relay` only). It accepts exactly one command, `probe-address`: an ARP probe (RFC 5227, sender `0.0.0.0`) or an ICMP echo for one address before the relay offers it. The interface must be one of the relay's client interfaces in `/etc/dnshived/relay.json` (never the management interface or a trunk); the address must be a host address inside one of that interface's own IPv4 networks and not one of its own addresses; the wait is clamped to 0.1–2 s; requests are rate-limited (50/s, burst 100) and at most 32 run at once. The relay never joins group `dnshived`, so it cannot reach any other helper command. The relay itself pings through an unprivileged ICMP socket where `net.ipv4.ping_group_range` allows it (the systemd default) and needs the helper only for ARP and as a fallback.
+
 `dnshived --emergency-close-gates` (`ExecStopPost=+`, run as root) asks
 the relay to revoke every scope over its gate socket. The relay's own
 authorization deadline closes a scope if that call does not arrive.
