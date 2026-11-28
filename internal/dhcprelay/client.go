@@ -29,6 +29,7 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	ci.stats.requestsSeen.Add(1)
 	now := time.Now()
 	if !r.gates.allows(ci.gate, now) {
+		r.watchRequest(ci, packet, now)
 		r.metrics.requestsDropped.Add(1)
 		r.metrics.gateClosedRequests.Add(1)
 		ci.stats.drop(dropGateClosed)
@@ -73,6 +74,10 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	if !ip4IsZero(packet[bootpGIAddrOffset:]) {
 		r.metrics.requestsDropped.Add(1)
 		ci.stats.drop(dropMalformed)
+		return
+	}
+
+	if r.serveLocally(ci, packet, now) {
 		return
 	}
 

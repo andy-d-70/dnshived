@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dnshived/internal/access"
+	"dnshived/internal/dhcpserver"
 	"dnshived/internal/unixsock"
 )
 
@@ -46,6 +47,10 @@ type clientInterface struct {
 
 	removing atomic.Bool
 	wg       sync.WaitGroup
+
+	watch       *watcher
+	watchActive atomic.Bool
+	hear        udpConn
 }
 
 type metrics struct {
@@ -120,6 +125,12 @@ type Relay struct {
 
 	access       atomic.Pointer[accessState]
 	accessReport *access.Reporter
+
+	local      atomic.Pointer[localServing]
+	leaseStore *dhcpserver.LeaseStore
+
+	leaseSock     *unixsock.Server
+	leaseSockPath string
 }
 
 type serverSocket struct{ udpConn }
@@ -246,6 +257,8 @@ func newClientInterface(ci ClientInterfaceConfig, cfg Config, tracked *atomic.In
 	cif.rateBurst.Store(int32(burst))
 	sid := resolveServerIdentifier(ci.ServerIdentifier, giaddr)
 	cif.serverIdentifier.Store(&sid)
+	cif.watch = newWatcher(time.Duration(cfg.WatchGraceMS)*time.Millisecond, cfg.WatchMisses)
+	cif.watchActive.Store(!cfg.WatchOff)
 	return cif, nil
 }
 
@@ -288,6 +301,7 @@ func (r *Relay) Start() error {
 			defer cif.wg.Done()
 			r.handleServerReplies(cif)
 		}()
+		r.startHear(cif)
 	}
 
 	r.wg.Add(1)
@@ -308,6 +322,8 @@ func (r *Relay) Start() error {
 			return fmt.Errorf("gate socket: %w", err)
 		}
 	}
+	r.applyLocal(r.cfg)
+	r.applyLeaseSocket(r.cfg)
 
 	return nil
 }
@@ -322,6 +338,7 @@ func (r *Relay) runGateChecks() {
 			return
 		case now := <-ticker.C:
 			r.gates.checkClock(now)
+			r.sweepWatches(now)
 		}
 	}
 }
@@ -451,6 +468,9 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 			log.Printf("[RELAY] reconfigure: %s rate limit changed to %d/s burst %d", cif.name, rate, burst)
 		}
 
+		cif.watch.setParams(time.Duration(newCfg.WatchGraceMS)*time.Millisecond, newCfg.WatchMisses)
+		cif.watchActive.Store(!newCfg.WatchOff)
+
 		newSid := resolveServerIdentifier(newCi.ServerIdentifier, cif.giaddr)
 		if !newSid.Equal(cif.effectiveServerIdentifier()) {
 			cif.serverIdentifier.Store(&newSid)
@@ -461,6 +481,8 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 	r.applyOptionalLimits(newCfg)
 	r.applyAccess(newCfg)
 	r.cfg = newCfg
+	r.applyLocal(newCfg)
+	r.applyLeaseSocket(newCfg)
 	r.gates.applyConfig(newCfg.NodeID, newCfg.CoreCount)
 	keep := make(map[string]bool, len(newCfg.ClientInterfaces))
 	for _, ci := range newCfg.ClientInterfaces {
@@ -484,6 +506,9 @@ func (r *Relay) removeClientInterface(cif *clientInterface) {
 	}
 	if cif.reply != nil {
 		cif.reply.Close()
+	}
+	if cif.hear != nil {
+		cif.hear.Close()
 	}
 	cif.wg.Wait()
 
@@ -532,6 +557,7 @@ func (r *Relay) addClientInterface(ci ClientInterfaceConfig, cfg Config) error {
 		defer cif.wg.Done()
 		r.handleServerReplies(cif)
 	}()
+	r.startHear(cif)
 
 	log.Printf("[RELAY] reconfigure: added client interface %s (giaddr %s, server %s)", ci.Name, cif.giaddr, cif.serverAddr)
 	return nil
@@ -549,8 +575,13 @@ func (r *Relay) Stop() {
 	if r.gateServer != nil {
 		r.gateServer.Close()
 	}
+	if r.leaseSock != nil {
+		r.leaseSock.Close()
+	}
+	r.stopLocal()
 	r.closeAll()
 	r.wg.Wait()
+	r.closeLeaseStore()
 }
 
 func (r *Relay) closeAll() {
@@ -565,6 +596,9 @@ func (r *Relay) closeAll() {
 		}
 		if cif.reply != nil {
 			cif.reply.Close()
+		}
+		if cif.hear != nil {
+			cif.hear.Close()
 		}
 	}
 }
