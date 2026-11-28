@@ -85,15 +85,24 @@ func (r *Relay) serveLeaseSync(conn net.Conn) {
 }
 
 func (r *Relay) leaseSync(in dhcpserver.ExchangeIn) LeaseSyncReply {
-	ls := r.local.Load()
-	if ls == nil {
+	ls, sh := r.local.Load(), r.shadow.Load()
+	if ls == nil && sh == nil {
 		return LeaseSyncReply{OK: true}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), exchangeTimeout)
-	defer cancel()
-	out, err := ls.srv.Exchange(ctx, in)
-	if err != nil {
-		return LeaseSyncReply{Error: err.Error()}
+	var out dhcpserver.ExchangeOut
+	if ls != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), exchangeTimeout)
+		defer cancel()
+		var err error
+		if out, err = ls.srv.Exchange(ctx, in); err != nil {
+			return LeaseSyncReply{Error: err.Error()}
+		}
+	}
+	if sh != nil {
+		have := sh.syncShadow(in)
+		if ls == nil || have < out.Have {
+			out.Have = have
+		}
 	}
 	return LeaseSyncReply{OK: true, Active: true, Out: out}
 }

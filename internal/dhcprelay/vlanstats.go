@@ -64,6 +64,7 @@ type VLANSnapshot struct {
 	Drops             map[string]int64 `json:"drops"`
 	Watch             *WatchSnapshot   `json:"watch,omitempty"`
 	Flood             *FloodSnapshot   `json:"flood,omitempty"`
+	Shadow            *ShadowSnapshot  `json:"shadow,omitempty"`
 }
 
 func (s *vlanStats) snapshot() VLANSnapshot {
@@ -94,6 +95,7 @@ func (r *Relay) VLANSnapshots() map[string]VLANSnapshot {
 		if ci.flood != nil {
 			snap.Flood = ci.flood.snapshot()
 		}
+		snap.Shadow = ci.shadow.snapshot()
 		out[ci.name] = snap
 	}
 	return out

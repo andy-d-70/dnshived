@@ -169,6 +169,7 @@ func TestWriteRelayConfig_KeepsWatchSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.WatchOff, c.WatchGraceMS, c.WatchMisses = true, 6000, 3
+	c.ShadowOff = true
 	c.FloodOff, c.FloodPerLease, c.FloodBurst, c.FloodFloorPerHour, c.FloodSuspect, c.FloodHeavy = true, 5, 11, 30, 4, 25
 	b, _ = json.Marshal(c)
 	if err := os.WriteFile(path, b, 0o640); err != nil {
@@ -182,6 +183,9 @@ func TestWriteRelayConfig_KeepsWatchSettings(t *testing.T) {
 	_ = json.Unmarshal(b, &got)
 	if !got.WatchOff || got.WatchGraceMS != 6000 || got.WatchMisses != 3 {
 		t.Fatalf("hand-set watch settings must survive a re-render: %+v", got)
+	}
+	if !got.ShadowOff {
+		t.Fatal("shadow_off survives a re-render")
 	}
 	if !got.FloodOff || got.FloodPerLease != 5 || got.FloodBurst != 11 || got.FloodFloorPerHour != 30 || got.FloodSuspect != 4 || got.FloodHeavy != 25 {
 		t.Fatalf("hand-set flood settings must survive a re-render: %+v", got)
@@ -242,5 +246,30 @@ func TestServeScope_InfiniteLeases(t *testing.T) {
 	s, _ = serveScope(servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Reservations[0].LeaseTime = "10d" }), "office", Options{})
 	if s == nil || time.Duration(s.Reservations[0].LeaseTime) != 240*time.Hour || time.Duration(s.MaxLease) != 240*time.Hour {
 		t.Fatalf("a long reservation lease raises the limit like a long scope lease: %v", s)
+	}
+}
+
+func TestRenderRelayConfig_Shadow(t *testing.T) {
+	off := servingCluster(func(sc *config.ScopeConfig, c *config.Cluster) {
+		sc.DHCPLocalServer = false
+		c.Peers = []string{"10.0.0.2:9443"}
+	})
+	cfg, err := RenderRelayConfig(off, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ci := cfg.ClientInterfaces[0]; ci.Serve != nil || ci.Shadow == nil {
+		t.Fatal("a forwarded, convertible scope is shadowed, on several cores too (the shadow sends nothing)")
+	}
+	cfg, _ = RenderRelayConfig(servingCluster(nil), "")
+	if ci := cfg.ClientInterfaces[0]; ci.Serve == nil || ci.Shadow != nil {
+		t.Fatal("a locally served scope is not shadowed")
+	}
+	tagged := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
+		sc.DHCPLocalServer = false
+		sc.DHCPOptions = []string{"tag:x,42,10.0.0.1"}
+	})
+	if cfg, _ := RenderRelayConfig(tagged, ""); cfg.ClientInterfaces[0].Shadow != nil {
+		t.Fatal("a scope the own server cannot answer is not shadowed")
 	}
 }

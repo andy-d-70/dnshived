@@ -249,7 +249,7 @@ func (l *leaseRuntime) syncLoop(ctx context.Context) {
 		v := l.store.View()
 		rows, head := leasesvc.Since(v, have, leaseRowsPerRound)
 		rows, head = committedOnly(rows, head, l.store.CommitIndex())
-		resp, err := l.callRelay(dhcpserver.ExchangeIn{Accepted: accepted, Conflicts: conflicts, Rows: rows, Head: head})
+		resp, err := l.callRelay(dhcpserver.ExchangeIn{Accepted: accepted, Conflicts: conflicts, Rows: rows, Head: head, After: have})
 		if err != nil || !resp.Active {
 			if err != nil {
 				l.noteErr(fmt.Errorf("lease sync with the relay: %w", err))
