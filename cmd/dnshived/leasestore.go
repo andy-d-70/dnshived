@@ -69,7 +69,8 @@ type leaseRuntime struct {
 	healthy      atomic.Bool
 	lastErr      atomic.Value
 
-	imp leaseImport
+	imp  leaseImport
+	held heldCache
 }
 
 type leaseProposeRequest struct {

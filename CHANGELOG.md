@@ -15,6 +15,7 @@
 
 **Internal**
 
+- The web interface's lease lists, the Hosts page, the pool use and the client counts show the leases of the relays' own DHCP server next to dnsmasq's, and "Release" frees an address in either.
 - Clients of the relays' own DHCP server get their DNS names and reverse entries like dnsmasq's clients, on every core. Their leases are also pinned in dnsmasq's host list, so a scope that falls back to dnsmasq keeps every client's address.
 - Shadow mode: for every scope dnsmasq still answers, the relay works out the answer the cluster's own DHCP server would give and compares it with dnsmasq's, without sending anything. Differences (message type, address of a known client, each DHCP option) are counted per VLAN in the relay status with the latest examples, so a scope moves to the own server only once both agree.
 - The leases dnsmasq hands out are copied into the replicated lease store as well (every core reads its own dnsmasq lease file), so a scope can later move from dnsmasq to the relays' own DHCP server without a client losing its address. The copy only adds and extends: it never removes a lease, never shortens one, and keeps a lease that collides with another client's as a conflict.
