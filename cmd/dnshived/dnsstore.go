@@ -121,7 +121,7 @@ func dnsStoreLeases(ag *agent.Agent) []dnsdata.LeaseName {
 	}
 	now := time.Now().Unix()
 	var out []dnsdata.LeaseName
-	for _, l := range ag.MergedDHCPLeaseSnapshot() {
+	for _, l := range ag.DHCPLeaseNames() {
 		if l.Hostname == "" || containsDot(l.Hostname) || (l.ExpiresAt != 0 && l.ExpiresAt < now) {
 			continue
 		}

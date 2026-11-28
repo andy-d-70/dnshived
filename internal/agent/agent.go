@@ -440,6 +440,11 @@ type Agent struct {
 	localDHCPLeases *leasesync.Store
 	peerDHCPLeases  *leasesync.Store
 
+	// storeDHCPLeases are the active leases of the replicated lease store (the relays' own DHCP server and
+	// the dnsmasq import), set by the daemon; not exchanged with peers, every core reads the store itself.
+	storeLeasesMu   sync.Mutex
+	storeDHCPLeases []leasesync.SyncedLease
+
 	leaseGapCounts map[string]map[string]int
 
 	// trunkLinkDown caches each configured physical trunk's own last-checked
@@ -1774,7 +1779,8 @@ func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err er
 	a.coreDNSDynamicHostsMu.Lock()
 	defer a.coreDNSDynamicHostsMu.Unlock()
 
-	entries := dynamicDNSHosts(a.allScopes(), a.globalDNSRecords, a.localDHCPLeases.Snapshot(), a.peerDHCPLeases.Snapshot())
+	local, peer := a.dhcpLeaseViews()
+	entries := dynamicDNSHosts(a.allScopes(), a.globalDNSRecords, local, peer)
 	text, err := dnscentralrender.RenderDynamicHosts(entries)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DNS dynamic hosts file: %w", err)
@@ -2101,7 +2107,8 @@ func (a *Agent) applyCoreDHCPHostsFile() (reloaded, throttled bool, err error) {
 	defer a.coreDHCPHostsMu.Unlock()
 
 	real := dhcpcentralrender.Reservations(config.Cluster{Scopes: a.allScopes()})
-	merged := mergeReservations(real, a.localDHCPLeases.Snapshot(), a.peerDHCPLeases.Snapshot())
+	local, peer := a.dhcpLeaseViews()
+	merged := mergeReservations(real, local, peer)
 	text, err := dhcpcentralrender.RenderHostsFile(merged)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DHCP hosts file: %w", err)

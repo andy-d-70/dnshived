@@ -186,6 +186,7 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 	l.drv.Start()
 	go l.syncLoop(context.Background())
 	go l.importLoop(context.Background())
+	go l.feedAgentLoop(context.Background())
 	loglevel.Infof("[LEASESTORE:START] lease store open at revision %d (voters %v)", st.View().Rev(), ids)
 }
 
