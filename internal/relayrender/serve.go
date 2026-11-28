@@ -43,7 +43,7 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 	if !ok {
 		return nil, "the scope is not complete (VIP, gateway, range)"
 	}
-	lease, err := parseLeaseTime(ans.LeaseTime)
+	lease, err := ParseLeaseTime(ans.LeaseTime)
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -103,7 +103,7 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		}
 		res := dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip}
 		if r.LeaseTime != "" {
-			d, err := parseLeaseTime(r.LeaseTime)
+			d, err := ParseLeaseTime(r.LeaseTime)
 			if err != nil {
 				return nil, fmt.Sprintf("reservation %q: %v", r.IP, err)
 			}
@@ -129,7 +129,7 @@ func floodInputs(cluster config.Cluster, name string) (int, int) {
 		return 0, 0
 	}
 	secs := 0
-	if d, err := parseLeaseTime(ans.LeaseTime); err == nil && d != time.Duration(dhcpserver.InfiniteLease) {
+	if d, err := ParseLeaseTime(ans.LeaseTime); err == nil && d != time.Duration(dhcpserver.InfiniteLease) {
 		secs = int(d / time.Second)
 	}
 	pool := 0
@@ -145,8 +145,8 @@ func floodInputs(cluster config.Cluster, name string) (int, int) {
 	return secs, pool
 }
 
-// parseLeaseTime reads dnsmasq's lease time syntax: seconds, or a number with s, m, h, d or w.
-func parseLeaseTime(s string) (time.Duration, error) {
+// ParseLeaseTime reads dnsmasq's lease time syntax: seconds, or a number with s, m, h, d or w.
+func ParseLeaseTime(s string) (time.Duration, error) {
 	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "infinite" {
 		return time.Duration(dhcpserver.InfiniteLease), nil

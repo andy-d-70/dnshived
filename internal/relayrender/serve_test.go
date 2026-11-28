@@ -127,16 +127,16 @@ func TestRenderRelayConfig_ServeOnlyWithSwitch(t *testing.T) {
 func TestParseLeaseTime(t *testing.T) {
 	tests := map[string]time.Duration{"3600": time.Hour, "45m": 45 * time.Minute, "12h": 12 * time.Hour, "2d": 48 * time.Hour, "1w": 7 * 24 * time.Hour, "90s": 90 * time.Second, " 24H ": 24 * time.Hour}
 	for in, want := range tests {
-		if got, err := parseLeaseTime(in); err != nil || got != want {
-			t.Errorf("parseLeaseTime(%q) = %v, %v; want %v", in, got, err, want)
+		if got, err := ParseLeaseTime(in); err != nil || got != want {
+			t.Errorf("ParseLeaseTime(%q) = %v, %v; want %v", in, got, err, want)
 		}
 	}
-	if got, err := parseLeaseTime("infinite"); err != nil || got != time.Duration(dhcpserver.InfiniteLease) {
-		t.Errorf("parseLeaseTime(infinite) = %v, %v", got, err)
+	if got, err := ParseLeaseTime("infinite"); err != nil || got != time.Duration(dhcpserver.InfiniteLease) {
+		t.Errorf("ParseLeaseTime(infinite) = %v, %v", got, err)
 	}
 	for _, bad := range []string{"", "0", "h", "12x", "-5m", "99999999999"} {
-		if _, err := parseLeaseTime(bad); err == nil {
-			t.Errorf("parseLeaseTime(%q) must fail", bad)
+		if _, err := ParseLeaseTime(bad); err == nil {
+			t.Errorf("ParseLeaseTime(%q) must fail", bad)
 		}
 	}
 }

@@ -68,6 +68,8 @@ type leaseRuntime struct {
 	leaderMissed time.Time
 	healthy      atomic.Bool
 	lastErr      atomic.Value
+
+	imp leaseImport
 }
 
 type leaseProposeRequest struct {
@@ -114,6 +116,7 @@ func leaseStoreStatus() map[string]any {
 		"conflicts":    l.store.View().CountOf(dhcpserver.RowConflict),
 		"healthy":      l.healthy.Load(),
 		"last_error":   errText,
+		"import":       l.importStatus(),
 	}
 }
 
@@ -182,6 +185,7 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 	leaseStore.Store(l)
 	l.drv.Start()
 	go l.syncLoop(context.Background())
+	go l.importLoop(context.Background())
 	loglevel.Infof("[LEASESTORE:START] lease store open at revision %d (voters %v)", st.View().Rev(), ids)
 }
 
