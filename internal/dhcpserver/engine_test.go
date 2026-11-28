@@ -686,8 +686,8 @@ func TestEngine_BroadcastOption(t *testing.T) {
 		t.Fatalf("option 28 must be the subnet's broadcast address, got %v", got)
 	}
 	p = decodeReply(t, e.Handle(req(Discover, macB, map[uint8][]byte{optParamList: {optRouter}}), office))
-	if _, ok := p.Options[optBroadcast]; ok {
-		t.Fatal("a client with a parameter list gets option 28 only when it asks for it")
+	if len(p.Options[optBroadcast]) != 4 || len(p.Options[optSubnetMask]) != 4 {
+		t.Fatal("mask and broadcast address are in every reply, asked for or not (as dnsmasq sends them)")
 	}
 }
 

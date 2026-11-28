@@ -473,7 +473,9 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 		r.setOption(optRebindTime, be32Bytes(uint32(uint64(secs)*7/8)))
 	}
 	echoRequired(p, r)
-	optional := map[uint8][]byte{optSubnetMask: sc.mask[:], optBroadcast: sc.bcastBytes[:]}
+	r.setOption(optSubnetMask, sc.mask[:])
+	r.setOption(optBroadcast, sc.bcastBytes[:])
+	optional := map[uint8][]byte{}
 	if len(sc.routers) > 0 {
 		optional[optRouter] = sc.routers
 	}
