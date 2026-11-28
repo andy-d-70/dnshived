@@ -62,6 +62,7 @@ type Server struct {
 	Prober Prober
 
 	exch    chan exchangeReq
+	reconf  chan reconfReq
 	outbox  map[dnsstore.ID]OutboxOp
 	held    map[dnsstore.ID]RemoteRow
 	haveRev uint64
@@ -94,6 +95,11 @@ type ExchangeOut struct {
 type exchangeReq struct {
 	in    ExchangeIn
 	reply chan exchangeResult
+}
+
+type reconfReq struct {
+	cfg   *Config
+	reply chan error
 }
 
 type exchangeResult struct {
@@ -157,7 +163,24 @@ func NewServer(eng *Engine, store *LeaseStore, listeners []Listener, now func() 
 	}
 	return &Server{eng: eng, store: store, listeners: listeners, now: now, in: make(chan inbound, inQueue),
 		events: make(chan probeEvent, maxProbes), probeSem: make(chan struct{}, maxProbes), Drain: defaultDrain,
-		exch: make(chan exchangeReq), outbox: map[dnsstore.ID]OutboxOp{}, held: map[dnsstore.ID]RemoteRow{}}
+		exch: make(chan exchangeReq), reconf: make(chan reconfReq), outbox: map[dnsstore.ID]OutboxOp{}, held: map[dnsstore.ID]RemoteRow{}}
+}
+
+// Reconfigure applies a new configuration inside the server loop (see Engine.Reconfigure); unchanged scopes keep
+// their state. Added scopes take their leases from the store.
+func (s *Server) Reconfigure(ctx context.Context, cfg *Config) error {
+	req := reconfReq{cfg: cfg, reply: make(chan error, 1)}
+	select {
+	case s.reconf <- req:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case err := <-req.reply:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // Exchange runs one sync round inside the server loop and waits for its result.
@@ -266,6 +289,12 @@ func (s *Server) loop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case req := <-s.reconf:
+			leases, err := s.store.Leases()
+			if err == nil {
+				err = s.eng.Reconfigure(req.cfg, leases)
+			}
+			req.reply <- err
 		case req := <-s.exch:
 			out, err := s.exchange(req.in)
 			req.reply <- exchangeResult{out: out, err: err}

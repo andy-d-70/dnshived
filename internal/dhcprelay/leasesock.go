@@ -94,7 +94,7 @@ func (r *Relay) leaseSync(in dhcpserver.ExchangeIn) LeaseSyncReply {
 		ctx, cancel := context.WithTimeout(context.Background(), exchangeTimeout)
 		defer cancel()
 		var err error
-		if out, err = ls.srv.Exchange(ctx, in); err != nil {
+		if out, err = ls.run.srv.Exchange(ctx, in); err != nil {
 			return LeaseSyncReply{Error: err.Error()}
 		}
 	}
