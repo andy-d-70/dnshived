@@ -54,6 +54,15 @@ type Config struct {
 	WatchGraceMS int  `json:"watch_grace_ms,omitempty"`
 	WatchMisses  int  `json:"watch_misses,omitempty"`
 
+	// Flood report: 0 = default (4 requests per lease, burst 10, at least 60 per hour, suspicious over 3x and
+	// heavy over 20x the budget).
+	FloodOff          bool `json:"flood_off,omitempty"`
+	FloodPerLease     int  `json:"flood_per_lease,omitempty"`
+	FloodBurst        int  `json:"flood_burst,omitempty"`
+	FloodFloorPerHour int  `json:"flood_floor_per_hour,omitempty"`
+	FloodSuspect      int  `json:"flood_suspect,omitempty"`
+	FloodHeavy        int  `json:"flood_heavy,omitempty"`
+
 	// ServeDir holds the lease store of the scopes this relay answers itself.
 	ServeDir string `json:"serve_dir,omitempty"`
 
@@ -84,6 +93,11 @@ type ClientInterfaceConfig struct {
 	// Scope is the scope whose authority gates this interface. Empty means the
 	// interface stays closed.
 	Scope string `json:"scope,omitempty"`
+
+	// LeaseSecs and PoolSize are the scope's lease time and number of pool addresses, for the flood report
+	// (0 = 12 h / no VLAN check).
+	LeaseSecs int `json:"lease_secs,omitempty"`
+	PoolSize  int `json:"pool_size,omitempty"`
 
 	// Network is the scope's subnet in CIDR form. The access list judges DHCP by the client's network, because a
 	// DHCP client has no source address yet.
@@ -121,6 +135,11 @@ func (c *Config) Validate() error {
 
 	if c.RateLimit < 0 {
 		return fmt.Errorf("rate_limit must not be negative")
+	}
+	for name, v := range map[string]int{"flood_per_lease": c.FloodPerLease, "flood_burst": c.FloodBurst, "flood_floor_per_hour": c.FloodFloorPerHour, "flood_suspect": c.FloodSuspect, "flood_heavy": c.FloodHeavy} {
+		if v < 0 || v > 1_000_000 {
+			return fmt.Errorf("%s must be between 0 (default) and 1000000", name)
+		}
 	}
 	if c.WatchGraceMS < 0 || c.WatchMisses < 0 {
 		return fmt.Errorf("watch_grace_ms and watch_misses must not be negative")

@@ -4,6 +4,7 @@
 package relayrender
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -94,6 +95,30 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		return nil, err.Error()
 	}
 	return &check.Scopes[0], ""
+}
+
+// floodInputs returns the scope's lease time in seconds and pool size for the relay's flood report; 0 where
+// unknown (infinite lease, incomplete scope).
+func floodInputs(cluster config.Cluster, name string) (int, int) {
+	ans, ok := dhcpcentralrender.ScopeAnswer(cluster, name)
+	if !ok {
+		return 0, 0
+	}
+	secs := 0
+	if d, err := parseLeaseTime(ans.LeaseTime); err == nil {
+		secs = int(d / time.Second)
+	}
+	pool := 0
+	start, err1 := netip.ParseAddr(ans.RangeStart)
+	end, err2 := netip.ParseAddr(ans.RangeEnd)
+	if err1 == nil && err2 == nil && start.Is4() && end.Is4() {
+		a, b := start.As4(), end.As4()
+		s, e := binary.BigEndian.Uint32(a[:]), binary.BigEndian.Uint32(b[:])
+		if e >= s {
+			pool = int(min(e-s+1, 1<<24))
+		}
+	}
+	return secs, pool
 }
 
 // parseLeaseTime reads dnsmasq's lease time syntax: seconds, or a number with s, m, h, d or w.

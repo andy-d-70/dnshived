@@ -107,6 +107,30 @@ type inbound struct {
 	scope   string
 	reply   func([]byte, Dest)
 	attempt int
+	share   *QueueShare
+}
+
+// QueueShare caps how many requests of one source (a VLAN) may wait in the server's input queue at once, so a
+// flood from one source cannot crowd out the others. Safe for concurrent use.
+type QueueShare struct {
+	limit int32
+	n     atomic.Int32
+}
+
+const minQueueShare = 16
+
+// NewQueueShare returns the share for one of sources sources: max(16, queue size / sources).
+func NewQueueShare(sources int) *QueueShare {
+	return &QueueShare{limit: int32(max(minQueueShare, inQueue/max(sources, 1)))}
+}
+
+// Queued is the number of this source's requests waiting in the queue.
+func (q *QueueShare) Queued() int { return int(q.n.Load()) }
+
+func (in inbound) dequeued() {
+	if in.share != nil {
+		in.share.n.Add(-1)
+	}
 }
 
 type probeEvent struct {
@@ -153,11 +177,25 @@ func (s *Server) Exchange(ctx context.Context, in ExchangeIn) (ExchangeOut, erro
 // Submit hands one request to the server from inside the process (the relay). reply gets the encoded reply
 // and its destination after the lease writes are durable. It never blocks; false means the queue is full.
 func (s *Server) Submit(packet []byte, scope string, reply func([]byte, Dest)) bool {
+	return s.SubmitShared(packet, scope, nil, reply)
+}
+
+// SubmitShared is Submit with the request counted against share (nil = no share) until the server takes it
+// off the queue; false when the share or the queue is full.
+func (s *Server) SubmitShared(packet []byte, scope string, share *QueueShare, reply func([]byte, Dest)) bool {
 	s.Stats.Received.Add(1)
+	if share != nil && share.n.Add(1) > share.limit {
+		share.n.Add(-1)
+		s.Stats.Overflow.Add(1)
+		return false
+	}
 	select {
-	case s.in <- inbound{b: slices.Clone(packet), l: -1, scope: scope, reply: reply}:
+	case s.in <- inbound{b: slices.Clone(packet), l: -1, scope: scope, reply: reply, share: share}:
 		return true
 	default:
+		if share != nil {
+			share.n.Add(-1)
+		}
 		s.Stats.Overflow.Add(1)
 		return false
 	}
@@ -239,11 +277,13 @@ func (s *Server) loop(ctx context.Context) error {
 				return err
 			}
 		case first := <-s.in:
+			first.dequeued()
 			batch := []inbound{first}
 		drain:
 			for len(batch) < s.Drain {
 				select {
 				case p := <-s.in:
+					p.dequeued()
 					batch = append(batch, p)
 				default:
 					break drain

@@ -51,6 +51,9 @@ type clientInterface struct {
 	watch       *watcher
 	watchActive atomic.Bool
 	hear        udpConn
+
+	flood       *floodTracker
+	floodActive atomic.Bool
 }
 
 type metrics struct {
@@ -259,6 +262,8 @@ func newClientInterface(ci ClientInterfaceConfig, cfg Config, tracked *atomic.In
 	cif.serverIdentifier.Store(&sid)
 	cif.watch = newWatcher(time.Duration(cfg.WatchGraceMS)*time.Millisecond, cfg.WatchMisses)
 	cif.watchActive.Store(!cfg.WatchOff)
+	cif.flood = newFloodTracker(floodParamsFor(cfg, ci))
+	cif.floodActive.Store(!cfg.FloodOff)
 	return cif, nil
 }
 
@@ -339,6 +344,7 @@ func (r *Relay) runGateChecks() {
 		case now := <-ticker.C:
 			r.gates.checkClock(now)
 			r.sweepWatches(now)
+			r.sweepFloods(now)
 		}
 	}
 }
@@ -470,6 +476,8 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 
 		cif.watch.setParams(time.Duration(newCfg.WatchGraceMS)*time.Millisecond, newCfg.WatchMisses)
 		cif.watchActive.Store(!newCfg.WatchOff)
+		cif.flood.setParams(floodParamsFor(newCfg, newCi))
+		cif.floodActive.Store(!newCfg.FloodOff)
 
 		newSid := resolveServerIdentifier(newCi.ServerIdentifier, cif.giaddr)
 		if !newSid.Equal(cif.effectiveServerIdentifier()) {
