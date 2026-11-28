@@ -69,6 +69,7 @@ func RenderRelayConfigWith(cluster config.Cluster, serverAddr string, opts Optio
 			Scope:            name,
 			Network:          network,
 		}
+		ci.LeaseSecs, ci.PoolSize = floodInputs(cluster, name)
 		if sc.DHCPLocalServer {
 			ci.Serve, _ = serveScope(cluster, name, opts)
 		}
@@ -114,6 +115,12 @@ func WriteRelayConfigWith(path string, cluster config.Cluster, serverAddr string
 			cfg.WatchOff = existing.WatchOff
 			cfg.WatchGraceMS = existing.WatchGraceMS
 			cfg.WatchMisses = existing.WatchMisses
+			cfg.FloodOff = existing.FloodOff
+			cfg.FloodPerLease = existing.FloodPerLease
+			cfg.FloodBurst = existing.FloodBurst
+			cfg.FloodFloorPerHour = existing.FloodFloorPerHour
+			cfg.FloodSuspect = existing.FloodSuspect
+			cfg.FloodHeavy = existing.FloodHeavy
 			existingByName := make(map[string]dhcprelay.ClientInterfaceConfig, len(existing.ClientInterfaces))
 			for _, ci := range existing.ClientInterfaces {
 				existingByName[ci.Name] = ci

@@ -86,6 +86,9 @@ func TestRelay_LocalServing(t *testing.T) {
 	if r.local.Load() == nil {
 		t.Fatal("local serving did not start")
 	}
+	if r.local.Load().shares[ci.scope] == nil {
+		t.Fatal("every locally served scope gets its own share of the server queue")
+	}
 	from := &net.UDPAddr{IP: net.IPv4zero, Port: 68}
 	r.handleClientRequest(ci, clientPacket(t, dhcpserver.Discover, nil), from)
 	w := waitWrite(t, ci.conn.(*fakeUDPConn), 1)

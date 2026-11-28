@@ -161,6 +161,7 @@ func TestWriteRelayConfig_KeepsWatchSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.WatchOff, c.WatchGraceMS, c.WatchMisses = true, 6000, 3
+	c.FloodOff, c.FloodPerLease, c.FloodBurst, c.FloodFloorPerHour, c.FloodSuspect, c.FloodHeavy = true, 5, 11, 30, 4, 25
 	b, _ = json.Marshal(c)
 	if err := os.WriteFile(path, b, 0o640); err != nil {
 		t.Fatal(err)
@@ -173,5 +174,22 @@ func TestWriteRelayConfig_KeepsWatchSettings(t *testing.T) {
 	_ = json.Unmarshal(b, &got)
 	if !got.WatchOff || got.WatchGraceMS != 6000 || got.WatchMisses != 3 {
 		t.Fatalf("hand-set watch settings must survive a re-render: %+v", got)
+	}
+	if !got.FloodOff || got.FloodPerLease != 5 || got.FloodBurst != 11 || got.FloodFloorPerHour != 30 || got.FloodSuspect != 4 || got.FloodHeavy != 25 {
+		t.Fatalf("hand-set flood settings must survive a re-render: %+v", got)
+	}
+}
+
+func TestRenderRelayConfig_FloodInputs(t *testing.T) {
+	cfg, err := RenderRelayConfig(servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.DHCPLocalServer = false }), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ci := cfg.ClientInterfaces[0]; ci.LeaseSecs != 12*3600 || ci.PoolSize != 101 {
+		t.Fatalf("every scope carries its lease time and pool size: %d s, %d", ci.LeaseSecs, ci.PoolSize)
+	}
+	inf := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) { sc.DHCPLeaseTime = "infinite"; sc.DHCPLocalServer = false })
+	if cfg, _ := RenderRelayConfig(inf, ""); cfg.ClientInterfaces[0].LeaseSecs != 0 {
+		t.Fatal("an infinite lease leaves the relay's default")
 	}
 }

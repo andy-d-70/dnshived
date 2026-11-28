@@ -556,3 +556,81 @@ func TestServer_OutboxCrashAtEveryIOPoint(t *testing.T) {
 		}
 	}
 }
+
+func TestServer_SubmitShared(t *testing.T) {
+	store, err := OpenLeaseStore(storeDir, faultfs.New(11), testKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	eng, err := NewEngine(testConfig(t), nil, func() time.Time { return t0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := NewServer(eng, store, nil, func() time.Time { return t0 })
+	pkt := encodeReq(t, req(Discover, macA, nil))
+	nop := func([]byte, Dest) {}
+	flood, other := NewQueueShare(100), NewQueueShare(100)
+	for i := range minQueueShare {
+		if !srv.SubmitShared(pkt, "office", flood, nop) {
+			t.Fatalf("request %d within the share refused", i)
+		}
+	}
+	if srv.SubmitShared(pkt, "office", flood, nop) {
+		t.Fatal("a source over its share must be refused")
+	}
+	if !srv.SubmitShared(pkt, "office", other, nop) {
+		t.Fatal("another source keeps its share while one floods")
+	}
+	if flood.Queued() != minQueueShare || srv.Stats.Overflow.Load() != 1 {
+		t.Fatalf("queued %d, overflow %d", flood.Queued(), srv.Stats.Overflow.Load())
+	}
+	big := NewQueueShare(0)
+	accepted := 0
+	for srv.SubmitShared(pkt, "office", big, nop) {
+		accepted++
+	}
+	if accepted != inQueue-minQueueShare-1 || big.Queued() != accepted {
+		t.Fatalf("a full queue must not leave the share counted: accepted %d, queued %d", accepted, big.Queued())
+	}
+	stop := runServer(t, srv)
+	defer stop()
+	deadline := time.Now().Add(5 * time.Second)
+	for flood.Queued()+other.Queued()+big.Queued() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("shares not released after the server took the requests: %d %d %d", flood.Queued(), other.Queued(), big.Queued())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !srv.SubmitShared(pkt, "office", flood, nop) {
+		t.Fatal("a released share accepts again")
+	}
+}
+
+func BenchmarkSubmit(b *testing.B) {
+	for _, shared := range []bool{false, true} {
+		b.Run(map[bool]string{false: "plain", true: "shared"}[shared], func(b *testing.B) {
+			srv := &Server{in: make(chan inbound, inQueue)}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				for in := range srv.in {
+					in.dequeued()
+				}
+			}()
+			var share *QueueShare
+			if shared {
+				share = &QueueShare{limit: inQueue}
+			}
+			pkt := make([]byte, 300)
+			nop := func([]byte, Dest) {}
+			b.ReportAllocs()
+			for b.Loop() {
+				for !srv.SubmitShared(pkt, "office", share, nop) {
+				}
+			}
+			close(srv.in)
+			<-done
+		})
+	}
+}

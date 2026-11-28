@@ -77,6 +77,8 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 		return
 	}
 
+	r.recordFlood(ci, packet, now)
+
 	if r.serveLocally(ci, packet, now) {
 		return
 	}

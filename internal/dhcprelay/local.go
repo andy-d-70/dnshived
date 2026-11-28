@@ -23,6 +23,7 @@ const DefaultServeDir = "/var/lib/dnshived-relay"
 type localServing struct {
 	srv    *dhcpserver.Server
 	scopes map[string]bool
+	shares map[string]*dhcpserver.QueueShare
 	sig    string
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -62,9 +63,11 @@ func (r *Relay) applyLocal(cfg Config) {
 	srv := dhcpserver.NewServer(eng, r.leaseStore, nil, time.Now)
 	srv.Prober = dhcpserver.NetProber{}
 	ctx, cancel := context.WithCancel(context.Background())
-	ls := &localServing{srv: srv, scopes: map[string]bool{}, sig: sig, cancel: cancel, done: make(chan struct{})}
+	ls := &localServing{srv: srv, scopes: map[string]bool{}, shares: map[string]*dhcpserver.QueueShare{}, sig: sig,
+		cancel: cancel, done: make(chan struct{})}
 	for _, s := range serve.Scopes {
 		ls.scopes[s.Name] = true
+		ls.shares[s.Name] = dhcpserver.NewQueueShare(len(serve.Scopes))
 	}
 	r.local.Store(ls)
 	go func() {
@@ -130,10 +133,11 @@ func (r *Relay) serveLocally(ci *clientInterface, packet []byte, now time.Time) 
 			return true
 		}
 	}
-	if !ls.srv.Submit(packet, ci.scope, func(b []byte, d dhcpserver.Dest) { r.deliverLocal(ci, b, d) }) {
+	if !ls.srv.SubmitShared(packet, ci.scope, ls.shares[ci.scope], func(b []byte, d dhcpserver.Dest) { r.deliverLocal(ci, b, d) }) {
 		r.metrics.requestsDropped.Add(1)
 		r.metrics.requestsPendingFull.Add(1)
 		ci.stats.drop(dropPendingFull)
+		r.logThrottled(throttleKey{"local_queue_full", ci.name}, "WARNING local DHCP server queue full for scope %s; dropping request on %s", ci.scope, ci.name)
 		return true
 	}
 	r.metrics.requestsForwarded.Add(1)
