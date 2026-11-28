@@ -1079,6 +1079,11 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"lines": lines})
 	})
 
+	cutoverRelay := &relaygate.Client{Path: relaygate.DefaultPath}
+	mux.HandleFunc("GET /api/v1/dhcp/cutover/{scope}", cutoverHandler(ag, observer, cutoverRelay))
+	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
+	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
+
 	mux.HandleFunc("GET /api/v1/leases/{scope}", func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
 		cfg := currentConfig.Load()

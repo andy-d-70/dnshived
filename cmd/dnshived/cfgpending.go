@@ -357,6 +357,8 @@ type commitRequest struct {
 	Author string `json:"author"`
 	// Mine commits only the items author staged; otherwise everything staged.
 	Mine bool `json:"mine"`
+	// ForceCutover lets a scope move to the relays' own DHCP server although the cutover checks fail.
+	ForceCutover bool `json:"force_cutover,omitempty"`
 }
 
 // handlePendingCommit commits staged items: each from the value it had when it was staged to its staged value, so an
@@ -390,6 +392,8 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 						if c, err = j.doc.Candidate(cand); err == nil {
 							if res := c.ValidateExtended(); !res.OK() {
 								err = fmt.Errorf("the committed configuration would not be valid: %v", res.Errors)
+							} else {
+								err = checkCutover(live, c, req.ForceCutover, req.Author)
 							}
 						}
 					}

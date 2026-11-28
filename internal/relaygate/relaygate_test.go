@@ -80,3 +80,22 @@ func TestMissingSocketIsAnError(t *testing.T) {
 		t.Fatal("no error for a missing socket")
 	}
 }
+
+func TestShadows(t *testing.T) {
+	path, seen := fakeRelay(t, `{"ok":true,"vlans":{"ens19.42":{"requests_seen":3,"shadow":{"compared":30,"streak":25,"last_difference":"2026-11-28T10:00:00Z"}},"ens19.43":{"requests_seen":1}}}`)
+	got, err := (&Client{Path: path}).Shadows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := got["ens19.42"]
+	if !ok || v.Compared != 30 || v.Streak != 25 || v.LastDifference == nil || len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	if (*seen)[0]["command"] != "status" {
+		t.Fatalf("asks for the status: %v", *seen)
+	}
+	bad, _ := fakeRelay(t, `{"ok":false,"error":"nope"}`)
+	if _, err := (&Client{Path: bad}).Shadows(); err == nil {
+		t.Fatal("a refusal is an error")
+	}
+}

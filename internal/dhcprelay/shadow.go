@@ -344,6 +344,8 @@ type shadowStats struct {
 	optCodes map[uint8]uint64
 	samples  []ShadowSample
 	lastWarn time.Time
+	streak   uint64
+	lastDiff time.Time
 }
 
 // ShadowSample is one recent difference.
@@ -365,6 +367,9 @@ type ShadowSnapshot struct {
 	Options     map[string]uint64 `json:"options,omitempty"`
 	Overflow    uint64            `json:"overflow,omitempty"`
 	Samples     []ShadowSample    `json:"samples,omitempty"`
+	// Streak counts the agreeing comparisons since the last difference.
+	Streak         uint64     `json:"streak"`
+	LastDifference *time.Time `json:"last_difference,omitempty"`
 }
 
 func (s *shadowStats) request(overflow bool) {
@@ -381,6 +386,9 @@ func (s *shadowStats) record(o shadowOutcome, now time.Time, ci *clientInterface
 	s.compared++
 	if o.kind == "" || o.info {
 		s.matched++
+		s.streak++
+	} else {
+		s.streak, s.lastDiff = 0, now
 	}
 	if o.kind != "" {
 		if s.kinds == nil {
@@ -418,7 +426,11 @@ func (s *shadowStats) snapshot() *ShadowSnapshot {
 		return nil
 	}
 	snap := &ShadowSnapshot{Requests: s.requests, Compared: s.compared, Matched: s.matched, Overflow: s.overflow,
-		Samples: slices.Clone(s.samples)}
+		Samples: slices.Clone(s.samples), Streak: s.streak}
+	if !s.lastDiff.IsZero() {
+		t := s.lastDiff
+		snap.LastDifference = &t
+	}
 	if len(s.kinds) > 0 {
 		snap.Differences = maps.Clone(s.kinds)
 	}
