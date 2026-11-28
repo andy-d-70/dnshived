@@ -267,3 +267,18 @@ func TestRenderReservations_ClientID(t *testing.T) {
 		}
 	}
 }
+
+func TestRenderReservations_LeaseTime(t *testing.T) {
+	text, err := RenderReservations([]config.Reservation{
+		{MAC: "aa:bb:cc:dd:ee:ff", IP: "192.168.100.50", LeaseTime: "infinite"},
+		{MAC: "11:22:33:44:55:66", IP: "192.168.100.51", Hostname: "printer", LeaseTime: "2d"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"dhcp-host=aa:bb:cc:dd:ee:ff,192.168.100.50,infinite\n", "dhcp-host=11:22:33:44:55:66,192.168.100.51,printer,2d\n"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}

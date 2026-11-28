@@ -47,6 +47,7 @@ const (
 	optPad          = 0
 	optSubnetMask   = 1
 	optRouter       = 3
+	optBroadcast    = 28
 	optDNS          = 6
 	optHostname     = 12
 	optDomainName   = 15

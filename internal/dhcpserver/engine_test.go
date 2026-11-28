@@ -678,3 +678,64 @@ func TestEngine_ApplyRemote(t *testing.T) {
 	}
 	e.ApplyRemote(Lease{Scope: "elsewhere", IP: [4]byte{1, 2, 3, 4}, State: StateActive}, 3)
 }
+
+func TestEngine_BroadcastOption(t *testing.T) {
+	e, _ := newTestEngine(t, nil)
+	p := decodeReply(t, e.Handle(req(Discover, macA, map[uint8][]byte{optParamList: {optBroadcast}}), office))
+	if got := p.Options[optBroadcast]; len(got) != 4 || got[3] != 255 {
+		t.Fatalf("option 28 must be the subnet's broadcast address, got %v", got)
+	}
+	p = decodeReply(t, e.Handle(req(Discover, macB, map[uint8][]byte{optParamList: {optRouter}}), office))
+	if _, ok := p.Options[optBroadcast]; ok {
+		t.Fatal("a client with a parameter list gets option 28 only when it asks for it")
+	}
+}
+
+func leaseOf(t *testing.T, res Result) Lease {
+	t.Helper()
+	for _, op := range res.Ops {
+		if op.Type == rowLease {
+			l, err := DecodeLease(op.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}
+	}
+	t.Fatal("no lease row written")
+	return Lease{}
+}
+
+func TestEngine_InfiniteLease(t *testing.T) {
+	e, clk := newTestEngine(t, func(c *Config) { c.Scopes[0].LeaseTime = InfiniteLease })
+	ack, res := dora(t, e, macA, nil)
+	if got := binary.BigEndian.Uint32(ack.Options[optLeaseTime]); got != 0xffffffff {
+		t.Fatalf("an infinite lease is sent as 0xffffffff (RFC 2132), got %d", got)
+	}
+	if _, t1 := ack.Options[optRenewalTime]; t1 {
+		t.Fatal("no T1 for an infinite lease")
+	}
+	if _, t2 := ack.Options[optRebindTime]; t2 {
+		t.Fatal("no T2 for an infinite lease")
+	}
+	l := leaseOf(t, res)
+	if l.Expiry != NeverExpires || !l.Held(clk.now().AddDate(100, 0, 0).UnixMilli()) {
+		t.Fatalf("an infinite lease never expires: expiry %d", l.Expiry)
+	}
+	ack, _ = dora(t, e, macB, map[uint8][]byte{optLeaseTime: be32Bytes(3600)})
+	if got := binary.BigEndian.Uint32(ack.Options[optLeaseTime]); got != 3600 {
+		t.Fatalf("a client asking for a shorter lease gets it: %d", got)
+	}
+}
+
+func TestEngine_InfiniteReservation(t *testing.T) {
+	e, _ := newTestEngine(t, func(c *Config) { c.Scopes[0].Reservations[0].LeaseTime = InfiniteLease })
+	ack, _ := dora(t, e, macRes, nil)
+	if got := binary.BigEndian.Uint32(ack.Options[optLeaseTime]); got != 0xffffffff || ack.YIAddr != [4]byte{10, 0, 10, 50} {
+		t.Fatalf("the reservation gets its infinite lease: %d for %v", got, ack.YIAddr)
+	}
+	ack, _ = dora(t, e, macA, nil)
+	if got := binary.BigEndian.Uint32(ack.Options[optLeaseTime]); got != uint32(DefaultLeaseTime/time.Second) {
+		t.Fatalf("other clients keep the scope's lease: %d", got)
+	}
+}

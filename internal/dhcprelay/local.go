@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/dhcpserver"
 	"dnshived/internal/dnsstore/vfs"
 )
@@ -61,7 +62,7 @@ func (r *Relay) applyLocal(cfg Config) {
 		return
 	}
 	srv := dhcpserver.NewServer(eng, r.leaseStore, nil, time.Now)
-	srv.Prober = dhcpserver.NetProber{}
+	srv.Prober = dhcpserver.NetProber{Privileged: addrprobe.Client{Path: addrprobe.DefaultSocket}}
 	ctx, cancel := context.WithCancel(context.Background())
 	ls := &localServing{srv: srv, scopes: map[string]bool{}, shares: map[string]*dhcpserver.QueueShare{}, sig: sig,
 		cancel: cancel, done: make(chan struct{})}

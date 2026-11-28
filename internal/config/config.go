@@ -250,6 +250,8 @@ type Reservation struct {
 	// ID names the reservation independent of its MAC address, which can change (a replaced NIC, a randomised
 	// address). New reservations get one; older ones have none and are identified by their MAC.
 	ID string `json:"id,omitempty"`
+	// LeaseTime overrides the scope's lease time for this client, in dnsmasq syntax or "infinite".
+	LeaseTime string `json:"lease_time,omitempty"`
 }
 
 var reservationIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -634,6 +636,9 @@ func validateReservations(reservations []Reservation, errPrefix string) error {
 		}
 		if res.ClientID != "" && !reservationClientIDRe.MatchString(res.ClientID) {
 			return fmt.Errorf("%s: reservations[%d]: client_id %q must be up to 32 lowercase hex bytes like 01:aa:bb", errPrefix, i, res.ClientID)
+		}
+		if res.LeaseTime != "" && res.LeaseTime != "infinite" && !dhcpLeaseTimePattern.MatchString(res.LeaseTime) {
+			return fmt.Errorf("%s: reservations[%d]: lease_time %q is not a valid duration (a number optionally suffixed with s/m/h/d, or \"infinite\")", errPrefix, i, res.LeaseTime)
 		}
 		if res.ID != "" && !reservationIDRe.MatchString(res.ID) {
 			return fmt.Errorf("%s: reservations[%d]: id %q must be 1 to 40 lowercase letters, digits or hyphens", errPrefix, i, res.ID)

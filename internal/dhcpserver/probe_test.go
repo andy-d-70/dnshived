@@ -5,72 +5,15 @@ package dhcpserver
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"net/netip"
+	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"dnshived/internal/addrprobe"
 )
-
-var probeMAC = [6]byte{2, 0, 0, 0, 0, 1}
-
-func TestArpProbeFrame(t *testing.T) {
-	b := arpProbeFrame(probeMAC, [4]byte{10, 0, 10, 100})
-	if len(b) != arpLen || binary.BigEndian.Uint16(b[6:8]) != 1 {
-		t.Fatal("must be an ARP request")
-	}
-	if [4]byte(b[14:18]) != [4]byte{} {
-		t.Fatal("an RFC 5227 probe has sender address 0.0.0.0")
-	}
-	if [4]byte(b[24:28]) != [4]byte{10, 0, 10, 100} || [6]byte(b[8:14]) != probeMAC {
-		t.Fatal("target address or sender MAC wrong")
-	}
-}
-
-func TestArpClaims(t *testing.T) {
-	ip := [4]byte{10, 0, 10, 100}
-	other := [6]byte{2, 0, 0, 0, 0, 9}
-	frame := func(oper uint16, sha [6]byte, spa, tpa [4]byte) []byte {
-		b := arpProbeFrame(sha, tpa)
-		binary.BigEndian.PutUint16(b[6:8], oper)
-		copy(b[14:18], spa[:])
-		return b
-	}
-	tests := []struct {
-		name string
-		in   []byte
-		want bool
-	}{
-		{name: "reply from the address", in: frame(2, other, ip, [4]byte{}), want: true},
-		{name: "request sent by the address", in: frame(1, other, ip, [4]byte{10, 0, 10, 1}), want: true},
-		{name: "another host probing the same address", in: frame(1, other, [4]byte{}, ip), want: true},
-		{name: "our own probe echoed", in: frame(1, probeMAC, [4]byte{}, ip), want: false},
-		{name: "unrelated address", in: frame(2, other, [4]byte{10, 0, 10, 5}, [4]byte{}), want: false},
-		{name: "short", in: []byte{0, 1}, want: false},
-		{name: "not IPv4 over Ethernet", in: func() []byte { b := frame(2, other, ip, [4]byte{}); b[5] = 16; return b }(), want: false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := arpClaims(tt.in, probeMAC, ip); got != tt.want {
-				t.Fatalf("got %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestIcmpEcho(t *testing.T) {
-	b := icmpEcho(0x1234, 7)
-	if icmpChecksum(b) != 0 {
-		t.Fatal("a packet with its checksum must sum to zero")
-	}
-	reply := append([]byte(nil), b...)
-	reply[0] = icmpEchoReply
-	if !isEchoReply(reply, 0x1234, 7) || isEchoReply(reply, 0x1234, 8) || isEchoReply(b, 0x1234, 7) || isEchoReply(reply[:4], 0x1234, 7) {
-		t.Fatal("echo reply matching is wrong")
-	}
-	if icmpChecksum([]byte{0xff}) != ^uint16(0xff00) {
-		t.Fatal("odd length is padded with a zero byte")
-	}
-}
 
 func TestNetProber_UnknownMethod(t *testing.T) {
 	if _, err := (NetProber{}).Probe(context.Background(), "smoke", "", [4]byte{}); err == nil {
@@ -93,6 +36,8 @@ func TestScope_validateProbe(t *testing.T) {
 		{name: "icmp without interface", mutate: func(s *Scope) { s.Probe = ProbeICMP }, ok: true},
 		{name: "arp needs an interface", mutate: func(s *Scope) { s.Probe = ProbeARP }},
 		{name: "arp with interface", mutate: func(s *Scope) { s.Probe, s.Interface = ProbeARP, "eth1" }, ok: true},
+		{name: "both needs an interface", mutate: func(s *Scope) { s.Probe = ProbeBoth }},
+		{name: "both with interface", mutate: func(s *Scope) { s.Probe, s.Interface = ProbeBoth, "eth1" }, ok: true},
 		{name: "unknown method", mutate: func(s *Scope) { s.Probe = "ping" }},
 		{name: "exempt MAC and client id", mutate: func(s *Scope) { s.ProbeExempt = []string{"AA:BB:CC:DD:EE:FF", "01aabb"} }, ok: true},
 		{name: "exempt garbage", mutate: func(s *Scope) { s.ProbeExempt = []string{"not-a-key"} }},
@@ -123,7 +68,7 @@ func TestScope_validateProbe(t *testing.T) {
 func TestNetProber_ICMPLoopback(t *testing.T) {
 	inUse, err := (NetProber{}).Probe(context.Background(), ProbeICMP, "", [4]byte{127, 0, 0, 1})
 	if err != nil {
-		t.Skipf("raw ICMP socket not available here (needs CAP_NET_RAW): %v", err)
+		t.Skipf("ICMP not available here: %v", err)
 	}
 	if !inUse {
 		t.Fatal("127.0.0.1 answers ping and must count as in use")
@@ -133,5 +78,71 @@ func TestNetProber_ICMPLoopback(t *testing.T) {
 func TestNetProber_ARPNoInterface(t *testing.T) {
 	if _, err := (NetProber{}).Probe(context.Background(), ProbeARP, "does-not-exist0", [4]byte{10, 0, 0, 1}); err == nil {
 		t.Fatal("a missing interface is an error, never a silent 'free'")
+	}
+}
+
+type fakePrivileged struct {
+	inUse bool
+	err   error
+	delay time.Duration
+	calls []string
+	mu    sync.Mutex
+}
+
+func (f *fakePrivileged) Probe(ctx context.Context, method, _ string, _ [4]byte) (bool, error) {
+	f.mu.Lock()
+	f.calls = append(f.calls, method)
+	f.mu.Unlock()
+	select {
+	case <-time.After(f.delay):
+		return f.inUse, f.err
+	case <-ctx.Done():
+		return false, ctx.Err()
+	}
+}
+
+func TestNetProber_ARPGoesToPrivileged(t *testing.T) {
+	f := &fakePrivileged{inUse: true}
+	inUse, err := (NetProber{Privileged: f}).Probe(context.Background(), ProbeARP, "ens19.42", [4]byte{10, 0, 0, 5})
+	if err != nil || !inUse || len(f.calls) != 1 || f.calls[0] != ProbeARP {
+		t.Fatalf("ARP is asked of the privileged side: %v %v %v", inUse, err, f.calls)
+	}
+}
+
+func TestNetProber_BothFirstClaimWins(t *testing.T) {
+	f := &fakePrivileged{inUse: true, delay: 20 * time.Millisecond}
+	start := time.Now()
+	inUse, err := (NetProber{Privileged: f, Timeout: 2 * time.Second}).Probe(context.Background(), ProbeBoth, "ens19.42", [4]byte{192, 0, 2, 1})
+	if err != nil || !inUse || time.Since(start) > time.Second {
+		t.Fatalf("an ARP claim decides without waiting for the ping timeout: %v %v after %s", inUse, err, time.Since(start))
+	}
+	inUse, err = (NetProber{Privileged: &fakePrivileged{}, Timeout: time.Second}).Probe(context.Background(), ProbeBoth, "ens19.42", [4]byte{127, 0, 0, 1})
+	if errors.Is(err, addrprobe.ErrICMPNotPermitted) {
+		t.Skip("no unprivileged ICMP here")
+	}
+	if !inUse {
+		t.Fatalf("a ping answer decides although ARP saw nothing: %v", err)
+	}
+}
+
+func TestNetProber_BothReportsFailedCheck(t *testing.T) {
+	f := &fakePrivileged{err: errors.New("helper down")}
+	inUse, err := (NetProber{Privileged: f, Timeout: 100 * time.Millisecond}).Probe(context.Background(), ProbeBoth, "ens19.42", [4]byte{192, 0, 2, 1})
+	if inUse || err == nil || !strings.Contains(err.Error(), "helper down") {
+		t.Fatalf("a failed ARP check is reported, never hidden behind a quiet ping: %v %v", inUse, err)
+	}
+}
+
+func TestEngine_AutomaticProbeIsBoth(t *testing.T) {
+	for _, tc := range []struct{ iface, want string }{{"ens19.42", ProbeBoth}, {"", ProbeICMP}} {
+		c := testConfig(t)
+		c.Scopes[0].Interface, c.Scopes[0].Probe = tc.iface, ProbeAuto
+		e, err := NewEngine(c, nil, time.Now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := e.byName[c.Scopes[0].Name].probe; got != tc.want {
+			t.Errorf("interface %q: automatic probe = %q, want %q", tc.iface, got, tc.want)
+		}
 	}
 }

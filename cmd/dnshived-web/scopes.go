@@ -1157,6 +1157,17 @@ func reservationExists(sc config.ScopeConfig, mac string) bool {
 	return false
 }
 
+// keepReservationFields copies the fields the reservation form does not edit from the stored reservation with
+// the same MAC, so an edit never drops them.
+func keepReservationFields(stored []config.Reservation, res config.Reservation) config.Reservation {
+	for _, old := range stored {
+		if strings.EqualFold(old.MAC, res.MAC) {
+			res.ClientID, res.Names, res.ID, res.LeaseTime = old.ClientID, old.Names, old.ID, old.LeaseTime
+		}
+	}
+	return res
+}
+
 func upsertReservation(reservations []config.Reservation, res config.Reservation) []config.Reservation {
 	for i, r := range reservations {
 		if strings.EqualFold(r.MAC, res.MAC) {
@@ -1240,12 +1251,7 @@ func promoteLeaseFormHandler(ref *configRef) http.HandlerFunc {
 			http.Error(w, "reservation not staged: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		res := config.Reservation{MAC: mac, IP: ip, Hostname: hostname}
-		for _, old := range sc.Reservations {
-			if strings.EqualFold(old.MAC, mac) {
-				res.ClientID, res.Names, res.ID = old.ClientID, old.Names, old.ID
-			}
-		}
+		res := keepReservationFields(sc.Reservations, config.Reservation{MAC: mac, IP: ip, Hostname: hostname})
 		if res.ID == "" && !reservationExists(sc, mac) {
 			res.ID = config.NewReservationID()
 		}

@@ -2146,3 +2146,15 @@ func TestReservationID_ValidationAndKey(t *testing.T) {
 		t.Error("ids must differ")
 	}
 }
+
+func TestReservations_LeaseTime(t *testing.T) {
+	for lt, ok := range map[string]bool{"infinite": true, "12h": true, "3600": true, "7d": true, "forever": false, "12h\nlisten-address=0.0.0.0": false, "-1": false} {
+		cfg := validBase()
+		office := cfg["scopes"].(map[string]interface{})["office"].(map[string]interface{})
+		office["reservations"] = []map[string]interface{}{{"mac": "aa:bb:cc:dd:ee:ff", "ip": "192.168.100.50", "lease_time": lt}}
+		_, err := Load(writeConfig(t, cfg))
+		if (err == nil) != ok {
+			t.Errorf("lease_time %q: err %v, want accepted=%v", lt, err, ok)
+		}
+	}
+}

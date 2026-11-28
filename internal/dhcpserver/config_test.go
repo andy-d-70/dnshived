@@ -4,6 +4,7 @@
 package dhcpserver
 
 import (
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"strings"
@@ -122,5 +123,27 @@ func TestDuration_JSON(t *testing.T) {
 	b, err := Duration(time.Hour).MarshalJSON()
 	if err != nil || string(b) != `"1h0m0s"` {
 		t.Fatalf("marshal: %s %v", b, err)
+	}
+}
+
+func TestConfig_InfiniteLease(t *testing.T) {
+	c, err := LoadConfig(strings.NewReader(strings.Replace(sampleConfig, `"lease_time":"24h"`, `"lease_time":"infinite"`, 1)))
+	if err != nil {
+		t.Fatalf("an infinite reservation lease is allowed outside the limits: %v", err)
+	}
+	if c.Scopes[0].Reservations[0].LeaseTime != InfiniteLease {
+		t.Fatal("infinite not read")
+	}
+	b, _ := json.Marshal(c.Scopes[0].Reservations[0].LeaseTime)
+	if string(b) != `"infinite"` {
+		t.Fatalf("written back as %s", b)
+	}
+	c.Scopes[0].LeaseTime = InfiniteLease
+	if err := c.Validate(); err != nil {
+		t.Fatalf("an infinite scope lease is allowed: %v", err)
+	}
+	c.Scopes[0].LeaseTime = Duration(30 * 24 * time.Hour)
+	if err := c.Validate(); err == nil {
+		t.Fatal("a finite lease above the limit stays refused")
 	}
 }

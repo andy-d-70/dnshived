@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/cliguard"
 	"dnshived/internal/ifname"
 	"dnshived/internal/instlock"
@@ -283,11 +284,15 @@ func main() {
 	go srv.Serve(handleConn, func(_ unixsock.Peer, err error) {
 		log.Printf("[HELPER:DENY] peer not allowed: %v", err)
 	})
+	probeSrv := startProbeSocket(addrprobe.DefaultSocket)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	log.Printf("[HELPER] shutting down, draining in-flight requests")
+	if probeSrv != nil {
+		probeSrv.Close()
+	}
 	if left := srv.Close(); left > 0 {
 		log.Printf("[HELPER:WARN] drain timeout reached, exiting with %d request(s) still in flight", left)
 	}

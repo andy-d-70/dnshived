@@ -62,6 +62,7 @@ type scope struct {
 	network, bcast     uint32
 	start, end         uint32
 	mask               [4]byte
+	bcastBytes         [4]byte
 	serverID           [4]byte
 	excluded           map[uint32]bool
 	resByIP            map[uint32]*Reservation
@@ -133,7 +134,7 @@ func newScope(c Scope) (*scope, error) {
 	network, bcast := subnetBounds(c.Subnet)
 	sc := &scope{
 		cfg: c, network: network, bcast: bcast, start: u32(c.RangeStart), end: u32(c.RangeEnd),
-		mask: fromU32(^uint32(0) << (32 - c.Subnet.Bits())), serverID: c.ServerID.As4(),
+		mask: fromU32(^uint32(0) << (32 - c.Subnet.Bits())), bcastBytes: fromU32(bcast), serverID: c.ServerID.As4(),
 		excluded: map[uint32]bool{network: true, bcast: true, u32(c.ServerID): true},
 		resByIP:  map[uint32]*Reservation{}, resByKey: map[string]*Reservation{},
 		leases: map[uint32]*Lease{}, byClient: map[string]uint32{},
@@ -145,7 +146,7 @@ func newScope(c Scope) (*scope, error) {
 	if sc.probe == ProbeAuto {
 		sc.probe = ProbeICMP
 		if c.Interface != "" {
-			sc.probe = ProbeARP
+			sc.probe = ProbeBoth
 		}
 	}
 	for _, k := range c.ProbeExempt {
@@ -375,7 +376,7 @@ func (e *Engine) ack(sc *scope, p *Packet, key string, ip uint32, now time.Time)
 	nl := &Lease{
 		Scope: sc.cfg.Name, IP: fromU32(ip), ClientKey: key, HWAddr: append([]byte(nil), p.HWAddr()...),
 		Hostname: cleanHostname(p.Options[optHostname]), Start: start,
-		Expiry: ms + int64(secs)*1000, State: StateActive, LeaseSecs: secs,
+		Expiry: expiryOf(ms, secs), State: StateActive, LeaseSecs: secs,
 	}
 	sc.leases[ip] = nl
 	sc.byClient[key] = ip
@@ -466,11 +467,13 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 	r.setOption(optServerID, sc.serverID[:])
 	if secs > 0 {
 		r.setOption(optLeaseTime, be32Bytes(secs))
+	}
+	if secs > 0 && secs != infiniteSecs {
 		r.setOption(optRenewalTime, be32Bytes(secs/2))
 		r.setOption(optRebindTime, be32Bytes(uint32(uint64(secs)*7/8)))
 	}
 	echoRequired(p, r)
-	optional := map[uint8][]byte{optSubnetMask: sc.mask[:]}
+	optional := map[uint8][]byte{optSubnetMask: sc.mask[:], optBroadcast: sc.bcastBytes[:]}
 	if len(sc.routers) > 0 {
 		optional[optRouter] = sc.routers
 	}
@@ -685,6 +688,19 @@ func netipString(ip uint32) string {
 	return net.IP(b[:]).String()
 }
 
+const (
+	infiniteSecs = ^uint32(0)
+	// NeverExpires is the expiry of an infinite lease; the lease row format stores numbers up to 2^62.
+	NeverExpires = int64(1) << 62
+)
+
+func expiryOf(ms int64, secs uint32) int64 {
+	if secs == infiniteSecs {
+		return NeverExpires
+	}
+	return ms + int64(secs)*1000
+}
+
 func held(l *Lease, ms int64) bool { return l.State == StateActive && l.Expiry > ms }
 
 // leaseSecs: reservation lease time, else the scope's; a shorter time the client asks for (option 51) is
@@ -698,6 +714,9 @@ func (sc *scope) leaseSecs(p *Packet) uint32 {
 		if hint := time.Duration(binary.BigEndian.Uint32(v)) * time.Second; hint > 0 && hint < d {
 			d = hint
 		}
+	}
+	if d == time.Duration(InfiniteLease) {
+		return infiniteSecs
 	}
 	d = min(max(d, sc.minT), sc.maxT)
 	return uint32(d / time.Second)
