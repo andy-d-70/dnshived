@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Andreas Dunkl
+
+package relayrender
+
+import (
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"dnshived/internal/config"
+	"dnshived/internal/dhcpcentralrender"
+	"dnshived/internal/dhcpserver"
+)
+
+// LocalServeStatus says, for every scope with dhcp_local_server set, why the relay does not answer it
+// itself ("" = it does).
+func LocalServeStatus(cluster config.Cluster, opts Options) map[string]string {
+	out := map[string]string{}
+	for name, sc := range cluster.Scopes {
+		if !sc.DHCPLocalServer {
+			continue
+		}
+		_, why := serveScope(cluster, name, opts)
+		out[name] = why
+	}
+	return out
+}
+
+// serveScope converts one scope into the local server's configuration, from the same answer the central
+// dnsmasq gets. A scope it cannot convert faithfully keeps forwarding; why says the reason.
+func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.Scope, string) {
+	if len(cluster.Peers) > 0 && !opts.LeaseSync {
+		return nil, "the cluster has more than one core and lease replication is not running (lease store off or without a leader)"
+	}
+	sc := cluster.Scopes[name]
+	ans, ok := dhcpcentralrender.ScopeAnswer(cluster, name)
+	if !ok {
+		return nil, "the scope is not complete (VIP, gateway, range)"
+	}
+	if len(ans.Options) > 0 {
+		return nil, "custom DHCP options are not supported by the local server yet"
+	}
+	lease, err := parseLeaseTime(ans.LeaseTime)
+	if err != nil {
+		return nil, err.Error()
+	}
+	vip, err := netip.ParsePrefix(sc.VIP)
+	if err != nil {
+		return nil, "the VIP is not an address with a prefix"
+	}
+	out := &dhcpserver.Scope{
+		Name: name, Subnet: vip.Masked(), ServerID: vip.Addr(),
+		LeaseTime: dhcpserver.Duration(lease), MinLease: dhcpserver.Duration(dhcpserver.DefaultMinLease),
+		MaxLease: dhcpserver.Duration(max(lease, dhcpserver.DefaultMaxLease)),
+	}
+	if out.RangeStart, err = netip.ParseAddr(ans.RangeStart); err != nil {
+		return nil, "the range start is not an address"
+	}
+	if out.RangeEnd, err = netip.ParseAddr(ans.RangeEnd); err != nil {
+		return nil, "the range end is not an address"
+	}
+	gw, err := netip.ParseAddr(ans.Router)
+	if err != nil {
+		return nil, "the gateway is not an address"
+	}
+	out.Routers = []netip.Addr{gw}
+	for _, d := range strings.Split(ans.DNSServers, ",") {
+		if d = strings.TrimSpace(d); d == "" {
+			continue
+		}
+		a, err := netip.ParseAddr(d)
+		if err != nil {
+			return nil, fmt.Sprintf("the client DNS server %q is not an address", d)
+		}
+		out.DNSServers = append(out.DNSServers, a)
+	}
+	if sc.DHCPNoPing {
+		out.Probe = dhcpserver.ProbeOff
+	}
+	out.Authoritative = sc.DHCPAuthoritative != nil && *sc.DHCPAuthoritative
+	for _, r := range sc.Reservations {
+		ip, err := netip.ParseAddr(r.IP)
+		if err != nil {
+			return nil, fmt.Sprintf("reservation %q has no valid address", r.IP)
+		}
+		out.Reservations = append(out.Reservations, dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip})
+	}
+	check := dhcpserver.Config{Scopes: []dhcpserver.Scope{*out}}
+	if err := check.Validate(); err != nil {
+		return nil, err.Error()
+	}
+	return &check.Scopes[0], ""
+}
+
+// parseLeaseTime reads dnsmasq's lease time syntax: seconds, or a number with s, m, h, d or w.
+func parseLeaseTime(s string) (time.Duration, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	if s == "" || s == "infinite" {
+		return 0, errors.New("an infinite or empty lease time is not supported by the local server")
+	}
+	unit := time.Second
+	switch s[len(s)-1] {
+	case 's':
+		s = s[:len(s)-1]
+	case 'm':
+		unit, s = time.Minute, s[:len(s)-1]
+	case 'h':
+		unit, s = time.Hour, s[:len(s)-1]
+	case 'd':
+		unit, s = 24*time.Hour, s[:len(s)-1]
+	case 'w':
+		unit, s = 7*24*time.Hour, s[:len(s)-1]
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == 0 {
+		return 0, fmt.Errorf("lease time %q is not understood by the local server", s)
+	}
+	return time.Duration(n) * unit, nil
+}

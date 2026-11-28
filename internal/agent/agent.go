@@ -519,6 +519,10 @@ type Agent struct {
 	// mgmtVIPStateMu guards mgmtVIPStateCached.
 	mgmtVIPStateMu     sync.Mutex
 	mgmtVIPStateCached string
+
+	// leaseSync: the cluster's lease store replicates (set by the daemon); lets locally answered scopes run on
+	// several cores.
+	leaseSync atomic.Bool
 }
 
 // New creates an agent.
@@ -652,8 +656,16 @@ func relayRefused(err error) bool {
 }
 
 // relayCluster is the view the relay config is rendered from: the scopes, this node's ID and the core peers.
+// SetLeaseSync records whether DHCP leases replicate between the cores; the relay config follows on the next
+// refresh.
+func (a *Agent) SetLeaseSync(on bool) { a.leaseSync.Store(on) }
+
 func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.Cluster {
-	c := config.Cluster{Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID}
+	c := config.Cluster{
+		Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID,
+		DefaultDHCPOptions: a.defaultDHCPOptions,
+		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixes},
+	}
 	if a.observer != nil {
 		c.Peers = a.observer.AllPeerAddrs()
 	}
@@ -1371,7 +1383,8 @@ func (a *Agent) constructRelayPlane() bool {
 // relayScopes and restarts dnshived-relay only when the rendered content
 // changed or the unit isn't running.
 func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
-	cfg, err := relayrender.RenderRelayConfig(a.relayCluster(relayScopes), relayrender.DefaultServerAddr)
+	opts := relayrender.Options{LeaseSync: a.leaseSync.Load()}
+	cfg, err := relayrender.RenderRelayConfigWith(a.relayCluster(relayScopes), relayrender.DefaultServerAddr, opts)
 	if err != nil {
 		return false, false, fmt.Errorf("render relay config: %w", err)
 	}
@@ -1390,7 +1403,7 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 		return false, false, nil
 	}
 
-	if err := relayrender.WriteRelayConfig(RelayConfigPath, a.relayCluster(relayScopes), relayrender.DefaultServerAddr); err != nil {
+	if err := relayrender.WriteRelayConfigWith(RelayConfigPath, a.relayCluster(relayScopes), relayrender.DefaultServerAddr, opts); err != nil {
 		return false, false, fmt.Errorf("write relay config: %w", err)
 	}
 

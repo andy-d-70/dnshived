@@ -886,6 +886,7 @@ func main() {
 			"membership_epoch":  fresh.MembershipEpoch,
 			"outage_rules":      outageStatus(),
 			"config_journal":    cfgJournalStatus(),
+			"lease_store":       leaseStoreStatus(),
 			"configured_scopes": configuredScopes,
 			"iot_scopes":        iotScopes,
 			"disabled_scopes":   disabledScopes,
@@ -1564,6 +1565,7 @@ func main() {
 
 	startDNSStore(mux, authMw, ag, machine, observer, trustedHostsWithFallback)
 	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
+	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
 	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
 
 	// Wrap all routes with auth middleware (no-op when api_tokens is empty).

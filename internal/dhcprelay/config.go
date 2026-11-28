@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"dnshived/internal/access"
+	"dnshived/internal/dhcpserver"
 )
 
 // Config is the relay's standalone configuration.
@@ -48,6 +49,16 @@ type Config struct {
 	// until every core runs a version that has the list.
 	Access       *access.Config `json:"access,omitempty"`
 	AccessAlways []string       `json:"access_always,omitempty"`
+
+	WatchOff     bool `json:"watch_off,omitempty"`
+	WatchGraceMS int  `json:"watch_grace_ms,omitempty"`
+	WatchMisses  int  `json:"watch_misses,omitempty"`
+
+	// ServeDir holds the lease store of the scopes this relay answers itself.
+	ServeDir string `json:"serve_dir,omitempty"`
+
+	// LeaseSocket is where the daemon syncs the leases of locally answered scopes with the cluster; empty = no sync.
+	LeaseSocket string `json:"lease_socket,omitempty"`
 }
 
 type ClientInterfaceConfig struct {
@@ -77,6 +88,9 @@ type ClientInterfaceConfig struct {
 	// Network is the scope's subnet in CIDR form. The access list judges DHCP by the client's network, because a
 	// DHCP client has no source address yet.
 	Network string `json:"network,omitempty"`
+
+	// Serve makes the relay answer this scope itself instead of forwarding it.
+	Serve *dhcpserver.Scope `json:"serve,omitempty"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -107,6 +121,14 @@ func (c *Config) Validate() error {
 
 	if c.RateLimit < 0 {
 		return fmt.Errorf("rate_limit must not be negative")
+	}
+	if c.WatchGraceMS < 0 || c.WatchMisses < 0 {
+		return fmt.Errorf("watch_grace_ms and watch_misses must not be negative")
+	}
+	if serve := c.serveConfig(); serve != nil {
+		if err := serve.Validate(); err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
 	}
 	if c.RateBurst < 0 {
 		return fmt.Errorf("rate_burst must not be negative")
@@ -182,4 +204,25 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// serveConfig collects the locally served scopes; nil when there are none. Each scope is bound to its
+// interface and named like the relay's scope.
+func (c *Config) serveConfig() *dhcpserver.Config {
+	var out dhcpserver.Config
+	for _, ci := range c.ClientInterfaces {
+		if ci.Serve == nil {
+			continue
+		}
+		s := *ci.Serve
+		s.Name, s.Interface = ci.Scope, ci.Name
+		if s.Name == "" {
+			s.Name = ci.Name
+		}
+		out.Scopes = append(out.Scopes, s)
+	}
+	if len(out.Scopes) == 0 {
+		return nil
+	}
+	return &out
 }

@@ -224,6 +224,9 @@ type ScopeConfig struct {
 
 	DHCPOptions []string `json:"dhcp_options,omitempty"`
 
+	// DHCPLocalServer lets the relay answer this scope itself instead of forwarding to dnsmasq.
+	DHCPLocalServer bool `json:"dhcp_local_server,omitempty"`
+
 	ContentLinks map[string]ContentLink `json:"content_links,omitempty"`
 }
 
