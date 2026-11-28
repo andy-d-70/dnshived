@@ -1087,8 +1087,7 @@ func main() {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"leases": []dhcplease.Lease{}})
 			return
 		}
-		path := filepath.Join(dataDir(cfg), dhcpcentralrender.CoreDHCPLeaseFileName)
-		all, err := dhcplease.ParseFile(path)
+		all, err := currentLeases(cfg, time.Now())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -1112,7 +1111,16 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mac and ip are both required"})
 			return
 		}
-		if err := ag.ReleaseLease(r.PathValue("scope"), mac, ip); err != nil {
+		err := ag.ReleaseLease(r.PathValue("scope"), mac, ip)
+		if rt := leaseStore.Load(); rt != nil {
+			released, serr := rt.releaseStoreLease(r.PathValue("scope"), mac, ip, time.Now())
+			if released {
+				err = nil
+			} else if serr != nil && err == nil {
+				err = serr
+			}
+		}
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
