@@ -294,3 +294,16 @@ func TestWrap_TLSInfoIsPublicButStatusIsNot(t *testing.T) {
 		}
 	}
 }
+
+func TestWrap_LeaseStoreReplicationExemptEvenWithAuthEnabled(t *testing.T) {
+	m := New([]config.APIToken{{Name: "op", Token: "admin-tok", Role: "admin"}})
+	h := m.Wrap(http.HandlerFunc(handlerOK))
+	for _, path := range []string{"/internal/leaserepl/vote", "/internal/leaserepl/append", "/internal/leaserepl/snapshot", "/internal/leases/propose"} {
+		req := httptest.NewRequest(http.MethodPost, path, nil)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s: status = %d; the lease store's peers carry their own token, not an API token", path, rr.Code)
+		}
+	}
+}

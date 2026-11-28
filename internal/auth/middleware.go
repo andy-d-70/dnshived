@@ -46,6 +46,12 @@ var exemptPaths = map[string]bool{
 	"/internal/cfgrepl/append":     true,
 	"/internal/cfgrepl/snapshot":   true,
 	"/internal/cfgjournal/propose": true,
+	// The DHCP lease store's replication and its lease hand-over to the leading core, gated the same way in
+	// cmd/dnshived.
+	"/internal/leaserepl/vote":     true,
+	"/internal/leaserepl/append":   true,
+	"/internal/leaserepl/snapshot": true,
+	"/internal/leases/propose":     true,
 	// Audit log union replication between the cores, gated the same way in cmd/dnshived.
 	"/internal/audit/hashes": true,
 	"/internal/audit/ids":    true,
