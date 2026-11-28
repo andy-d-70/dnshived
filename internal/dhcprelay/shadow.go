@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dnshived/internal/dhcpserver"
@@ -32,10 +33,23 @@ const (
 type shadowServing struct {
 	mu      sync.Mutex
 	eng     *dhcpserver.Engine
-	scopes  map[string]bool
+	scopes  atomic.Pointer[map[string]bool]
 	sig     string
 	pending map[shadowKey]*shadowPending
 	have    uint64
+}
+
+func (sh *shadowServing) covers(scope string) bool {
+	m := sh.scopes.Load()
+	return m != nil && (*m)[scope]
+}
+
+func scopeSet(c *dhcpserver.Config) *map[string]bool {
+	m := make(map[string]bool, len(c.Scopes))
+	for _, s := range c.Scopes {
+		m[s.Name] = true
+	}
+	return &m
 }
 
 type shadowKey struct {
@@ -52,6 +66,7 @@ type shadowPending struct {
 	hw     []byte
 	known  bool
 	ours   *dhcpserver.Packet
+	why    string
 }
 
 // applyShadow starts, replaces or stops shadowing to match cfg.
@@ -62,11 +77,21 @@ func (r *Relay) applyShadow(cfg Config) {
 		b, _ := json.Marshal(sc)
 		sig = string(b)
 	}
-	if cur := r.shadow.Load(); cur != nil && cur.sig == sig {
-		return
+	cur := r.shadow.Load()
+	if cur != nil {
+		cur.mu.Lock()
+		same := cur.sig == sig
+		cur.mu.Unlock()
+		if same {
+			return
+		}
 	}
 	if sc == nil {
 		r.shadow.Store(nil)
+		return
+	}
+	if cur != nil && cur.reconfigure(sc, sig) == nil {
+		log.Printf("[RELAY] [SHADOW] now comparing %d scope(s); unchanged scopes kept what they learned", len(sc.Scopes))
 		return
 	}
 	eng, err := dhcpserver.NewEngine(sc, nil, time.Now)
@@ -75,19 +100,43 @@ func (r *Relay) applyShadow(cfg Config) {
 		r.shadow.Store(nil)
 		return
 	}
-	sh := &shadowServing{eng: eng, scopes: map[string]bool{}, sig: sig, pending: map[shadowKey]*shadowPending{}}
-	for _, s := range sc.Scopes {
-		sh.scopes[s.Name] = true
-	}
+	sh := &shadowServing{eng: eng, sig: sig, pending: map[shadowKey]*shadowPending{}}
+	sh.scopes.Store(scopeSet(sc))
 	r.shadow.Store(sh)
-	log.Printf("[RELAY] [SHADOW] comparing %d scope(s) with the central server", len(sh.scopes))
+	log.Printf("[RELAY] [SHADOW] comparing %d scope(s) with the central server", len(sc.Scopes))
+}
+
+// reconfigure applies a new shadow configuration to the running engine. An added scope has learned nothing yet,
+// so the shadow asks the cluster for every lease row again (have back to 0; re-sent rows change nothing).
+func (sh *shadowServing) reconfigure(sc *dhcpserver.Config, sig string) error {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	old := sh.scopes.Load()
+	if err := sh.eng.Reconfigure(sc, nil); err != nil {
+		return err
+	}
+	next := scopeSet(sc)
+	for name := range *next {
+		if old == nil || !(*old)[name] {
+			sh.have = 0
+			break
+		}
+	}
+	for k := range sh.pending {
+		if !(*next)[k.scope] {
+			delete(sh.pending, k)
+		}
+	}
+	sh.scopes.Store(next)
+	sh.sig = sig
+	return nil
 }
 
 // shadowDecode copies a request of a shadowed scope before the relay changes the packet for forwarding; nil
 // for other scopes.
 func (r *Relay) shadowDecode(ci *clientInterface, packet []byte) *dhcpserver.Packet {
 	sh := r.shadow.Load()
-	if sh == nil || !sh.scopes[ci.scope] {
+	if sh == nil || !sh.covers(ci.scope) {
 		return nil
 	}
 	p, err := dhcpserver.Decode(packet)
@@ -100,7 +149,7 @@ func (r *Relay) shadowDecode(ci *clientInterface, packet []byte) *dhcpserver.Pac
 // shadowRequest computes the own server's answer to a request the relay has forwarded to the central server.
 func (r *Relay) shadowRequest(ci *clientInterface, p *dhcpserver.Packet, now time.Time) {
 	sh := r.shadow.Load()
-	if p == nil || sh == nil || !sh.scopes[ci.scope] {
+	if p == nil || sh == nil || !sh.covers(ci.scope) {
 		return
 	}
 	in := dhcpserver.Inbound{Scope: ci.scope}
@@ -112,7 +161,7 @@ func (r *Relay) shadowRequest(ci *clientInterface, p *dhcpserver.Packet, now tim
 		sh.mu.Unlock()
 		return
 	}
-	pend := &shadowPending{at: now, ci: ci, req: mt, client: p.ClientKey(), hw: slices.Clone(p.HWAddr()), known: known}
+	pend := &shadowPending{at: now, ci: ci, req: mt, client: p.ClientKey(), hw: slices.Clone(p.HWAddr()), known: known, why: res.Reason}
 	if res.Reply != nil {
 		pend.ours, _ = dhcpserver.Decode(res.Reply)
 	}
@@ -128,7 +177,7 @@ func (r *Relay) shadowRequest(ci *clientInterface, p *dhcpserver.Packet, now tim
 // and lets the shadow learn the central server's decision.
 func (r *Relay) shadowReply(ci *clientInterface, packet []byte, now time.Time) {
 	sh := r.shadow.Load()
-	if sh == nil || !sh.scopes[ci.scope] {
+	if sh == nil || !sh.covers(ci.scope) {
 		return
 	}
 	d, err := dhcpserver.Decode(packet)
@@ -157,6 +206,10 @@ func (sh *shadowServing) learn(scope string, pend *shadowPending, d *dhcpserver.
 		(!central || pend.ours.YIAddr != d.YIAddr) {
 		sh.eng.ApplyRemote(dhcpserver.Lease{Scope: scope, IP: pend.ours.YIAddr, ClientKey: pend.client, HWAddr: pend.hw,
 			Start: ms, Expiry: ms, State: dhcpserver.StateReleased}, 0)
+	}
+	if d != nil && d.MessageType() == dhcpserver.Offer && d.YIAddr != [4]byte{} {
+		sh.eng.LearnOffer(scope, pend.client, d.YIAddr)
+		return
 	}
 	if !central || pend.req != dhcpserver.Request {
 		return
@@ -231,7 +284,7 @@ func compareShadow(pend *shadowPending, d *dhcpserver.Packet) shadowOutcome {
 	}
 	ours := pend.ours
 	if (d == nil) != (ours == nil) || (d != nil && d.MessageType() != ours.MessageType()) {
-		o.kind, o.detail = "type", fmt.Sprintf("central %s, own %s", typeName(d), typeName(ours))
+		o.kind, o.detail = "type", fmt.Sprintf("central %s, own %s (%s)", typeName(d), typeName(ours), pend.why)
 		return o
 	}
 	if d == nil {

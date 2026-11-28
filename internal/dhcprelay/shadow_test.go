@@ -251,3 +251,34 @@ func clientPacketB(b *testing.B, mt dhcpserver.MessageType) []byte {
 	}
 	return out
 }
+
+func TestShadow_AddsScopeKeepingWhatItLearned(t *testing.T) {
+	r, _, ci := newShadowRelay(t)
+	c := central(t)
+	off := exchangeVia(t, r, ci, c, clientPacket(t, dhcpserver.Discover, nil), nil)
+	exchangeVia(t, r, ci, c, clientPacket(t, dhcpserver.Request, map[uint8][]byte{54: {192, 168, 10, 1}, 50: off.YIAddr[:]}), nil)
+	sh := r.shadow.Load()
+	sh.mu.Lock()
+	sh.have = 7
+	sh.mu.Unlock()
+	cfg := Config{ServerAddr: "127.0.0.21:67", ClientInterfaces: []ClientInterfaceConfig{
+		{Name: "ens19.42", GIAddr: "192.168.10.22", ServerIdentifier: "192.168.10.1", Scope: "office", Shadow: localScope()},
+		{Name: "ens19.43", GIAddr: "192.168.20.22", ServerIdentifier: "192.168.20.1", Scope: "lab", Shadow: secondScope()},
+	}}
+	r.applyShadow(cfg)
+	if r.shadow.Load() != sh || !sh.covers("lab") || !sh.covers("office") {
+		t.Fatal("adding a scope reconfigures the running shadow")
+	}
+	p, _ := dhcpserver.Decode(clientPacket(t, dhcpserver.Discover, nil))
+	sh.mu.Lock()
+	res := sh.eng.Handle(p, dhcpserver.Inbound{Scope: "office"})
+	have := sh.have
+	sh.mu.Unlock()
+	got, _ := dhcpserver.Decode(res.Reply)
+	if got.YIAddr != off.YIAddr {
+		t.Fatalf("the shadow keeps the lease it learned: %v, want %v", got.YIAddr, off.YIAddr)
+	}
+	if have != 0 {
+		t.Fatalf("a new scope asks the cluster for every lease again: have %d", have)
+	}
+}

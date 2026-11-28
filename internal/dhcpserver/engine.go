@@ -9,6 +9,7 @@ import (
 	"errors"
 	"hash/fnv"
 	"net"
+	"reflect"
 	"strings"
 	"time"
 
@@ -115,19 +116,73 @@ func NewEngine(cfg *Config, leases []Lease, now func() time.Time) (*Engine, erro
 	}
 	for i := range leases {
 		l := leases[i]
-		sc := e.byName[l.Scope]
-		if sc == nil {
-			continue
-		}
-		ip := be32(l.IP)
-		sc.leases[ip] = &l
-		if cur, ok := sc.byClient[l.ClientKey]; !ok || sc.leases[cur].Expiry < l.Expiry {
-			if l.State != StateDeclined {
-				sc.byClient[l.ClientKey] = ip
-			}
+		if sc := e.byName[l.Scope]; sc != nil {
+			sc.addLease(&l)
 		}
 	}
 	return e, nil
+}
+
+func (sc *scope) addLease(l *Lease) {
+	ip := be32(l.IP)
+	sc.leases[ip] = l
+	if cur, ok := sc.byClient[l.ClientKey]; !ok || sc.leases[cur].Expiry < l.Expiry {
+		if l.State != StateDeclined {
+			sc.byClient[l.ClientKey] = ip
+		}
+	}
+}
+
+// Reconfigure takes a new configuration without touching unchanged scopes: their leases, offers and probe
+// state stay. A changed scope keeps its leases inside its subnet and drops its offers; an added scope takes its
+// leases from stored (the store's lease table); a removed scope is dropped (its leases stay in the store).
+func (e *Engine) Reconfigure(cfg *Config, stored []Lease) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	scopes := make([]*scope, 0, len(cfg.Scopes))
+	byName := make(map[string]*scope, len(cfg.Scopes))
+	var added map[string]*scope
+	for _, c := range cfg.Scopes {
+		old := e.byName[c.Name]
+		if old != nil && reflect.DeepEqual(old.cfg, c) {
+			scopes = append(scopes, old)
+			byName[c.Name] = old
+			continue
+		}
+		sc, err := newScope(c)
+		if err != nil {
+			return err
+		}
+		if old != nil {
+			for ip, l := range old.leases {
+				if ip > sc.network && ip < sc.bcast {
+					sc.addLease(l)
+				}
+			}
+			for ip, until := range old.verified {
+				sc.verified[ip] = until
+			}
+			for ip, until := range old.busy {
+				sc.busy[ip] = until
+			}
+		} else {
+			if added == nil {
+				added = map[string]*scope{}
+			}
+			added[c.Name] = sc
+		}
+		scopes = append(scopes, sc)
+		byName[c.Name] = sc
+	}
+	for i := range stored {
+		if sc := added[stored[i].Scope]; sc != nil {
+			l := stored[i]
+			sc.addLease(&l)
+		}
+	}
+	e.scopes, e.byName = scopes, byName
+	return nil
 }
 
 func newScope(c Scope) (*scope, error) {
@@ -654,6 +709,24 @@ func (e *Engine) ProbeCancel(req ProbeRequest) {
 }
 
 // ReplRev is the replicated revision of a row the engine last saw (0 = none): the base of a write.
+// LearnOffer records that another server offered ip to the client with key in scope, as if this engine had made
+// the offer: the client's own offer elsewhere and another client's offer of ip are dropped (shadow use).
+func (e *Engine) LearnOffer(scope, key string, ip [4]byte) {
+	sc := e.byName[scope]
+	if sc == nil {
+		return
+	}
+	u := be32(ip)
+	if prev, ok := sc.offerByKey[key]; ok {
+		delete(sc.offers, prev)
+	}
+	if o, ok := sc.offers[u]; ok && o.key != key {
+		delete(sc.offerByKey, o.key)
+	}
+	sc.offers[u] = offer{key: key, until: e.now().Add(e.OfferHold).UnixMilli()}
+	sc.offerByKey[key] = u
+}
+
 // ClientKnown reports whether the client of p has a lease (in any state) or a reservation in its scope.
 func (e *Engine) ClientKnown(p *Packet, in Inbound) bool {
 	sc := e.scopeFor(p, in)

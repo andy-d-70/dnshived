@@ -222,3 +222,34 @@ func TestRelay_LeaseSyncSocket(t *testing.T) {
 		t.Fatalf("after the ack nothing is pending: %+v", resp)
 	}
 }
+
+func secondScope() *dhcpserver.Scope {
+	s := localScope()
+	s.Subnet, s.ServerID = netip.MustParsePrefix("192.168.20.0/24"), netip.MustParseAddr("192.168.20.1")
+	s.RangeStart, s.RangeEnd = netip.MustParseAddr("192.168.20.100"), netip.MustParseAddr("192.168.20.110")
+	s.Routers = []netip.Addr{netip.MustParseAddr("192.168.20.254")}
+	return s
+}
+
+func TestRelay_LocalServingAddsScopeWithoutRestart(t *testing.T) {
+	r, _, ci, cfg := newLocalRelay(t, filepath.Join(t.TempDir(), "serve"), localScope())
+	r.applyLocal(cfg)
+	first := r.local.Load()
+	from := &net.UDPAddr{IP: net.IPv4zero, Port: 68}
+	r.handleClientRequest(ci, clientPacket(t, dhcpserver.Discover, nil), from)
+	off, _ := dhcpserver.Decode(waitWrite(t, ci.conn.(*fakeUDPConn), 1).data)
+	r.handleClientRequest(ci, clientPacket(t, dhcpserver.Request, map[uint8][]byte{54: {192, 168, 10, 1}, 50: off.YIAddr[:]}), from)
+	waitWrite(t, ci.conn.(*fakeUDPConn), 2)
+
+	cfg.ClientInterfaces = append(cfg.ClientInterfaces, ClientInterfaceConfig{Name: "ens19.43", GIAddr: "192.168.20.22", ServerIdentifier: "192.168.20.1", Scope: "lab", Serve: secondScope()})
+	r.applyLocal(cfg)
+	now := r.local.Load()
+	if now == nil || now.run != first.run || !now.scopes["lab"] || !now.scopes["office"] {
+		t.Fatalf("adding a scope reconfigures the running server: %+v", now)
+	}
+	r.handleClientRequest(ci, clientPacket(t, dhcpserver.Request, map[uint8][]byte{50: off.YIAddr[:]}), from)
+	ack, _ := dhcpserver.Decode(waitWrite(t, ci.conn.(*fakeUDPConn), 3).data)
+	if ack.MessageType() != dhcpserver.Ack || ack.YIAddr != off.YIAddr {
+		t.Fatalf("the existing client keeps its address across the change: type %d %v", ack.MessageType(), ack.YIAddr)
+	}
+}

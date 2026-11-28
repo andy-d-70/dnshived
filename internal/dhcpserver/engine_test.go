@@ -739,3 +739,70 @@ func TestEngine_InfiniteReservation(t *testing.T) {
 		t.Fatalf("other clients keep the scope's lease: %d", got)
 	}
 }
+
+func labScope(t *testing.T) Scope {
+	t.Helper()
+	s := testConfig(t).Scopes[0]
+	s.Name, s.Subnet, s.ServerID = "lab", netip.MustParsePrefix("10.0.20.0/24"), netip.MustParseAddr("10.0.20.1")
+	s.RangeStart, s.RangeEnd = netip.MustParseAddr("10.0.20.100"), netip.MustParseAddr("10.0.20.110")
+	s.Routers, s.DNSServers, s.Reservations, s.Options, s.Exclude, s.ProbeExempt = nil, nil, nil, nil, nil, nil
+	return s
+}
+
+func offerTo(t *testing.T, e *Engine, mac [6]byte, scope string) [4]byte {
+	t.Helper()
+	p := decodeReply(t, e.Handle(req(Discover, mac, nil), Inbound{Scope: scope}))
+	return p.YIAddr
+}
+
+func TestEngine_ReconfigureKeepsUnchangedScopes(t *testing.T) {
+	e, clk := newTestEngine(t, nil)
+	ack, _ := dora(t, e, macA, nil)
+	held := offerTo(t, e, macB, "office")
+	stored := []Lease{{Scope: "lab", IP: [4]byte{10, 0, 20, 105}, ClientKey: "\x01\xaa\xbb\xcc\x00\x00\x99", State: StateActive,
+		Start: clk.now().UnixMilli(), Expiry: clk.now().Add(time.Hour).UnixMilli()}}
+	cfg := testConfig(t)
+	cfg.Scopes = append(cfg.Scopes, labScope(t))
+	if err := e.Reconfigure(cfg, stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := offerTo(t, e, macA, "office"); got != ack.YIAddr {
+		t.Fatalf("an unchanged scope keeps its leases: %v, want %v", got, ack.YIAddr)
+	}
+	if got := offerTo(t, e, macB, "office"); got != held {
+		t.Fatalf("an unchanged scope keeps its offers: %v, want %v", got, held)
+	}
+	if got := offerTo(t, e, [6]byte{0xaa, 0xbb, 0xcc, 0, 0, 0x99}, "lab"); got != [4]byte{10, 0, 20, 105} {
+		t.Fatalf("an added scope takes its stored leases: %v", got)
+	}
+
+	changed := testConfig(t)
+	changed.Scopes = append(changed.Scopes, labScope(t))
+	changed.Scopes[0].LeaseTime = Duration(2 * time.Hour)
+	if err := e.Reconfigure(changed, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.byName["office"].offers); n != 0 {
+		t.Fatalf("a changed scope drops its offers: %d left", n)
+	}
+	if got := offerTo(t, e, macA, "office"); got != ack.YIAddr {
+		t.Fatalf("a changed scope keeps its leases: %v", got)
+	}
+
+	bad := testConfig(t)
+	bad.Scopes[0].RangeEnd = netip.MustParseAddr("10.9.9.9")
+	if err := e.Reconfigure(bad, nil); err == nil {
+		t.Fatal("an invalid configuration is refused")
+	}
+	if got := offerTo(t, e, macA, "office"); got != ack.YIAddr {
+		t.Fatal("a refused configuration changes nothing")
+	}
+
+	only := &Config{Scopes: []Scope{labScope(t)}}
+	if err := e.Reconfigure(only, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := e.Handle(req(Discover, macA, nil), office); r.Reply != nil {
+		t.Fatal("a removed scope is not answered")
+	}
+}

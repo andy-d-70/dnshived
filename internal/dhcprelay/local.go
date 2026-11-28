@@ -19,18 +19,33 @@ import (
 
 const DefaultServeDir = "/var/lib/dnshived-relay"
 
-// localServing is the DHCP server for the scopes this relay answers itself. It is replaced as a whole when
-// the set of served scopes changes; the lease store outlives it.
+// localServing is the DHCP server for the scopes this relay answers itself. A change of the served scopes is
+// applied to the running server (unchanged scopes keep their state); the lease store outlives it.
 type localServing struct {
-	srv    *dhcpserver.Server
+	run    *localRun
 	scopes map[string]bool
 	shares map[string]*dhcpserver.QueueShare
 	sig    string
+}
+
+type localRun struct {
+	srv    *dhcpserver.Server
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
-// applyLocal starts, replaces or stops local serving to match cfg. Any failure leaves the scopes forwarding
+const localReconfigureWait = 5 * time.Second
+
+func newLocalServing(run *localRun, serve *dhcpserver.Config, sig string) *localServing {
+	ls := &localServing{run: run, scopes: map[string]bool{}, shares: map[string]*dhcpserver.QueueShare{}, sig: sig}
+	for _, s := range serve.Scopes {
+		ls.scopes[s.Name] = true
+		ls.shares[s.Name] = dhcpserver.NewQueueShare(len(serve.Scopes))
+	}
+	return ls
+}
+
+// applyLocal starts, reconfigures or stops local serving to match cfg. Any failure leaves the scopes forwarding
 // to the central server, which still has them.
 func (r *Relay) applyLocal(cfg Config) {
 	serve := cfg.serveConfig()
@@ -43,9 +58,21 @@ func (r *Relay) applyLocal(cfg Config) {
 	if cur != nil && cur.sig == sig {
 		return
 	}
-	r.stopLocal()
 	if serve == nil {
+		r.stopLocal()
 		return
+	}
+	if cur != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), localReconfigureWait)
+		err := cur.run.srv.Reconfigure(ctx, serve)
+		cancel()
+		if err == nil {
+			r.local.Store(newLocalServing(cur.run, serve, sig))
+			log.Printf("[RELAY] [LOCAL] now answering %d scope(s) locally; unchanged scopes kept their state", len(serve.Scopes))
+			return
+		}
+		log.Printf("[RELAY] [LOCAL] WARNING reconfiguring the local DHCP server failed (%v); starting it anew", err)
+		r.stopLocal()
 	}
 	if err := r.openLeaseStore(cfg.ServeDir); err != nil {
 		log.Printf("[RELAY] [LOCAL] WARNING lease store unavailable (%v); the scopes keep forwarding to the central server", err)
@@ -64,21 +91,21 @@ func (r *Relay) applyLocal(cfg Config) {
 	srv := dhcpserver.NewServer(eng, r.leaseStore, nil, time.Now)
 	srv.Prober = dhcpserver.NetProber{Privileged: addrprobe.Client{Path: addrprobe.DefaultSocket}}
 	ctx, cancel := context.WithCancel(context.Background())
-	ls := &localServing{srv: srv, scopes: map[string]bool{}, shares: map[string]*dhcpserver.QueueShare{}, sig: sig,
-		cancel: cancel, done: make(chan struct{})}
-	for _, s := range serve.Scopes {
-		ls.scopes[s.Name] = true
-		ls.shares[s.Name] = dhcpserver.NewQueueShare(len(serve.Scopes))
-	}
-	r.local.Store(ls)
+	run := &localRun{srv: srv, cancel: cancel, done: make(chan struct{})}
+	r.local.Store(newLocalServing(run, serve, sig))
 	go func() {
-		defer close(ls.done)
+		defer close(run.done)
 		if err := srv.Run(ctx); err != nil {
 			log.Printf("[RELAY] [LOCAL] WARNING local DHCP server stopped (%v); the scopes fall back to forwarding", err)
-			r.local.CompareAndSwap(ls, nil)
+			for {
+				cur := r.local.Load()
+				if cur == nil || cur.run != run || r.local.CompareAndSwap(cur, nil) {
+					break
+				}
+			}
 		}
 	}()
-	log.Printf("[RELAY] [LOCAL] answering %d scope(s) locally, %d leases loaded", len(ls.scopes), len(leases))
+	log.Printf("[RELAY] [LOCAL] answering %d scope(s) locally, %d leases loaded", len(serve.Scopes), len(leases))
 }
 
 func (r *Relay) stopLocal() {
@@ -86,8 +113,8 @@ func (r *Relay) stopLocal() {
 	if cur == nil {
 		return
 	}
-	cur.cancel()
-	<-cur.done
+	cur.run.cancel()
+	<-cur.run.done
 }
 
 func (r *Relay) openLeaseStore(dir string) error {
@@ -134,7 +161,7 @@ func (r *Relay) serveLocally(ci *clientInterface, packet []byte, now time.Time) 
 			return true
 		}
 	}
-	if !ls.srv.SubmitShared(packet, ci.scope, ls.shares[ci.scope], func(b []byte, d dhcpserver.Dest) { r.deliverLocal(ci, b, d) }) {
+	if !ls.run.srv.SubmitShared(packet, ci.scope, ls.shares[ci.scope], func(b []byte, d dhcpserver.Dest) { r.deliverLocal(ci, b, d) }) {
 		r.metrics.requestsDropped.Add(1)
 		r.metrics.requestsPendingFull.Add(1)
 		ci.stats.drop(dropPendingFull)
