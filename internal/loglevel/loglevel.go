@@ -91,17 +91,40 @@ func Stepf(ok bool, format string, args ...any) {
 	Warnf(format, args...)
 }
 
-// InfoOnChange logs at info when value differs from the last value seen for key, and at debug otherwise.
+// InfoOnChange logs at info when value differs from the last value seen for key; a repeat is logged only in debug
+// mode (an escalated subsystem would otherwise print every repeat), and counted for the summary in auto mode.
 func InfoOnChange(key, value, format string, args ...any) {
-	mu.Lock()
-	changed := lastValue[key] != value
-	lastValue[key] = value
-	mu.Unlock()
-	if changed {
+	if changedValue(key, value) {
 		Infof(format, args...)
 		return
 	}
-	Debugf(format, args...)
+	repeat(format, args...)
+}
+
+// WarnOnChange is InfoOnChange at warning level.
+func WarnOnChange(key, value, format string, args ...any) {
+	if changedValue(key, value) {
+		Warnf(format, args...)
+		return
+	}
+	repeat(format, args...)
+}
+
+func changedValue(key, value string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	changed := lastValue[key] != value
+	lastValue[key] = value
+	return changed
+}
+
+func repeat(format string, args ...any) {
+	switch m := mode.Load(); {
+	case m == modeAuto:
+		count(tagOf(format))
+	case Level(m) == Debug:
+		log.Printf(format, args...)
+	}
 }
 
 func logf(level Level, format string, args ...any) {

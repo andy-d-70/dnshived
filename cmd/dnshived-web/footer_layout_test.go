@@ -20,7 +20,7 @@ func TestFooterHTML_EveryFieldCarriesItsId(t *testing.T) {
 }
 
 func TestFooterLayoutScript_KeepsItsStorageKeyLimitsAndOrder(t *testing.T) {
-	for _, want := range []string{"KEY='dnshived-footer'", "MINW=3, MAXW=60", "var DROP=['date','uptime','nload','upd','ev','dhcp','rev','clock','load','title']", "contextmenu", "window.dnshivedFooter"} {
+	for _, want := range []string{"KEY='dnshived-footer'", "MINW=3, MAXW=60", "var DROP=['date','uptime','nload','upd','ev','feat','os','dhcp','rev','clock','load','title']", "contextmenu", "window.dnshivedFooter"} {
 		if !strings.Contains(footerLayoutScriptHTML, want) {
 			t.Errorf("footer layout script lacks %q", want)
 		}

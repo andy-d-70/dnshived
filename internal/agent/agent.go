@@ -3640,19 +3640,20 @@ func (a *Agent) acquireWitness(scope string) bool {
 	a.tokenMu.Unlock()
 
 	if !quorumOK {
-		loglevel.Warnf("[AGENT:TOKEN_DENY] quorum not reached for scope %s (%d/%d arbiter instance(s) agreed, need %d)",
+		loglevel.WarnOnChange("witness:"+scope, fmt.Sprintf("deny %d/%d need %d", agreed, len(candidates), required),
+			"[AGENT:TOKEN_DENY] quorum not reached for scope %s (%d/%d arbiter instance(s) agreed, need %d)",
 			scope, agreed, len(candidates), required)
 		return false
 	}
 	if standalone {
 		if viaFailure {
-			loglevel.Warnf("[AGENT:STANDALONE] witness confirmed for scope %s — a configured peer has been unreachable past the fail-grace period, serving without peer quorum until it reconnects and stabilizes", scope)
+			loglevel.WarnOnChange("witness:"+scope, "standalone-failure", "[AGENT:STANDALONE] witness confirmed for scope %s — a configured peer has been unreachable past the fail-grace period, serving without peer quorum until it reconnects and stabilizes", scope)
 		} else {
-			loglevel.Warnf("[AGENT:STANDALONE] witness confirmed for scope %s — this is the only configured core node (no peers left after offboard), serving without peer quorum until a replacement is onboarded", scope)
+			loglevel.WarnOnChange("witness:"+scope, "standalone-alone", "[AGENT:STANDALONE] witness confirmed for scope %s — this is the only configured core node (no peers left after offboard), serving without peer quorum until a replacement is onboarded", scope)
 		}
 		return true
 	}
-	loglevel.InfoOnChange("token:"+scope, fmt.Sprintf("%d/%d", agreed, len(candidates)), "[AGENT:TOKEN_ACQ] witness confirmed for scope %s (%d/%d arbiter instance(s) agreed)", scope, agreed, len(candidates))
+	loglevel.InfoOnChange("witness:"+scope, fmt.Sprintf("%d/%d", agreed, len(candidates)), "[AGENT:TOKEN_ACQ] witness confirmed for scope %s (%d/%d arbiter instance(s) agreed)", scope, agreed, len(candidates))
 	return true
 }
 

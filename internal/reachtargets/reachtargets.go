@@ -12,11 +12,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/netip"
 	"os"
 	"strings"
 	"sync"
 	"time"
+
+	"dnshived/internal/loglevel"
 )
 
 const (
@@ -45,6 +48,7 @@ type target struct {
 	hist      uint8 // last results, bit 0 newest, 1 = answered
 	n         int
 	lastErr   string
+	reported  string
 }
 
 func (t *target) up() bool {
@@ -188,7 +192,26 @@ func (m *Monitor) Round(ctx context.Context) {
 			r.t.lastErr = "no answer"
 		}
 		r.t.n = min(r.t.n+1, window)
+		r.t.report()
 	}
+}
+
+// report logs a target's change between up and down once; down only after enough answers are missing to say so.
+func (t *target) report() {
+	st := "down"
+	if t.up() {
+		st = "up"
+	}
+	if st == t.reported || (st == "down" && t.n < downAfter) {
+		return
+	}
+	t.reported = st
+	answered := bits.OnesCount8(t.hist & (1<<min(t.n, window) - 1))
+	if st == "up" {
+		loglevel.Infof("[REACH:UP] target %s answers (%d of the last %d pings)", t.addr, answered, min(t.n, window))
+		return
+	}
+	loglevel.Warnf("[REACH:DOWN] target %s does not answer: %d of the last %d pings answered, last error: %s", t.addr, answered, min(t.n, window), t.lastErr)
 }
 
 // Verdict reports whether this node reaches a majority of its targets, and why in words.

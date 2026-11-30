@@ -155,15 +155,13 @@ func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, au
 	if err != nil {
 		return err
 	}
-	if len(changes) > 0 {
-		entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
-		if err != nil {
+	if err := j.stageItemsLocked(pd, lt, changes, author); err != nil {
+		var ce *cfgjournal.ConflictError
+		if !errors.As(err, &ce) {
 			return err
 		}
-		if len(entries) > 0 {
-			if _, err := j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries); err != nil {
-				return err
-			}
+		if rerr := j.restageLocked(mat, nt, author, ce); rerr != nil {
+			return rerr
 		}
 	}
 	if excludedChanged(live, next) {
@@ -175,6 +173,77 @@ func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, au
 		return err
 	}
 	return removeCandidateAuthors(dataDir)
+}
+
+func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, changes []cfgjournal.Entry, author string) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
+	if err != nil || len(entries) == 0 {
+		return err
+	}
+	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
+	return err
+}
+
+// restageLocked handles a stage that lost the race against another core staging the same change (the web sends a
+// whole candidate to every core at once): once this core holds the revision that conflicted, it stages what is still
+// missing, unless someone else staged a different value on a path it wants to change; then the conflict stands.
+func (j *cfgJournalRuntime) restageLocked(before, want any, author string, conflict *cfgjournal.ConflictError) error {
+	deadline := time.Now().Add(proposeWait)
+	for j.store.View().Rev() < conflict.Rev && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	live, err := config.Load(j.path)
+	if err != nil {
+		return err
+	}
+	pd, err := j.pendingLocked()
+	if err != nil {
+		return err
+	}
+	lt, err := cfgjournal.Replicated(live)
+	if err != nil {
+		return err
+	}
+	now, err := pd.Materialize(lt)
+	if err != nil {
+		return err
+	}
+	changes, ok, err := restageChanges(before, now, want)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return conflict
+	}
+	return j.stageItemsLocked(pd, lt, changes, author)
+}
+
+// restageChanges returns what is still to stage to get from now to want, and false when a path of it was changed by
+// someone else between before and now (a different value: staging over it would undo their change).
+func restageChanges(before, now, want any) ([]cfgjournal.Entry, bool, error) {
+	others, err := cfgjournal.FromChange(cfgJournalDoc, before, now, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	changes, err := cfgjournal.FromChange(cfgJournalDoc, now, want, 0)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, c := range changes {
+		for _, o := range others {
+			if pathsOverlap(c.Path, o.Path) {
+				return nil, false, nil
+			}
+		}
+	}
+	return changes, true, nil
+}
+
+func pathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
 // discardLocked drops staged items chosen by pick, and the staged secrets when all is true. The caller holds

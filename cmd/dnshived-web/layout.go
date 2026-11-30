@@ -833,6 +833,7 @@ dialog#log-modal form{margin:.8rem 0 0;text-align:right}
 .warn{color:var(--warn);font-weight:600}
 .crit{color:var(--crit);font-weight:600}
 .dim{color:var(--muted)}
+.reach-line{font-size:12px;margin-top:4px}
 /* .info-ico: a visible info glyph carrying a title= tooltip. */
 .info-ico{display:inline-block;color:var(--muted);cursor:help;
 font-size:1.28em;margin-left:.25em;text-decoration:none}

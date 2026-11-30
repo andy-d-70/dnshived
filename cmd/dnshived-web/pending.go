@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -51,6 +52,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	}
 	if !reflect.DeepEqual(live.TrustedHosts, candidate.TrustedHosts) {
 		out = append(out, clusterDiffEntry{"trusted_hosts", fmt.Sprintf("%v → %v", live.TrustedHosts, candidate.TrustedHosts)})
+	}
+	if !slices.Equal(live.ReachTargets, candidate.ReachTargets) {
+		out = append(out, clusterDiffEntry{"reach_targets", fmt.Sprintf("%v → %v", live.ReachTargets, candidate.ReachTargets)})
 	}
 	if live.TLSCert != candidate.TLSCert || live.TLSKey != candidate.TLSKey {
 		out = append(out, clusterDiffEntry{"tls_cert / tls_key", "changed"})
