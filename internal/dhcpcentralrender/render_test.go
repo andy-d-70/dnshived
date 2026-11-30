@@ -507,3 +507,60 @@ func TestScopeAnswer_MatchesWhatTheRendererWrites(t *testing.T) {
 		t.Error("an unknown scope has no answer")
 	}
 }
+
+func TestPreamble_NoPingAndAuthoritativeByDefault(t *testing.T) {
+	outs := map[string]string{}
+	var err error
+	outs["RenderInitial"], err = RenderInitial("", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderInitial: %v", err)
+	}
+	outs["Render"], err = Render(testCluster(), "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	outs["RenderForParent"], err = RenderForParent(testCluster(), "ens19", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	for name, out := range outs {
+		for _, want := range []string{"\nno-ping\n", "\ndhcp-authoritative\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: missing %q; got:\n%s", name, strings.TrimSpace(want), out)
+			}
+		}
+	}
+}
+
+func TestRender_ScopeThatOptsOutOfAuthoritativeTurnsItOff(t *testing.T) {
+	c := testCluster()
+	off, on := false, true
+	sc := c.Scopes["av-dante"]
+	sc.DHCPAuthoritative = &off
+	c.Scopes["av-dante"] = sc
+	sc = c.Scopes["office"]
+	sc.DHCPAuthoritative = &on
+	c.Scopes["office"] = sc
+
+	out, err := Render(c, "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(out, "dhcp-authoritative") {
+		t.Errorf("a scope with dhcp_authoritative=false must keep the process non-authoritative; got:\n%s", out)
+	}
+	office, err := RenderForParent(c, "ens19", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	if !strings.Contains(office, "\ndhcp-authoritative\n") {
+		t.Errorf("the ens19 instance holds no opted-out scope and must stay authoritative; got:\n%s", office)
+	}
+	dante, err := RenderForParent(c, "ens20", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	if strings.Contains(dante, "dhcp-authoritative") {
+		t.Errorf("the ens20 instance holds the opted-out scope; got:\n%s", dante)
+	}
+}
