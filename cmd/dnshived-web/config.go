@@ -41,30 +41,32 @@ type configPushPayload struct {
 	Author string `json:"author,omitempty"`
 	// Base is the cluster-wide part of the document this change was made on; a daemon with the configuration journal
 	// stages only the items that differ between Base and this payload. Commits do not carry it.
-	Base                  json.RawMessage                `json:"base,omitempty"`
-	PSK                   string                         `json:"psk"`
-	TrustedHosts          []string                       `json:"trusted_hosts"`
-	TLSCert               string                         `json:"tls_cert"`
-	TLSKey                string                         `json:"tls_key"`
-	APITokens             []config.APIToken              `json:"api_tokens"`
-	LogLevel              string                         `json:"log_level"`
-	HelperSocket          string                         `json:"helper_socket"`
-	Platform              *config.Platform               `json:"platform"`
-	Scopes                map[string]config.ScopeConfig  `json:"scopes"`
-	ParkedScopes          *map[string]config.ScopeConfig `json:"parked_scopes,omitempty"`
-	ProbeIntervalMS       int                            `json:"probe_interval_ms"`
-	MgmtVIP               *config.MgmtVIPConfig          `json:"mgmt_vip"`
-	DefaultDNSChecks      []config.DNSCheck              `json:"default_dns_checks"`
-	GlobalDNSRecords      []config.DNSRecord             `json:"global_dns_records"`
-	LocalDomains          []config.LocalDomain           `json:"local_domains"`
-	ScopeDefaults         *config.ScopeDefaults          `json:"scope_defaults"`
-	DefaultDHCPOptions    []string                       `json:"default_dhcp_options"`
-	CoreDNSAddress        string                         `json:"core_dns_address"`
-	CoreDHCPAddress       string                         `json:"core_dhcp_address"`
-	CoreDNSQueryLogging   bool                           `json:"core_dns_query_logging"`
-	DNSRelayCacheSize     int                            `json:"dnsrelay_cache_size"`
-	DNSRelayCacheMaxBytes int                            `json:"dnsrelay_cache_max_bytes"`
-	SanityCheckDisabled   bool                           `json:"sanity_check_disabled"`
+	Base         json.RawMessage                `json:"base,omitempty"`
+	PSK          string                         `json:"psk"`
+	TrustedHosts []string                       `json:"trusted_hosts"`
+	TLSCert      string                         `json:"tls_cert"`
+	TLSKey       string                         `json:"tls_key"`
+	APITokens    []config.APIToken              `json:"api_tokens"`
+	LogLevel     string                         `json:"log_level"`
+	HelperSocket string                         `json:"helper_socket"`
+	Platform     *config.Platform               `json:"platform"`
+	Scopes       map[string]config.ScopeConfig  `json:"scopes"`
+	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes,omitempty"`
+	// ReachTargets left out keeps the daemon's list; a list, empty or not, replaces it.
+	ReachTargets          *[]string             `json:"reach_targets,omitempty"`
+	ProbeIntervalMS       int                   `json:"probe_interval_ms"`
+	MgmtVIP               *config.MgmtVIPConfig `json:"mgmt_vip"`
+	DefaultDNSChecks      []config.DNSCheck     `json:"default_dns_checks"`
+	GlobalDNSRecords      []config.DNSRecord    `json:"global_dns_records"`
+	LocalDomains          []config.LocalDomain  `json:"local_domains"`
+	ScopeDefaults         *config.ScopeDefaults `json:"scope_defaults"`
+	DefaultDHCPOptions    []string              `json:"default_dhcp_options"`
+	CoreDNSAddress        string                `json:"core_dns_address"`
+	CoreDHCPAddress       string                `json:"core_dhcp_address"`
+	CoreDNSQueryLogging   bool                  `json:"core_dns_query_logging"`
+	DNSRelayCacheSize     int                   `json:"dnsrelay_cache_size"`
+	DNSRelayCacheMaxBytes int                   `json:"dnsrelay_cache_max_bytes"`
+	SanityCheckDisabled   bool                  `json:"sanity_check_disabled"`
 
 	// Access is the access list; left out, the daemon keeps what it has.
 	Access json.RawMessage `json:"access,omitempty"`
@@ -227,6 +229,7 @@ func handleConfigGet(ref *configRef) http.HandlerFunc {
 		data.OnboardTargets, data.ReplaceTargets = onboardAndReplaceTargets(allNodes, cfg.ProbeHosts)
 		data.Discovered = withoutMembers(fetchDiscoveredNodes(node), allNodes, cfg.ProbeHosts)
 		data.ThisVersion = version
+		data.ReachLine, data.ReachTip = reachSummary(fetchAllStatus(cfg, allNodes))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := configFormTmpl.Execute(w, data); err != nil {
 			log.Printf("[ERROR] render config form: %v", err)
@@ -1184,6 +1187,7 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 	return configPushPayload{
 		PSK:                   f.Get("psk"),
 		TrustedHosts:          splitLines(f.Get("trusted_hosts")),
+		ReachTargets:          formReachTargets(f),
 		TLSCert:               f.Get("tls_cert"),
 		TLSKey:                f.Get("tls_key"),
 		LogLevel:              f.Get("log_level"),
@@ -1333,8 +1337,9 @@ func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 	for name, sc := range c.ParkedScopes {
 		parked[name] = sc
 	}
+	reach := append([]string{}, c.ReachTargets...)
 	return configPushPayload{
-		Access: access, ParkedScopes: &parked,
+		Access: access, ParkedScopes: &parked, ReachTargets: &reach,
 		PSK: c.PSK, TrustedHosts: c.TrustedHosts,
 		TLSCert: c.TLSCert, TLSKey: c.TLSKey, APITokens: c.APITokens,
 		LogLevel: c.LogLevel, HelperSocket: c.HelperSocket, Platform: c.Platform,
@@ -1710,6 +1715,9 @@ type clusterFormData struct {
 
 	// AllNodes backs the Cluster nodes section's rename/replace forms.
 	AllNodes []NodeConfig
+
+	// ReachLine and ReachTip are the cores' reachability-target readout under the reach_targets field.
+	ReachLine, ReachTip string
 
 	MissingRoles []string
 

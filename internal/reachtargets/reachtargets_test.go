@@ -4,9 +4,12 @@
 package reachtargets
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -146,5 +149,26 @@ func TestRound_FindsAGatewayThatAppearsLater(t *testing.T) {
 	rounds(m, 1)
 	if st := m.Status(); len(st) != 1 || !st[0].Default || !st[0].Up {
 		t.Fatalf("gateway picked up on the next round: %+v", st)
+	}
+}
+
+func TestRound_LogsEachUpDownChangeOnce(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	f := &fakeNet{down: map[[4]byte]bool{}}
+	m := newMon(f, "")
+	m.SetTargets([]string{"10.0.0.1"})
+	rounds(m, 3)
+	f.set("10.0.0.1", true)
+	rounds(m, 6)
+	f.set("10.0.0.1", false)
+	rounds(m, 6)
+	out := buf.String()
+	if strings.Count(out, "[REACH:UP] target 10.0.0.1") != 2 || strings.Count(out, "[REACH:DOWN] target 10.0.0.1") != 1 {
+		t.Fatalf("want up, down, up once each:\n%s", out)
+	}
+	if !strings.Contains(out, "2 of the last 5 pings answered, last error: no answer") {
+		t.Fatalf("down line lacks the reason:\n%s", out)
 	}
 }

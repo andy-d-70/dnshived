@@ -73,13 +73,15 @@ type nodeStatus struct {
 	// Decommissioning: the core is leaving the cluster (absent on an older daemon).
 	Decommissioning bool `json:"decommissioning,omitempty"`
 	// OS is the host's operating system ("debian-13"); Features the optional features it runs. Absent on older daemons.
-	OS          string        `json:"os,omitempty"`
-	Features    *nodeFeatures `json:"features,omitempty"`
-	Epoch       uint64        `json:"epoch"`
-	Generation  uint64        `json:"generation"`
-	Incarnation uint64        `json:"incarnation"`
-	Healthy     bool          `json:"healthy"`
-	Serving     []string      `json:"serving"`
+	OS       string        `json:"os,omitempty"`
+	Features *nodeFeatures `json:"features,omitempty"`
+	// ReachTargets is the core's view of the reachability targets; absent on older daemons.
+	ReachTargets *nodeReach `json:"reach_targets,omitempty"`
+	Epoch        uint64     `json:"epoch"`
+	Generation   uint64     `json:"generation"`
+	Incarnation  uint64     `json:"incarnation"`
+	Healthy      bool       `json:"healthy"`
+	Serving      []string   `json:"serving"`
 	// DHCPActive and DHCPReserved are absent on a daemon without them.
 	DHCPActive   *int `json:"dhcp_active,omitempty"`
 	DHCPReserved *int `json:"dhcp_reserved,omitempty"`
@@ -1186,6 +1188,20 @@ func pushProbeHostManualProbes(node NodeConfig, list []manualProbeDef) error {
 		return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// nodeReach mirrors the daemon's status "reach_targets".
+type nodeReach struct {
+	OK      bool              `json:"ok"`
+	Why     string            `json:"why"`
+	Targets []nodeReachTarget `json:"targets"`
+}
+
+type nodeReachTarget struct {
+	Addr      string `json:"addr"`
+	Up        bool   `json:"up"`
+	Default   bool   `json:"default,omitempty"`
+	LastError string `json:"last_error,omitempty"`
 }
 
 // nodeFeatures mirrors the daemon's status "features".

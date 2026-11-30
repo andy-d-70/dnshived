@@ -40,10 +40,10 @@ const footerLayoutStyle = `
 const footerLayoutScriptHTML = `
 <script>
 (function(){
-var IDS=['title','upd','state','nodes','dhcp','rev','ev','load','nload','uptime','clock','date'];
+var IDS=['title','upd','state','nodes','dhcp','rev','ev','load','nload','uptime','clock','date','os','feat'];
 var NEW=['load','nload','uptime','clock','date'];
-var LABELS={title:'Version',upd:'Update check',state:'Cluster state',nodes:'Nodes',dhcp:'DHCP',rev:'Config revision',ev:'Newest event',load:'Load, all cores combined',nload:'Load per core',uptime:'Uptime (shortest)',clock:'Clock',date:'Date'};
-var DROP=['date','uptime','nload','upd','ev','dhcp','rev','clock','load','title'];
+var LABELS={title:'Version',upd:'Update check',state:'Cluster state',nodes:'Nodes',dhcp:'DHCP',rev:'Config revision',ev:'Newest event',load:'Load, all cores combined',nload:'Load per core',uptime:'Uptime (shortest)',clock:'Clock',date:'Date',os:'Operating system per core',feat:'Feature sets in use'};
+var DROP=['date','uptime','nload','upd','ev','feat','os','dhcp','rev','clock','load','title'];
 var KEY='dnshived-footer', MINW=3, MAXW=60, DRAG=6;
 function def(){return {order:IDS.slice(),off:NEW.slice(),w:{}};}
 function validate(c){
