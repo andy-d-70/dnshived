@@ -580,6 +580,7 @@ func fetchAllScopes(cfg *ProbeConfig) (map[string]probeConfigResponse, []config.
 			continue
 		}
 		byNodeID[r.resp.NodeID] = r.resp
+		rememberNodeReport(r.resp)
 		if len(r.resp.DefaultDNSChecks) > 0 {
 			defaultChecks = r.resp.DefaultDNSChecks
 		}

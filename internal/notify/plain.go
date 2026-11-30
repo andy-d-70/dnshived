@@ -46,7 +46,7 @@ func Plain(prefix, message string) (title, meaning, example string) {
 func (i Impact) Lead() string {
 	switch i {
 	case ClusterAtRisk:
-		return "The cluster has lost two cores or its majority: the next failure takes the service down."
+		return "Fewer than a majority of the cluster's cores answer."
 	case NodeLost:
 		return "One core is not reachable. The others carry the service."
 	case ServiceDegraded:

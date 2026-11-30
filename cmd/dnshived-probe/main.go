@@ -86,6 +86,7 @@ func main() {
 	}
 	log.Printf("[INIT] API listening on %s", cfg.ListenAddr)
 
+	go runClusterNodesFollow(cfg, *cfgPath)
 	waitForConvergence(cfg)
 
 	runners := newProbeRunners(context.Background(), cfg, store, tracker, events, debounce)

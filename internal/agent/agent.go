@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -26,6 +27,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"text/template"
 	"time"
 
@@ -308,8 +310,13 @@ func vrrpPriority(serve, allowed bool) int {
 type relayGateway interface {
 	Available() bool
 	SetPSK(psk string) error
-	Authorize(scope string, incarnation uint64, tokens []json.RawMessage, reason string) (string, error)
+	Authorize(scope string, incarnation uint64, tokens []json.RawMessage, quorum int, reason string) (string, error)
 	Revoke(scope string) error
+}
+
+// reachVerdict tells whether this core reaches a majority of the cluster's external targets.
+type reachVerdict interface {
+	Verdict() (ok bool, why string)
 }
 
 type Agent struct {
@@ -356,10 +363,10 @@ type Agent struct {
 	// centralDNSUpstream is dnsmasq.central's own upstream forwarders.
 	centralDNSUpstream []string
 
-	nodeIPSuffixes map[string]string
+	nodeIPSuffixes atomic.Pointer[map[string]string]
 
 	// vrrpUnicast is the cluster-wide default for scopes without vrrp_unicast.
-	vrrpUnicast *bool
+	vrrpUnicast atomic.Pointer[bool]
 
 	// coreDNSAddress/coreDHCPAddress are the two core instances' own loopback
 	// bind addresses.
@@ -466,6 +473,8 @@ type Agent struct {
 	// scopeMonitor holds the live KindScope beacon state once
 	// StartScopeBeacons has been called.
 	scopeMonitor      *topobeacon.ScopeMonitor
+	reach             reachVerdict
+	peerOnVLANFn      func(scope string) bool // tests only; nil uses scopeMonitor
 	scopeBeaconRunner *topobeacon.ScopeBeaconRunner
 	// scopeProbeFn asks the beacon scheduler to probe scopes at once; tests replace it.
 	scopeProbeFn        func(names ...string)
@@ -509,6 +518,10 @@ type Agent struct {
 	helperClient *helper.Client
 	// vrrpDumpOverride replaces the helper call in tests.
 	vrrpDumpOverride func() ([]byte, error)
+	// reloadKeepalivedOverride replaces the helper reload in tests.
+	reloadKeepalivedOverride func() (bool, error)
+	// emptyKeepalivedReloadAt is the last reload asked for because keepalived ran without its instances.
+	emptyKeepalivedReloadAt time.Time
 
 	// relayGate, when set, is the DHCP relay's authority gate: a scope's gate is
 	// opened on the relay by authorize with the held witness tokens, and closed
@@ -669,7 +682,7 @@ func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.C
 	c := config.Cluster{
 		Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID,
 		DefaultDHCPOptions: a.defaultDHCPOptions,
-		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixes},
+		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
 	}
 	if a.observer != nil {
 		c.Peers = a.observer.AllPeerAddrs()
@@ -695,7 +708,14 @@ func (a *Agent) authorizeRelay(scope string) error {
 	if err := a.relayGate.SetPSK(a.psk); err != nil {
 		return err
 	}
-	if _, err := a.relayGate.Authorize(scope, a.incarnation, tokens, "witness held"); err != nil {
+	quorum, reason := 0, "witness held"
+	if needed, standalone, viaFailure := a.requiredArbiterQuorum(scope); standalone {
+		quorum, reason = needed, "the only configured core"
+		if viaFailure {
+			reason = "every peer unreachable past the fail-grace period; " + a.reachWhy()
+		}
+	}
+	if _, err := a.relayGate.Authorize(scope, a.incarnation, tokens, quorum, reason); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -810,12 +830,36 @@ func (a *Agent) SetCentralDNSUpstream(upstream []string) {
 	a.dnsRenderVer.Add(1)
 }
 
+// SetNodeIPSuffixes may be called at any time; readers see the old or the new map, never a mix.
 func (a *Agent) SetNodeIPSuffixes(suffixes map[string]string) {
-	a.nodeIPSuffixes = suffixes
+	if suffixes == nil {
+		a.nodeIPSuffixes.Store(nil)
+		return
+	}
+	m := maps.Clone(suffixes)
+	a.nodeIPSuffixes.Store(&m)
+}
+
+func (a *Agent) nodeIPSuffixMap() map[string]string {
+	if m := a.nodeIPSuffixes.Load(); m != nil {
+		return *m
+	}
+	return nil
+}
+
+// SetReachTargets sets the external reachability verdict a core needs before it serves alone after its peers failed.
+// Call it before Run.
+func (a *Agent) SetReachTargets(r reachVerdict) {
+	a.reach = r
 }
 
 func (a *Agent) SetVRRPUnicast(on *bool) {
-	a.vrrpUnicast = on
+	if on == nil {
+		a.vrrpUnicast.Store(nil)
+		return
+	}
+	v := *on
+	a.vrrpUnicast.Store(&v)
 }
 
 func (a *Agent) SetCoreDNSAddress(address string) {
@@ -1015,7 +1059,7 @@ func (a *Agent) resolveScopePeerAddr(sc config.ScopeConfig, role string) string 
 			return addr
 		}
 	}
-	suffix := a.nodeIPSuffixes[role]
+	suffix := a.nodeIPSuffixMap()[role]
 	if suffix == "" {
 		return ""
 	}
@@ -1033,7 +1077,7 @@ func configScopeAddr(sc config.ScopeConfig, role string) string {
 
 // unicastOn is the scope's vrrp_unicast, else the cluster default, else false (multicast).
 func (a *Agent) unicastOn(sc config.ScopeConfig) bool {
-	on := a.vrrpUnicast
+	on := a.vrrpUnicast.Load()
 	if sc.VRRPUnicast != nil {
 		on = sc.VRRPUnicast
 	}
@@ -2281,7 +2325,7 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 	text, err := dhcpcentralrender.Render(config.Cluster{
 		Scopes:             a.allScopes(),
 		DefaultDHCPOptions: a.defaultDHCPOptions,
-		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixes},
+		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
 	}, a.dataDir)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DHCP config: %w", err)
@@ -2503,9 +2547,11 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 	// One SIGDATA dump and one interface snapshot for the whole tick, each
 	// parsed once, not asked for again per scope.
 	var vStates map[string]string
+	var dumpErr error
 	var snap *netsnap.Snapshot
 	if len(toCheck) > 0 {
-		if d, err := a.vrrpDump(); err == nil {
+		var d []byte
+		if d, dumpErr = a.vrrpDump(); dumpErr == nil {
 			vStates = vrrpstate.ParseInstanceStates(d)
 		}
 		snap, _ = takeNetSnapshot() // on failure each scope asks the kernel itself, as before
@@ -2598,6 +2644,12 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 				Detail: fmt.Sprintf("dnshived-keepalived.service is %s (expected active)", st.ActiveState), Healable: true})
 			driftedKeepalived = true
 		}
+	}
+
+	if checkKeepalived && !driftedKeepalived && dumpErr != nil && strings.Contains(dumpErr.Error(), vrrpstate.NoInstances) {
+		found = append(found, PlaneHealth{What: "keepalived",
+			Detail: fmt.Sprintf("dnshived-keepalived runs without its scope instances, so this core holds no scope VIP (%v)", dumpErr), Healable: true})
+		a.reloadEmptyKeepalived(dumpErr)
 	}
 
 	if len(driftedScopes) > 0 || driftedKeepalived {
@@ -3408,16 +3460,56 @@ func (a *Agent) rebalanceApproved(scope string) bool {
 
 // --- Witness token management ---
 
-func (a *Agent) requiredArbiterQuorum() (needed int, standalone bool, viaFailure bool) {
+// requiredArbiterQuorum is how many arbiters must agree before this core serves scope. A core configured alone
+// needs itself. A core whose configured peers all failed serves alone only while it still reaches a majority of the
+// external targets and hears no peer on the scope's VLAN; otherwise it may be the one cut off, and it keeps needing
+// the configured majority, which it cannot get (no second server in a split).
+func (a *Agent) requiredArbiterQuorum(scope string) (needed int, standalone bool, viaFailure bool) {
 	if a.observer == nil {
 		return 2, false, false
 	}
 	total := a.observer.EffectiveQuorum().TotalVoters
-	if total <= 1 {
-		rawTotal := a.observer.Quorum().TotalVoters
-		return 1, true, rawTotal > 1
+	if total > 1 {
+		return total/2 + 1, false, false
 	}
-	return total/2 + 1, false, false
+	rawTotal := a.observer.Quorum().TotalVoters
+	if rawTotal <= 1 {
+		return 1, true, false
+	}
+	if why := a.loneServeRefusal(scope); why != "" {
+		loglevel.InfoOnChange("lone:"+scope, "refused", "[AGENT:STANDALONE_REFUSED] scope %s: every peer is unreachable, but this core does not serve alone: %s", scope, why)
+		return rawTotal/2 + 1, false, false
+	}
+	loglevel.InfoOnChange("lone:"+scope, "allowed", "[AGENT:STANDALONE_ALLOWED] scope %s: every peer is unreachable and this core %s", scope, a.reachWhy())
+	return 1, true, true
+}
+
+func (a *Agent) loneServeRefusal(scope string) string {
+	if a.reach == nil {
+		return "no reachability check is running"
+	}
+	if ok, why := a.reach.Verdict(); !ok {
+		return why
+	}
+	if a.peerHeardOnVLAN(scope) {
+		return "a peer still answers on this scope's VLAN"
+	}
+	return ""
+}
+
+func (a *Agent) peerHeardOnVLAN(scope string) bool {
+	if a.peerOnVLANFn != nil {
+		return a.peerOnVLANFn(scope)
+	}
+	return a.scopeMonitor != nil && a.scopeMonitor.PeerReachable(scope, cluster.OtherCoreRoles(a.role))
+}
+
+func (a *Agent) reachWhy() string {
+	if a.reach == nil {
+		return "no reachability check"
+	}
+	_, why := a.reach.Verdict()
+	return why
 }
 
 // arbiterCandidate is one arbiter instance this node may poll for a
@@ -3535,7 +3627,7 @@ func (a *Agent) acquireWitness(scope string) bool {
 			delete(a.tokenRaw[scope], r.addr)
 		}
 	}
-	required, standalone, viaFailure := a.requiredArbiterQuorum()
+	required, standalone, viaFailure := a.requiredArbiterQuorum(scope)
 	quorumOK := agreed >= required
 	if quorumOK {
 		a.witness[scope] = WitnessState{Held: true, ExpiresAt: minExpiry}
@@ -3900,10 +3992,45 @@ func (a *Agent) ensureKeepalivedRunning() error {
 	return errNoHelper
 }
 
+// StopPersisting stops every later write of the trunk statistics to disk. Used before a node wipes its data.
+func (a *Agent) StopPersisting() {
+	if a.trunkReliability != nil {
+		a.trunkReliability.StopPersisting()
+	}
+}
+
+// emptyKeepalivedReloadEvery limits the reloads asked for by reloadEmptyKeepalived.
+const emptyKeepalivedReloadEvery = time.Minute
+
+// reloadEmptyKeepalived makes keepalived read its configuration file again after it was found running without any
+// scope instance (a reload that could not read the file leaves keepalived 2.2 empty). The file on disk is the last
+// full render, so nothing is rendered here and the priorities stay as decided.
+func (a *Agent) reloadEmptyKeepalived(cause error) {
+	a.mu.Lock()
+	if time.Since(a.emptyKeepalivedReloadAt) < emptyKeepalivedReloadEvery {
+		a.mu.Unlock()
+		return
+	}
+	a.emptyKeepalivedReloadAt = time.Now()
+	a.mu.Unlock()
+	loglevel.Warnf("[AGENT:KEEPALIVED_EMPTY] keepalived runs without its scope instances (%v): reloading its configuration", cause)
+	if throttled, err := a.reloadKeepalived(); err != nil {
+		loglevel.Warnf("[AGENT:KEEPALIVED_EMPTY] reload failed: %v", err)
+	} else if throttled {
+		loglevel.Infof("[AGENT:KEEPALIVED_EMPTY] reload throttled by the helper, next check retries")
+		a.mu.Lock()
+		a.emptyKeepalivedReloadAt = time.Time{}
+		a.mu.Unlock()
+	}
+}
+
 // reloadKeepalived reloads the consolidated keepalived unit after its
 // config has been re-rendered.
 func (a *Agent) reloadKeepalived() (throttled bool, err error) {
 	defer a.unitsChanged()
+	if a.reloadKeepalivedOverride != nil {
+		return a.reloadKeepalivedOverride()
+	}
 	if a.helperClient != nil {
 		return a.helperClient.ReloadKeepalived()
 	}
@@ -4136,14 +4263,46 @@ func atomicRender(path string, tmpl *template.Template, data interface{}) error 
 	return atomicWriteFile(path, buf.Bytes(), 0o600)
 }
 
+// selinuxXattr holds a file's SELinux label.
+const selinuxXattr = "security.selinux"
+
+// copyLabel gives dst the value of attr that src has. A replacement file is created with the directory's default
+// label; copying the label of the file it replaces keeps it readable for the confined service that reads it from the
+// moment it is renamed into place. Nothing to copy (no SELinux, first write) is not an error.
+func copyLabel(src, dst, attr string) error {
+	buf := make([]byte, 256)
+	for {
+		n, err := syscall.Getxattr(src, attr, buf)
+		switch {
+		case errors.Is(err, syscall.ERANGE):
+			buf = make([]byte, len(buf)*4)
+			continue
+		case errors.Is(err, syscall.ENODATA), errors.Is(err, syscall.ENOTSUP), errors.Is(err, os.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		}
+		return syscall.Setxattr(dst, attr, buf[:n], 0)
+	}
+}
+
 // atomicWriteFile writes data to path via a temp file + fsync + rename,
 // cleaning up the temp file on every failure path.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	os.Remove(path + ".tmp") // fixed temp name of older versions
+	// A unique temp name: two writers of the same file must not remove or rename each other's half-written temp.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
+	}
+	tmp := f.Name()
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := copyLabel(path, tmp, selinuxXattr); err != nil {
+		loglevel.Warnf("[AGENT:SELINUX] keep the label of %s on its replacement: %v (the helper relabels before the next reload)", path, err)
 	}
 	if err := chownToServiceUser(f, os.Geteuid()); err != nil {
 		f.Close()

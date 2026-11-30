@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"dnshived/internal/access"
+	"dnshived/internal/reachtargets"
 )
 
 var dhcpLeaseTimePattern = regexp.MustCompile(`^\d+[smhd]?$`)
@@ -778,6 +779,10 @@ type Cluster struct {
 
 	TrustedHosts []string `json:"trusted_hosts,omitempty"`
 
+	// ReachTargets are the external addresses (1, 3 or 5) a core pings to tell "every peer is dead" from "this core
+	// is cut off" before it serves alone. Empty means the default gateway alone.
+	ReachTargets []string `json:"reach_targets,omitempty"`
+
 	// LegacyDryRun is set by Load when the file still carries the removed
 	// dry_run key; Save never writes it back.
 	LegacyDryRun bool `json:"-"`
@@ -982,6 +987,9 @@ type documentV2Extra struct {
 
 	// ParkedScopes is left out while there are none, so a cluster without any keeps its hash.
 	ParkedScopes map[string]ScopeConfig `json:"parked_scopes,omitempty"`
+
+	// ReachTargets is left out while there are none, so a cluster without a list keeps its hash.
+	ReachTargets []string `json:"reach_targets,omitempty"`
 }
 
 // ConfigDocumentHash returns a stable, truncated SHA-256 digest over every
@@ -1432,6 +1440,11 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 		if net.ParseIP(h) == nil {
 			r.Errors = append(r.Errors, fmt.Sprintf("trusted_hosts: %q is not a valid IP address", h))
 		}
+	}
+	if err := reachtargets.Validate(c.ReachTargets); err != nil {
+		r.Errors = append(r.Errors, "reach_targets: "+err.Error())
+	} else if len(c.ReachTargets) == 1 {
+		r.Warnings = append(r.Warnings, "reach_targets has one address: when it is down, a core whose peers are gone does not serve alone; 3 are recommended")
 	}
 	if len(c.TrustedHosts) == 0 {
 		r.Warnings = append(r.Warnings, "trusted_hosts is empty — the arbiter's token endpoints and /api/v1/ping accept requests from any source address")

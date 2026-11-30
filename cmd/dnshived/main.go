@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"dnshived/internal/activation"
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/agent"
 	"dnshived/internal/arbiter"
 	"dnshived/internal/auditlog"
@@ -55,6 +56,7 @@ import (
 	"dnshived/internal/lease"
 	"dnshived/internal/leasesync"
 	"dnshived/internal/loglevel"
+	"dnshived/internal/reachtargets"
 	"dnshived/internal/relaygate"
 	"dnshived/internal/state"
 	"dnshived/internal/sysinfo"
@@ -381,9 +383,16 @@ func main() {
 	loglevel.Infof("[FENCING:INIT] watermark loaded: %s", watermark.Current())
 
 	ag := agent.New(cfg.Role, self.NodeID, self.Incarnation, cfg.PSK, dataDir(cfg), cfg.Scopes, observer)
+	persistStoppers = append(persistStoppers, observer.StopPersisting, ag.StopPersisting)
 	// The relay gate is used whenever the relay's socket exists on this node (checked on every authorize, so a
 	// relay that starts later is picked up).
 	ag.SetRelayGate(&relaygate.Client{Path: relaygate.DefaultPath})
+	startFeatures()
+	reach := reachtargets.New(addrprobe.ICMP)
+	reach.SetTargets(cfg.ReachTargets)
+	reachMon.Store(reach)
+	go reach.Run(context.Background())
+	ag.SetReachTargets(reach)
 	ag.SetTLS(cfg.TLSEnabled())
 	ag.SetGlobalDNSRecords(cfg.GlobalDNSRecords)
 	ag.SetLocalDomains(cfg.LocalDomains)
@@ -724,6 +733,7 @@ func main() {
 		arbiterMgr.SetTrustedHosts(trustedHostsWithFallback)
 		arbiterMgr.SetNodeID(self.NodeID)
 		arbiterMgr.AddRoutes(mux)
+		persistStoppers = append(persistStoppers, arbiterMgr.StopPersisting)
 	}
 
 	var leaseSyncHandler *leasesync.Handler
@@ -893,6 +903,10 @@ func main() {
 			"plane_warnings":    planeWarnings.strings(),
 			"mgmt_vip_state":    ag.CachedMgmtVIPState(),
 			"holds_mgmt_vip":    ag.CachedMgmtVIPState() == "MASTER",
+			"decommissioning":   decommissioning.Load(),
+			"reach_targets":     reachStatus(),
+			"os":                osName(),
+			"features":          featuresOf(fresh),
 		}
 	}
 	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
@@ -1257,6 +1271,7 @@ func main() {
 			"incarnation":          self.Incarnation,
 			"default_dns_checks":   current.EffectiveDefaultDNSChecks(),
 			"cluster_has_upstream": clusterHasUpstream,
+			"cluster_nodes":        liveCoreNodes(current, observer.Snapshot()),
 		})
 	}))
 
@@ -1369,8 +1384,10 @@ func main() {
 	mux.HandleFunc("POST /api/v1/nodes/replace", authMw.RequireAdmin(replaceNodeHandler(*cfgPath, observer, ag, arbiterMgr, leaseSyncHandler)))
 	mux.HandleFunc("POST /api/v1/nodes/update-peer", authMw.RequireAdmin(updatePeerHandler(*cfgPath, observer, ag)))
 	mux.HandleFunc("POST /api/v1/nodes/update-trusted-hosts", authMw.RequireAdmin(updateTrustedHostsHandler(*cfgPath, observer, arbiterMgr, leaseSyncHandler)))
+	go runPeerHeal(context.Background(), *cfgPath, self.Role, observer, arbiterMgr, leaseSyncHandler)
 	mux.HandleFunc("POST /api/v1/nodes/reset-role-addressing", authMw.RequireAdmin(resetRoleAddressingHandler(*cfgPath, observer, ag)))
 	mux.HandleFunc("POST /api/v1/nodes/remove-peer", authMw.RequireAdmin(removePeerHandler(*cfgPath, observer, ag, arbiterMgr, leaseSyncHandler)))
+	mux.HandleFunc("POST /api/v1/token/release", authMw.RequireAdmin(releaseGrantsHandler(arbiterMgr)))
 	mux.HandleFunc("POST /api/v1/nodes/inspect", authMw.RequireAdmin(inspectNodeHandler()))
 
 	mux.HandleFunc("GET /api/v1/discovered-nodes", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -1429,6 +1446,7 @@ func main() {
 
 	// POST /api/v1/backups — create a backup right now, on demand, separate
 	// from the automated ticker above.
+	mux.HandleFunc("POST /api/v1/reach-targets", authMw.RequireAdmin(handleSetReachTargets(*cfgPath)))
 	mux.HandleFunc("POST /api/v1/backups", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Password string `json:"password"`
@@ -1702,6 +1720,7 @@ func (rl *reconcileLoop) once(reason string) {
 	cur := currentConfig.Load()
 	curHash, curHashV2 := rl.configHashes(cur)
 	rl.observer.UpdateConfigState(cur.ConfigRevision, curHash, curHashV2, cur.MembershipEpoch)
+	rl.observer.SetJournalRev(journalRev())
 	startHold, memberHold := outage.evaluate(cur, curHash, curHashV2, peerViews(rl.observer.Snapshot()), time.Now())
 	holdKey := fmt.Sprintf("%v/%v", startHold != "", memberHold != "")
 	if holdKey != rl.lastHoldKey {
@@ -2209,6 +2228,9 @@ type configUpdate struct {
 
 	// ParkedScopes absent (an older sender) leaves the parked scopes unchanged; a map, empty or not, replaces them.
 	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes"`
+	// ReachTargets absent (an older sender) leaves the reachability targets unchanged; a list, empty or not, replaces
+	// them (empty = the default gateway).
+	ReachTargets *[]string `json:"reach_targets"`
 
 	BackupEnabled          bool   `json:"backup_enabled"`
 	BackupIntervalHours    int    `json:"backup_interval_hours"`
@@ -2248,6 +2270,12 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 		c.ParkedScopes = nil
 		if len(*u.ParkedScopes) > 0 {
 			c.ParkedScopes = *u.ParkedScopes
+		}
+	}
+	if u.ReachTargets != nil {
+		c.ReachTargets = nil
+		if len(*u.ReachTargets) > 0 {
+			c.ReachTargets = append([]string(nil), *u.ReachTargets...)
 		}
 	}
 	c.ProbeIntervalMS = u.ProbeIntervalMS
@@ -2344,10 +2372,17 @@ func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Age
 		ag.SetGlobalDNSRecords(current.GlobalDNSRecords)
 		ag.SetLocalDomains(current.LocalDomains)
 		ag.SetDefaultDHCPOptions(current.DefaultDHCPOptions)
+		if r := reachMon.Load(); r != nil {
+			r.SetTargets(current.ReachTargets)
+		}
 		if current.ScopeDefaults != nil {
 			ag.SetCentralDNSUpstream(current.ScopeDefaults.Upstream)
+			ag.SetNodeIPSuffixes(current.ScopeDefaults.NodeIPSuffixes)
+			ag.SetVRRPUnicast(current.ScopeDefaults.VRRPUnicast)
 		} else {
 			ag.SetCentralDNSUpstream(nil)
+			ag.SetNodeIPSuffixes(nil)
+			ag.SetVRRPUnicast(nil)
 		}
 		ag.SetCoreDNSAddress(current.CoreDNSAddress)
 		ag.SetCoreDHCPAddress(current.CoreDHCPAddress)
@@ -2374,18 +2409,24 @@ func clusterIdentityFieldsChanged(c *config.Cluster, upd configUpdate) bool {
 // emergencyCloseAllGates closes every configured scope's DHCP gate and
 // returns an exit code; it never blocks.
 func emergencyCloseAllGates(cfg *config.Cluster) int {
-	// The relay is the gate: revoke every scope there. Its own deadline is the backstop if this does not reach it.
-	relayClient := &relaygate.Client{Path: relaygate.DefaultPath}
+	closeAllGates(relaygate.DefaultPath)
+	return 0
+}
+
+// closeAllGates revokes every scope at the relay and reports whether this node now verifiably serves no DHCP: the
+// revoke succeeded, or there is no relay gate socket at all. On false the relay's own deadline is the backstop.
+func closeAllGates(socket string) bool {
+	relayClient := &relaygate.Client{Path: socket}
 	if !relayClient.Available() {
 		loglevel.Infof("[EMERGENCY] no relay gate socket on this node: nothing to revoke")
-		return 0
+		return true
 	}
 	if err := relayClient.RevokeAll(); err != nil {
 		loglevel.Warnf("[EMERGENCY] relay revoke-all failed: %v (the relay deadline still closes every scope)", err)
-		return 0
+		return false
 	}
 	loglevel.Infof("[EMERGENCY] relay: every scope revoked")
-	return 0
+	return true
 }
 
 // helperSocketFor is the config's helper_socket, or the default path when
@@ -2421,4 +2462,21 @@ func applyConfigFormat(path, mode string) {
 			loglevel.Infof("[CONFIG] the configuration is now stored split (%s.d, manifest and one part per domain and scope); the single file is kept as %s.pre-split", path, filepath.Base(path))
 		}
 	}
+}
+
+var reachMon atomic.Pointer[reachtargets.Monitor]
+
+type reachTargetsStatus struct {
+	OK      bool                        `json:"ok"`
+	Why     string                      `json:"why"`
+	Targets []reachtargets.TargetStatus `json:"targets"`
+}
+
+func reachStatus() *reachTargetsStatus {
+	r := reachMon.Load()
+	if r == nil {
+		return nil
+	}
+	ok, why := r.Verdict()
+	return &reachTargetsStatus{OK: ok, Why: why, Targets: r.Status()}
 }

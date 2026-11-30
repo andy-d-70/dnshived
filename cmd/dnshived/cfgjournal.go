@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -33,7 +34,6 @@ import (
 	"dnshived/internal/dnsstore/vfs"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/tlspin"
-	"dnshived/internal/trustedhosts"
 )
 
 const (
@@ -67,15 +67,18 @@ type cfgJournalRuntime struct {
 
 	templatesWriter *cfgjournal.Writer
 	templatesDoc    *cfgjournal.Document
-	secretIdxWriter *cfgjournal.Writer
-	secretIdxDoc    *cfgjournal.Document
-	token           string
-	scheme          string
-	client          *http.Client
-	addrOf          func(role string) (string, bool)
-	kick            chan struct{}
-	errMu           sync.Mutex
-	lastErr         string
+	// platformRolesWriter keeps each core's own interface names (platform-roles).
+	platformRolesWriter *cfgjournal.Writer
+	platformRolesDoc    *cfgjournal.Document
+	secretIdxWriter     *cfgjournal.Writer
+	secretIdxDoc        *cfgjournal.Document
+	token               string
+	scheme              string
+	client              *http.Client
+	addrOf              func(role string) (string, bool)
+	kick                chan struct{}
+	errMu               sync.Mutex
+	lastErr             string
 
 	ag      *agent.Agent
 	engine  *desired.Engine
@@ -88,6 +91,20 @@ type cfgJournalRuntime struct {
 	// docCache is the last answer per shared document and the journal head it was read at, set only right after a
 	// successful sync. Guarded by cfgWriteMu.
 	docCache map[string]cachedDoc
+	// ownAddrTried is the last check of this core's own node address. Guarded by cfgWriteMu.
+	ownAddrTried time.Time
+	// platformTried is the last exchange of interface names. Guarded by cfgWriteMu.
+	platformTried time.Time
+	// liveConfig, when set, replaces currentConfig (tests run several cores in one process).
+	liveConfig func() *config.Cluster
+}
+
+// journalRev is the journal position of this core's configuration, 0 without the journal.
+func journalRev() uint64 {
+	if j := cfgJournal.Load(); j != nil {
+		return j.fileRev.Load()
+	}
+	return 0
 }
 
 // cfgJournalStatus is the journal's part of /api/v1/status; nil while the journal is off. It reads only values kept
@@ -108,6 +125,7 @@ func cfgJournalStatus() map[string]any {
 		"commit_index": j.store.CommitIndex(),
 		"applied_rev":  j.fileRev.Load(),
 		"last_error":   lastErr,
+		"resync":       resyncs.snapshot(),
 		"docs":         []string{secretIndexDoc, templatesDoc},
 	}
 }
@@ -162,7 +180,7 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 		_ = st.Close()
 		return
 	}
-	node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids)}, st, vfs.OS{}, dir)
+	node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids), Majority: storeMajority}, st, vfs.OS{}, dir)
 	if err != nil {
 		loglevel.Warnf("[CFGJOURNAL:ERROR] replication: %v", err)
 		_ = st.Close()
@@ -183,13 +201,15 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	}
 	j := &cfgJournalRuntime{path: cfgPath, dataDir: dataDir(cfg), store: st, node: node, token: token, scheme: scheme, client: client, addrOf: addrOf, kick: make(chan struct{}, 1), ag: ag, engine: engine, authMw: authMw}
 	drv := j.build()
-	allowed := trustedhosts.New(trusted)
-	allow := func(r *http.Request) bool { return allowed.Allowed(r.RemoteAddr) }
+	allow := peerAllow(observer, trusted)
 	drv.RoutesAt(mux, cfgJournalReplPrefix, token, allow)
 	mux.HandleFunc("POST "+cfgJournalProposePath, j.handlePropose(allow))
+	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
+	mux.HandleFunc("POST "+cfgJournalRebasePath, j.handleRebase(authMw, observer))
 	cfgJournal.Store(j)
 	drv.Start()
 	go j.applyLoop()
+	persistStoppers = append(persistStoppers, drv.Stop)
 	j.poke()
 	loglevel.Infof("[CFGJOURNAL:START] configuration journal open at revision %d (voters %v)", st.View().Rev(), ids)
 }
@@ -214,6 +234,8 @@ func (j *cfgJournalRuntime) build() *dnsrepl.Driver {
 	j.templatesWriter = cfgjournal.NewWriter(journal, j.templatesDoc, j.store.View)
 	j.secretIdxDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: secretIndexDoc, Path: filepath.Join(j.dataDir, "secret-index.json"), Mode: 0o600, Empty: emptySecretIndex}
 	j.secretIdxWriter = cfgjournal.NewWriter(journal, j.secretIdxDoc, j.store.View)
+	j.platformRolesDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: platformRolesDoc, Path: filepath.Join(j.dataDir, "platform-roles.json"), Mode: 0o600, Empty: emptyPlatformRoles}
+	j.platformRolesWriter = cfgjournal.NewWriter(journal, j.platformRolesDoc, j.store.View)
 	j.writer.Validate = func(tree any) error {
 		c, err := j.doc.Candidate(tree)
 		if err != nil {
@@ -277,15 +299,17 @@ func (j *cfgJournalRuntime) syncLocked() (uint64, error) {
 	if head == j.seenRev && j.seenRev != 0 {
 		return j.fileRev.Load(), nil
 	}
-	_, _, err := j.writer.Sync()
-	if err == nil {
-		_, _, err = j.pendingWriter.Sync()
-	}
-	if err == nil {
-		_, _, err = j.templatesWriter.Sync()
-	}
-	if err == nil {
-		_, _, err = j.secretIdxWriter.Sync()
+	var err error
+	for _, d := range j.docs() {
+		if _, _, err = d.w.Sync(); err != nil && errors.As(err, new(*cfgjournal.ConflictError)) {
+			if j.resyncLocked(d) {
+				_, _, err = d.w.Sync()
+			}
+		}
+		if err != nil {
+			break
+		}
+		resyncs.settled(d.name)
 	}
 	j.noteErr(err)
 	if err != nil {
@@ -306,8 +330,14 @@ func (j *cfgJournalRuntime) applyLoop() {
 		case <-j.kick:
 		case <-t.C:
 		}
+		if decommissioning.Load() {
+			return // the cleanup must not find cluster.json written again
+		}
 		cfgWriteMu.Lock()
-		_, _ = j.syncLocked()
+		if _, err := j.syncLocked(); err == nil {
+			j.fixOwnAddressingLocked(time.Now())
+			j.syncPlatformRolesLocked(time.Now())
+		}
 		cfgWriteMu.Unlock()
 	}
 }
@@ -317,6 +347,9 @@ type proposeRequest struct {
 	Origin  uint8              `json:"origin"`
 	TimeMs  int64              `json:"time_ms"`
 	Entries []cfgjournal.Entry `json:"entries"`
+	// Keep asks the leader to store conflict-log entries only (a resync keeps a core's own values); an older leader
+	// refuses the unknown field, and the entries name conflict logs, so they can never be taken as a change.
+	Keep bool `json:"keep,omitempty"`
 }
 
 type proposeAnswer struct {
@@ -341,6 +374,8 @@ func (j *cfgJournalRuntime) writerFor(entries []cfgjournal.Entry) (*cfgjournal.W
 	case templatesDoc, secretIndexDoc:
 		w, d, err := j.sharedDoc(entries[0].Doc)
 		return w, d, err
+	case platformRolesDoc:
+		return j.platformRolesWriter, j.platformRolesDoc, nil
 	}
 	return nil, nil, fmt.Errorf("%w: unknown document %q", cfgjournal.ErrEntry, entries[0].Doc)
 }
@@ -390,6 +425,19 @@ func (j *cfgJournalRuntime) propose(m cfgjournal.Meta, entries []cfgjournal.Entr
 }
 
 func (j *cfgJournalRuntime) forward(m cfgjournal.Meta, entries []cfgjournal.Entry) (cfgjournal.Result, error) {
+	return j.forwardReq(m, entries, false)
+}
+
+// forwardKept stores conflict-log entries through the leading core.
+func (j *cfgJournalRuntime) forwardKept(m cfgjournal.Meta, entries []cfgjournal.Entry) (uint64, error) {
+	if j.node.Role() == dnsrepl.Leader {
+		return j.writer.AppendKept(m, entries)
+	}
+	res, err := j.forwardReq(m, entries, true)
+	return res.Rev, err
+}
+
+func (j *cfgJournalRuntime) forwardReq(m cfgjournal.Meta, entries []cfgjournal.Entry, keep bool) (cfgjournal.Result, error) {
 	var leader, addr string
 	for wait := time.Now().Add(leaderWait); ; {
 		var ok bool
@@ -402,7 +450,7 @@ func (j *cfgJournalRuntime) forward(m cfgjournal.Meta, entries []cfgjournal.Entr
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	body, err := json.Marshal(proposeRequest{Author: m.Author, Origin: m.Origin, TimeMs: m.TimeMs, Entries: entries})
+	body, err := json.Marshal(proposeRequest{Author: m.Author, Origin: m.Origin, TimeMs: m.TimeMs, Entries: entries, Keep: keep})
 	if err != nil {
 		return cfgjournal.Result{}, err
 	}
@@ -417,9 +465,13 @@ func (j *cfgJournalRuntime) forward(m cfgjournal.Meta, entries []cfgjournal.Entr
 		return cfgjournal.Result{}, fmt.Errorf("send the change to %s: %w", leader, err)
 	}
 	defer resp.Body.Close()
-	var ans proposeAnswer
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&ans); err != nil {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
 		return cfgjournal.Result{}, fmt.Errorf("answer of %s (%d): %w", leader, resp.StatusCode, err)
+	}
+	var ans proposeAnswer
+	if err := json.Unmarshal(raw, &ans); err != nil {
+		return cfgjournal.Result{}, fmt.Errorf("answer of %s: HTTP %d %q", leader, resp.StatusCode, strings.TrimSpace(string(raw[:min(len(raw), 200)])))
 	}
 	switch {
 	case resp.StatusCode == http.StatusOK:
@@ -445,6 +497,16 @@ func (j *cfgJournalRuntime) handlePropose(allow func(*http.Request) bool) http.H
 		}
 		if j.node.Role() != dnsrepl.Leader {
 			writeJSON(w, http.StatusConflict, proposeAnswer{Code: "not_leader", Error: "this core does not lead the configuration journal"})
+			return
+		}
+		meta := cfgjournal.Meta{Author: req.Author, Origin: req.Origin, TimeMs: req.TimeMs}
+		if req.Keep {
+			rev, err := j.writer.AppendKept(meta, req.Entries)
+			if err != nil {
+				writeJSON(w, proposeStatus(err), proposeError(err))
+				return
+			}
+			writeJSON(w, http.StatusOK, proposeAnswer{Rev: rev})
 			return
 		}
 		wr, _, werr := j.writerFor(req.Entries)

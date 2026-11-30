@@ -151,11 +151,11 @@ func TestCoreRoleLiveness_SelfAndReachablePeers(t *testing.T) {
 
 	o.SetPeerForTest("peer-core2", &PeerState{
 		Addr: "peer-core2", Reachable: true,
-		Identity: &identity.Identity{Role: "core-2"},
+		Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: true},
 	})
 	o.SetPeerForTest("peer-core3", &PeerState{
 		Addr: "peer-core3", Reachable: true,
-		Identity: &identity.Identity{Role: "core-3"},
+		Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: true},
 	})
 	o.SetPeerForTest("peer-unreachable", &PeerState{
 		Addr: "peer-unreachable", Reachable: false,
@@ -192,6 +192,29 @@ func TestCoreRoleLiveness_UnreachablePeerDoesNotCount(t *testing.T) {
 	_, _, core3 := o.CoreRoleLiveness()
 	if core3 {
 		t.Error("core3Alive = true, want false (peer is unreachable)")
+	}
+}
+
+// A reachable peer that sees no majority itself (one-sided trust, cut off) gets no witness grants, so it must not
+// count as an owner candidate.
+func TestCoreRoleLiveness_ReachablePeerWithoutQuorumDoesNotCount(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("peer-core2", &PeerState{
+		Addr: "peer-core2", Reachable: true,
+		Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: false},
+	})
+	o.SetPeerForTest("peer-core3", &PeerState{
+		Addr: "peer-core3", Reachable: true,
+		Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: true},
+	})
+
+	_, core2, core3 := o.CoreRoleLiveness()
+	if core2 {
+		t.Error("core2Alive = true for a reachable peer that claims no quorum")
+	}
+	if !core3 {
+		t.Error("core3Alive = false for a reachable peer with quorum")
 	}
 }
 
@@ -481,6 +504,7 @@ func TestObserver_ObserveMgmtBeacon_HeardProducesReachableEntry(t *testing.T) {
 func TestObserver_ObserveMgmtBeacon_NotHeardProducesUnreachableEntry(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
 	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("core-2-addr", &PeerState{Addr: "core-2-addr", Identity: &identity.Identity{Role: "core-2"}})
 
 	o.ObserveMgmtBeacon("core-2", false)
 
@@ -501,6 +525,7 @@ func TestObserver_ObserveMgmtBeacon_NotHeardProducesUnreachableEntry(t *testing.
 func TestObserver_ObserveMgmtBeacon_IndependentPerRole(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
 	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("core-3-addr", &PeerState{Addr: "core-3-addr", Identity: &identity.Identity{Role: "core-3"}})
 
 	o.ObserveMgmtBeacon("core-2", true)
 	o.ObserveMgmtBeacon("core-3", false)
@@ -1323,5 +1348,41 @@ func TestDeriveRoleAddr_MalformedPrimaryAddrReturnsEmpty(t *testing.T) {
 
 	if got := o.DeriveRoleAddr("core-2", "192.168.10."); got != "" {
 		t.Errorf("DeriveRoleAddr(core-2, ...) = %q, want empty (malformed primary address)", got)
+	}
+}
+
+func TestObserver_AllowsHostFollowsTheTrustedList(t *testing.T) {
+	o := NewObserver(identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}, "self-addr", nil, "")
+	o.SetTrustedHosts([]string{"192.0.2.26", "192.0.2.55"})
+	if !o.AllowsHost("192.0.2.55:4000") || o.AllowsHost("192.0.2.52:4000") {
+		t.Fatal("first list not applied")
+	}
+	o.SetTrustedHosts([]string{"192.0.2.26", "192.0.2.52"})
+	if o.AllowsHost("192.0.2.55:4000") || !o.AllowsHost("192.0.2.52:4000") {
+		t.Error("the check must follow a changed list (a replaced core must be refused, its replacement allowed)")
+	}
+}
+
+// A role nobody holds (removed, or never onboarded) is not a failed path: it must not show up at all.
+func TestObserver_ObserveMgmtBeacon_RoleWithoutMemberHasNoPath(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); ok {
+		t.Error("a never onboarded role got a (failed) mgmt path")
+	}
+
+	o.SetPeerForTest("core-2-addr", &PeerState{Addr: "core-2-addr", Identity: &identity.Identity{Role: "core-2"}})
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); !ok {
+		t.Fatal("a member's unheard beacon must show as a failed path")
+	}
+	o.mu.Lock()
+	delete(o.peers, "core-2-addr") // peer gone without RemovePeer (removal handled elsewhere first)
+	o.mu.Unlock()
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); ok {
+		t.Error("the mgmt path of a role that left stays listed as failed")
 	}
 }

@@ -354,3 +354,32 @@ func TestTemplateJournalActive_UsesAFreshSnapshotWithoutAsking(t *testing.T) {
 		t.Fatalf("a stale snapshot falls back to asking: calls=%d", calls.Load())
 	}
 }
+
+func TestPostSharedDocChanges_AsksTheNextCoreAfterARefusal(t *testing.T) {
+	leaving := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"cfgjournal: journal: append: dnsrepl: stopped"}`, http.StatusUnprocessableEntity)
+	}))
+	defer leaving.Close()
+	took := 0
+	survivor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		took++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer survivor.Close()
+	nodes := []NodeConfig{
+		{Name: "core-3", Addr: strings.TrimPrefix(leaving.URL, "http://")},
+		{Name: "core-1", Addr: strings.TrimPrefix(survivor.URL, "http://")},
+	}
+	if err := postSharedDocChanges(nodes, "secret-index", "ann", nil); err != nil || took != 1 {
+		t.Errorf("err = %v, survivor took %d: a core that is leaving must not block the change", err, took)
+	}
+
+	conflict := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "conflict", http.StatusConflict)
+	}))
+	defer conflict.Close()
+	nodes[0].Addr = strings.TrimPrefix(conflict.URL, "http://")
+	if err := postSharedDocChanges(nodes, "secret-index", "ann", nil); !errors.Is(err, cfgjournal.ErrConflict) || took != 1 {
+		t.Errorf("err = %v, survivor took %d: a conflict is final", err, took)
+	}
+}

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -781,12 +782,21 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	if survivor.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+survivor.AdminToken)
 	}
+	var respBody []byte
 	resp, err := replaceClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("replace node: %w", err)
+	if err == nil {
+		respBody, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	newControl := resolveReplacementControlAddr(addr, survivor.Addr)
+	if err != nil {
+		// The request may have been carried out although its answer was lost: ask the cores before reporting.
+		if !coresListPeer(cfg, newControl) {
+			return "", fmt.Errorf("replace node: %w (some steps may have run on %s; check Cluster settings, Nodes)", err, survivor.Name)
+		}
+		log.Printf("[NODES] answer of %s lost (%v), but the cores list %s as a peer: finishing the web part", survivor.Name, err, newControl)
+		resp, respBody = &http.Response{StatusCode: http.StatusOK}, []byte(`{"answer_lost_error":"the answer of the core was lost; the cores show the new node as a member"}`)
+	}
 	if resp.StatusCode == http.StatusConflict {
 		var refused struct {
 			Warnings []string `json:"interface_warnings"`
@@ -797,6 +807,7 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("replace node: %s: %s", resp.Status, string(respBody))
 	}
+	stepErrs := replaceStepErrors(respBody)
 
 	entry := NodeConfig{Name: role, Addr: resolveReplacementControlAddr(addr, survivor.Addr), TLS: true, AdminToken: nodesSharedToken(cfg)}
 	nodes := append([]NodeConfig{}, cfg.Nodes...)
@@ -819,6 +830,9 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 
 	var fanoutErrs []string
 	for _, n := range siblingNodes(cfg) {
+		if n.Name == role {
+			continue // the replaced node itself
+		}
 		if err := applyProbeChangeRemote(n, cfg, "/internal/nodes/replace", entry, nodesSharedToken(cfg)); err != nil {
 			fanoutErrs = append(fanoutErrs, n.Name+": "+err.Error())
 		}
@@ -833,7 +847,11 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 		}
 	}
 
-	pushAudit(*survivor, userName, "node.replace", fmt.Sprintf("replaced %s with %s (via %s)", role, addr, survivor.Name))
+	auditDetail := fmt.Sprintf("replaced %s with %s (via %s)", role, addr, survivor.Name)
+	if len(stepErrs) > 0 {
+		auditDetail += "; failed steps: " + strings.Join(stepErrs, "; ")
+	}
+	pushAudit(*survivor, userName, "node.replace", auditDetail)
 
 	full := nodesIncludingSelf(&newCfg)
 	patchNodes := make([]probeClusterNodePatch, 0, len(full))
@@ -848,6 +866,9 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	}
 
 	msg := fmt.Sprintf("%s adopted as %s via %s.\n", addr, role, survivor.Name)
+	if len(stepErrs) > 0 {
+		msg += fmt.Sprintf("\nWarning: the replacement is incomplete, these steps failed on %s:\n  %s\n", survivor.Name, strings.Join(stepErrs, "\n  "))
+	}
 	if len(fanoutErrs) > 0 {
 		msg += fmt.Sprintf("\nWarning: the other core node(s) may not show this yet — retry there directly: %v\n", fanoutErrs)
 	}
@@ -855,6 +876,53 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 		msg += fmt.Sprintf("\nWarning: could not refresh cluster_nodes on some probe host(s) — they may still be polling stale addresses until manually refreshed: %v\n", probeErrs)
 	}
 	return msg, nil
+}
+
+// coresListPeer reports whether a majority of the reachable cores list addr as a peer (seen or unreachable).
+func coresListPeer(cfg *WebConfig, addr string) bool {
+	return listedByMajority(fetchStatuses(nodesIncludingSelf(cfg)), addr)
+}
+
+func listedByMajority(statuses map[string]nodeStatus, addr string) bool {
+	listed, answered := 0, 0
+	for _, st := range statuses {
+		if st.Role == "" {
+			continue
+		}
+		answered++
+		if slices.Contains(st.PeersVisible, addr) || slices.Contains(st.PeersUnreachable, addr) {
+			listed++
+		}
+	}
+	return answered > 0 && listed*2 > answered
+}
+
+// replaceStepErrors lists the failed steps a core reports in its replace answer (every "*_error" field and the
+// interface warnings), sorted so the message is stable.
+func replaceStepErrors(body []byte) []string {
+	var ans map[string]json.RawMessage
+	if err := json.Unmarshal(body, &ans); err != nil {
+		return nil
+	}
+	var out []string
+	for k, v := range ans {
+		switch {
+		case strings.HasSuffix(k, "_error"):
+			var s string
+			if json.Unmarshal(v, &s) == nil && s != "" {
+				out = append(out, strings.TrimSuffix(k, "_error")+": "+s)
+			}
+		case k == "interface_warnings":
+			var ws []string
+			if json.Unmarshal(v, &ws) == nil {
+				for _, w := range ws {
+					out = append(out, "interface check: "+w)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func wouldBreakQuorumFloor(role string, nodes []NodeConfig) bool {

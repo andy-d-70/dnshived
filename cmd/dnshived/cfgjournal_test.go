@@ -169,6 +169,7 @@ func threeCores(t *testing.T) []*testCore {
 		allow := func(*http.Request) bool { return true }
 		drv.RoutesAt(mux, cfgJournalReplPrefix, token, allow)
 		mux.HandleFunc("POST "+cfgJournalProposePath, j.handlePropose(allow))
+		mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
 		authMw := auth.New([]config.APIToken{{Name: "admin", Token: "admin-token-for-the-test-only-0123456789", Role: "admin"}})
 		srv := httptest.NewServer(authMw.Wrap(mux))
 		mu.Lock()

@@ -64,17 +64,22 @@ type nodeStatus struct {
 	// ConfigJournal is the configuration journal's state; absent or null when it is off or the daemon is older.
 	ConfigJournal json.RawMessage `json:"config_journal"`
 	// ConfigStorage is the format the node keeps its configuration in (absent on an older daemon).
-	ConfigStorage string   `json:"config_storage"`
-	NodeID        string   `json:"node_id"`
-	Hostname      string   `json:"hostname"`
-	Role          string   `json:"role"`
-	ClusterID     string   `json:"cluster_id"`
-	State         string   `json:"state"`
-	Epoch         uint64   `json:"epoch"`
-	Generation    uint64   `json:"generation"`
-	Incarnation   uint64   `json:"incarnation"`
-	Healthy       bool     `json:"healthy"`
-	Serving       []string `json:"serving"`
+	ConfigStorage string `json:"config_storage"`
+	NodeID        string `json:"node_id"`
+	Hostname      string `json:"hostname"`
+	Role          string `json:"role"`
+	ClusterID     string `json:"cluster_id"`
+	State         string `json:"state"`
+	// Decommissioning: the core is leaving the cluster (absent on an older daemon).
+	Decommissioning bool `json:"decommissioning,omitempty"`
+	// OS is the host's operating system ("debian-13"); Features the optional features it runs. Absent on older daemons.
+	OS          string        `json:"os,omitempty"`
+	Features    *nodeFeatures `json:"features,omitempty"`
+	Epoch       uint64        `json:"epoch"`
+	Generation  uint64        `json:"generation"`
+	Incarnation uint64        `json:"incarnation"`
+	Healthy     bool          `json:"healthy"`
+	Serving     []string      `json:"serving"`
 	// DHCPActive and DHCPReserved are absent on a daemon without them.
 	DHCPActive   *int `json:"dhcp_active,omitempty"`
 	DHCPReserved *int `json:"dhcp_reserved,omitempty"`
@@ -1181,4 +1186,31 @@ func pushProbeHostManualProbes(node NodeConfig, list []manualProbeDef) error {
 		return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// nodeFeatures mirrors the daemon's status "features".
+type nodeFeatures struct {
+	Journal       bool `json:"config_journal"`
+	DNSStore      bool `json:"dns_store"`
+	DNSFeed       bool `json:"dns_feed"`
+	LeaseStore    bool `json:"lease_store"`
+	OwnDHCPScopes int  `json:"own_dhcp_scopes"`
+	OutageRules   bool `json:"outage_rules"`
+}
+
+// names lists the features that are on, in a fixed order.
+func (f *nodeFeatures) names() []string {
+	if f == nil {
+		return nil
+	}
+	var out []string
+	for _, x := range []struct {
+		on   bool
+		name string
+	}{{f.Journal, "journal"}, {f.DNSStore, "dns-store"}, {f.DNSFeed, "dns-feed"}, {f.LeaseStore, "lease-store"}, {f.OwnDHCPScopes > 0, "own-dhcp"}, {f.OutageRules, "outage-rules"}} {
+		if x.on {
+			out = append(out, x.name)
+		}
+	}
+	return out
 }

@@ -37,6 +37,7 @@ type request struct {
 	Scope        string            `json:"scope,omitempty"`
 	Incarnation  uint64            `json:"incarnation"`
 	Tokens       []json.RawMessage `json:"tokens,omitempty"`
+	Quorum       int               `json:"quorum,omitempty"`
 	QuorumReason string            `json:"quorum_reason,omitempty"`
 	PSK          string            `json:"psk,omitempty"`
 }
@@ -74,9 +75,10 @@ func (c *Client) SetPSK(psk string) error {
 }
 
 // Authorize opens scope on the relay until the tokens' earliest expiry minus the relay's margin. It returns the
-// deadline the relay set.
-func (c *Client) Authorize(scope string, incarnation uint64, tokens []json.RawMessage, reason string) (string, error) {
-	resp, err := c.call(request{Command: "authorize", Scope: scope, Incarnation: incarnation, Tokens: tokens, QuorumReason: reason})
+// deadline the relay set. A quorum above 0 lowers the number of distinct arbiters the relay requires (never below 1,
+// never above its configured majority); reason is logged by the relay.
+func (c *Client) Authorize(scope string, incarnation uint64, tokens []json.RawMessage, quorum int, reason string) (string, error) {
+	resp, err := c.call(request{Command: "authorize", Scope: scope, Incarnation: incarnation, Tokens: tokens, Quorum: quorum, QuorumReason: reason})
 	return resp.Deadline, err
 }
 

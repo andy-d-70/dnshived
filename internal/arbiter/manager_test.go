@@ -339,3 +339,34 @@ func TestHandleRequest_GrantsAfterPause(t *testing.T) {
 		t.Fatal("grant refused after the pause ended")
 	}
 }
+
+func TestManager_ReleaseOwner(t *testing.T) {
+	m := New([]byte("test-psk"), func() bool { return true }, t.TempDir())
+	for scope, owner := range map[string]string{"a": "core-2-old", "b": "core-1-x", "c": "core-2-old"} {
+		m.tokens[scope] = &Token{Scope: scope, Owner: owner, ExpiresAt: time.Now().Add(15 * time.Second)}
+	}
+
+	got := m.ReleaseOwner("core-2-old")
+
+	if len(got) != 2 || got[0] != "a" || got[1] != "c" {
+		t.Errorf("released = %v, want [a c]", got)
+	}
+	if _, ok := m.tokens["b"]; !ok {
+		t.Error("another owner's grant was dropped")
+	}
+	if len(m.tokens) != 1 {
+		t.Errorf("tokens left = %d, want 1", len(m.tokens))
+	}
+	if m.ReleaseOwner("") != nil {
+		t.Error("an empty node id must release nothing")
+	}
+}
+
+func TestManager_StopPersisting(t *testing.T) {
+	m := New([]byte("test-psk"), func() bool { return true }, t.TempDir())
+	m.dirty = true
+	m.StopPersisting()
+	if m.dataDir != "" || m.dirty {
+		t.Errorf("dataDir = %q, dirty = %v; want no target and nothing pending", m.dataDir, m.dirty)
+	}
+}

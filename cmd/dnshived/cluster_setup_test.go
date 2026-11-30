@@ -898,3 +898,16 @@ func openTestAdopt(r *http.Request, code string) (bootstrapAdoptRequest, bool) {
 	req.Code = code
 	return req, true
 }
+
+func TestEnabledSwitches(t *testing.T) {
+	dir := t.TempDir()
+	on := filepath.Join(dir, "dns-store.enable")
+	off := filepath.Join(dir, "lease-store.enable")
+	if err := os.WriteFile(on, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := enabledSwitches([]string{on, off})
+	if len(got) != 1 || got[0] != "dns-store.enable" {
+		t.Errorf("enabledSwitches = %v, want [dns-store.enable]", got)
+	}
+}

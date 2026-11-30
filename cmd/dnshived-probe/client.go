@@ -41,8 +41,9 @@ type probeConfigResponse struct {
 	DefaultDNSChecks []config.DNSCheck      `json:"default_dns_checks"`
 	// Incarnation is this node's own state.NextIncarnation counter, bumped on
 	// every daemon start.
-	Incarnation        uint64 `json:"incarnation"`
-	ClusterHasUpstream bool   `json:"cluster_has_upstream"`
+	Incarnation        uint64        `json:"incarnation"`
+	ClusterHasUpstream bool          `json:"cluster_has_upstream"`
+	ClusterNodes       []ClusterNode `json:"cluster_nodes"`
 }
 
 func fetchProbeConfig(n ClusterNode, token string) (probeConfigResponse, error) {

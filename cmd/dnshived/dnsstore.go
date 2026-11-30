@@ -33,7 +33,6 @@ import (
 	"dnshived/internal/loglevel"
 	"dnshived/internal/ownership"
 	"dnshived/internal/tlspin"
-	"dnshived/internal/trustedhosts"
 )
 
 const dnsStoreEnableFile = "/etc/dnshived/dns-store.enable"
@@ -160,12 +159,22 @@ func dnsStoreIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token str
 
 var allCoreRoles = []string{config.RoleCore1, config.RoleCore2, config.RoleCore3}
 
+// dnsVoters are the roles that vote in the replicated stores (journal, lease store, DNS store): always all three core
+// roles, so adding or removing a core never changes who votes. How many votes a decision needs follows the configured
+// cores (storeMajority).
 func dnsVoters(cfg *config.Cluster) []string {
-	n := len(cfg.Peers) + 1
-	if n > len(allCoreRoles) {
-		n = len(allCoreRoles)
+	return append([]string(nil), allCoreRoles...)
+}
+
+// storeMajority is the number of cores a store decision needs: a majority of the configured cores (1 of 1, 2 of 2,
+// 2 of 3). A core counts until it was removed on purpose; an unreachable core stays counted, so a cut-off core never
+// decides alone.
+func storeMajority() int {
+	n := 1
+	if c := currentConfig.Load(); c != nil {
+		n = len(c.Peers) + 1
 	}
-	return allCoreRoles[:n]
+	return min(n, len(allCoreRoles))/2 + 1
 }
 
 func dnsMembership(ids []string) uint64 {
@@ -235,7 +244,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 			_ = st.Close()
 			return
 		}
-		node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids)}, st, vfs.OS{}, storeDir)
+		node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids), Majority: storeMajority}, st, vfs.OS{}, storeDir)
 		if err != nil {
 			loglevel.Warnf("[DNSSTORE:ERROR] replication: %v", err)
 			_ = st.Close()
@@ -264,8 +273,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 			},
 			Log: func(f string, a ...any) { loglevel.Infof(f, a...) },
 		})
-		allowed := trustedhosts.New(trusted)
-		drv.Routes(mux, token, func(r *http.Request) bool { return allowed.Allowed(r.RemoteAddr) })
+		drv.Routes(mux, token, peerAllow(observer, trusted))
 		opts.Propose = drv.Propose
 		opts.LeaderAddr = func(role string) string { a, _ := addrOf(role); return a }
 		opts.ReplStatus = func() any {
@@ -294,6 +302,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 	svc.Routes(mux, authMw.RequireAdmin)
 	if drv != nil {
 		drv.Start()
+		persistStoppers = append(persistStoppers, drv.Stop)
 	}
 	loglevel.Infof("[DNSSTORE:START] DNS store open at revision %d (replicated: %v), table published at %s", st.View().Rev(), drv != nil, filepath.Join(dir, "dnstable.bin"))
 }

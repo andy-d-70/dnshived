@@ -90,7 +90,7 @@ func TestConfigVerdict(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state, reason := configVerdict(tt.selfRev, tt.selfHash, "", tt.configured, tt.peers, tt.since)
+			state, reason := configVerdict(tt.selfRev, 0, tt.selfHash, "", tt.configured, tt.peers, tt.since)
 			if state != tt.want {
 				t.Fatalf("state = %q (%s), want %q", state, reason, tt.want)
 			}
@@ -223,7 +223,7 @@ func TestConfigVerdict_UsesTheSecondHashWhenBothSidesHaveIt(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			state, _ := configVerdict(tt.selfRev, tt.selfV1, tt.selfV2, 2, []peerView{tt.peer}, time.Second)
+			state, _ := configVerdict(tt.selfRev, 0, tt.selfV1, tt.selfV2, 2, []peerView{tt.peer}, time.Second)
 			if (state == cfgBehind) != tt.wantBehind {
 				t.Errorf("state = %q, wantBehind %v", state, tt.wantBehind)
 			}
@@ -254,5 +254,23 @@ func TestEveryPushedSettingIsHashedOrMarkedAsMetadata(t *testing.T) {
 		if covered[k] {
 			t.Errorf("%q is listed as metadata but is hashed", k)
 		}
+	}
+}
+
+// Under the journal the per-node counters are not comparable: a peer with a higher counter but an older journal
+// position (a new core still catching up) must not hold back a core that is up to date.
+func TestConfigVerdict_JournalPositionDecides(t *testing.T) {
+	behindNewCore := peerView{Addr: "new", Reachable: true, Known: true, Hash: "h-old", HashV2: "v2-old", Revision: 88, JournalRev: 64}
+	state, reason := configVerdict(81, 157, "h", "v2", 2, []peerView{behindNewCore}, time.Minute)
+	if state != cfgVerified {
+		t.Errorf("state = %s (%s): an up-to-date core was held because of a peer that is behind", state, reason)
+	}
+	ahead := peerView{Addr: "leader", Reachable: true, Known: true, Hash: "h-new", HashV2: "v2-new", Revision: 50, JournalRev: 170}
+	if state, _ := configVerdict(81, 157, "h", "v2", 2, []peerView{ahead}, time.Minute); state != cfgBehind {
+		t.Errorf("state = %s: a core behind in the journal must wait for the catch-up", state)
+	}
+	same := peerView{Addr: "same", Reachable: true, Known: true, Hash: "h", HashV2: "v2", Revision: 101, JournalRev: 170}
+	if state, _ := configVerdict(81, 157, "h", "v2", 2, []peerView{same}, time.Minute); state != cfgVerified {
+		t.Errorf("state = %s: identical content is never behind", state)
 	}
 }

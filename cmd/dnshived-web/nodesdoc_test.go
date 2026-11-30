@@ -160,3 +160,24 @@ func TestWriteFileAtomic_ReplacesWholeAndLeavesNoTemp(t *testing.T) {
 		t.Fatalf("a failed write reports it: %v", err)
 	}
 }
+
+func TestNodesDoc_TheSameChangeMadeFirstElsewhereIsNoConflict(t *testing.T) {
+	idx := newFakeIndex()
+	a, refA, pathA := nodesInstance(t, "core1", seedNodes, 1)
+	b, refB, pathB := nodesInstance(t, "core2", seedNodes, 1)
+	for _, d := range []*listDoc{a, b} {
+		d.strict = &usersStrict{latched: true, refresh: func() {}, getIndex: idx.get, post: idx.post, now: time.Now}
+	}
+	useNodesDoc(t, a)
+	if err := saveWebChange(pathA, refA, refA.Load(), replaced(refA.Load(), "core3", "10.0.0.33:9443")); err != nil {
+		t.Fatal(err)
+	}
+	useNodesDoc(t, b)
+	next := replaced(replaced(refB.Load(), "core3", "10.0.0.33:9443"), "core2", "10.0.0.22:9443")
+	if err := saveWebChange(pathB, refB, refB.Load(), next); err != nil {
+		t.Fatalf("the same entry made first by another writer is no conflict: %v", err)
+	}
+	if addrOf(refB, "core3") != "10.0.0.33:9443" || addrOf(refB, "core2") != "10.0.0.22:9443" {
+		t.Fatalf("both entries saved: core3 %s core2 %s", addrOf(refB, "core3"), addrOf(refB, "core2"))
+	}
+}

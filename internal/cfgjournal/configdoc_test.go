@@ -6,6 +6,7 @@ package cfgjournal
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -139,5 +140,56 @@ func TestWithOwnFields_TakesOnlyOwnFields(t *testing.T) {
 	}
 	if got.LogLevel != dst.LogLevel {
 		t.Fatal("a replicated field must not be taken from src")
+	}
+}
+
+func TestConfigDoc_AdoptionStampLetsANewCoreStartWhereTheSurvivorIs(t *testing.T) {
+	s := newStore(t)
+	survivor := coreConfig(t, "core-1", "secret-1", "192.168.100.22/24", true)
+	live, _ := config.Load(survivor.Path)
+	cand := *live
+	cand.LogLevel = "debug"
+	lt, _ := Replicated(live)
+	ct, _ := Replicated(&cand)
+	es, err := FromChange("cluster", lt, ct, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rev, err := New(s.Commit).Append(Meta{Author: "ann"}, es)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Replay(s.View(), survivor); err != nil {
+		t.Fatal(err)
+	}
+
+	now, _ := config.Load(survivor.Path)
+	repl := *now
+	repl.Role, repl.NodeID, repl.ControlAddr = "core-3", "core-3-new", "10.0.0.9:9443"
+	repl.Peers = []string{"10.0.0.1:9443", "10.0.0.2:9443"}
+	repl.PSK = "secret-1"
+	repl.TrustedHosts = []string{"10.0.0.1", "10.0.0.2", "10.0.0.9"}
+	sc := repl.Scopes["office"]
+	sc.NodeIP = "192.168.100.29/24"
+	repl.Scopes = map[string]config.ScopeConfig{"office": sc}
+
+	st, err := survivor.AdoptionStamp(&repl)
+	if err != nil || st == nil {
+		t.Fatalf("no adoption stamp for a configuration that differs only in this core's own fields: %v", err)
+	}
+	newPath := filepath.Join(t.TempDir(), "cluster.json")
+	if err := config.Save(newPath, &repl); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath+".journal", st, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, at, _, err := (&ConfigDoc{Name: "cluster", Path: newPath}).Load(); err != nil || at != rev {
+		t.Errorf("the new core starts at revision %d (%v), want %d: it would replay the whole history", at, err, rev)
+	}
+
+	repl.LogLevel = "warn"
+	if st, err := survivor.AdoptionStamp(&repl); err != nil || st != nil {
+		t.Errorf("a configuration with other replicated content got a stamp (%s, %v): a difference would be hidden", st, err)
 	}
 }

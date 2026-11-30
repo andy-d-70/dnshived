@@ -316,15 +316,23 @@ func TestRequiredArbiterQuorum_ScalesWithConfiguredTopology(t *testing.T) {
 		name           string
 		peers          int
 		excludedPeers  int // first N of peers marked ExcludedFromQuorum (grace-failed)
+		reach          reachVerdict
+		peerOnVLAN     bool
 		wantNeeded     int
 		wantStandalone bool
 		wantViaFailure bool
 	}{
-		{"no observer at all", -1, 0, 2, false, false},
-		{"self only, zero configured peers", 0, 0, 1, true, false},
-		{"self plus one configured peer", 1, 0, 2, false, false},
-		{"self plus two configured peers", 2, 0, 2, false, false},
-		{"self plus one CONFIGURED-but-grace-excluded peer", 1, 1, 1, true, true},
+		{"no observer at all", -1, 0, nil, false, 2, false, false},
+		{"self only, zero configured peers", 0, 0, nil, false, 1, true, false},
+		{"self only, targets down: configured alone needs no targets", 0, 0, fakeReach{false}, false, 1, true, false},
+		{"self plus one configured peer", 1, 0, fakeReach{true}, false, 2, false, false},
+		{"self plus two configured peers", 2, 0, fakeReach{true}, false, 2, false, false},
+		{"grace-excluded peer, targets reached: survivor serves alone", 1, 1, fakeReach{true}, false, 1, true, true},
+		{"grace-excluded peer, no reachability check", 1, 1, nil, false, 2, false, false},
+		{"grace-excluded peer, targets not reached: maybe cut off", 1, 1, fakeReach{false}, false, 2, false, false},
+		{"grace-excluded peer, but a peer answers on the VLAN", 1, 1, fakeReach{true}, true, 2, false, false},
+		{"two of three grace-excluded, targets reached", 2, 2, fakeReach{true}, false, 1, true, true},
+		{"two of three grace-excluded, targets not reached", 2, 2, fakeReach{false}, false, 2, false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -347,7 +355,9 @@ func TestRequiredArbiterQuorum_ScalesWithConfiguredTopology(t *testing.T) {
 				}
 				a = New(config.RoleCore1, "test-node", 1, "psk", "/tmp", testScopes("office"), o)
 			}
-			needed, standalone, viaFailure := a.requiredArbiterQuorum()
+			a.reach = c.reach
+			a.peerOnVLANFn = func(string) bool { return c.peerOnVLAN }
+			needed, standalone, viaFailure := a.requiredArbiterQuorum("office")
 			if needed != c.wantNeeded || standalone != c.wantStandalone || viaFailure != c.wantViaFailure {
 				t.Errorf("requiredArbiterQuorum() = (%d, %v, %v), want (%d, %v, %v)",
 					needed, standalone, viaFailure, c.wantNeeded, c.wantStandalone, c.wantViaFailure)
@@ -536,4 +546,13 @@ func TestAcquireFromInstance_AcceptsGrantAndRenewalFromRealArbiter(t *testing.T)
 	if _, _, ok := a.renewFromInstance("office", c, raw); !ok {
 		t.Fatal("renewFromInstance() ok = false, want true for a renewal from the real arbiter")
 	}
+}
+
+type fakeReach struct{ ok bool }
+
+func (f fakeReach) Verdict() (bool, string) {
+	if f.ok {
+		return true, "reaches 3 of 3 reachability target(s)"
+	}
+	return false, "reaches 0 of 3 reachability target(s)"
 }

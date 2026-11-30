@@ -26,6 +26,27 @@ func TestMgmtIfaceFromConfig_ReturnsConfiguredMgmtInterface(t *testing.T) {
 	}
 }
 
+func TestConfigUpdateApplyTo_ReachTargets(t *testing.T) {
+	of := func(body string) config.Cluster {
+		c := config.Cluster{ReachTargets: []string{"192.0.2.1"}}
+		var u configUpdate
+		if err := json.Unmarshal([]byte(body), &u); err != nil {
+			t.Fatal(err)
+		}
+		u.applyTo(&c)
+		return c
+	}
+	if c := of(`{}`); len(c.ReachTargets) != 1 {
+		t.Error("a sender without the field must leave the targets alone")
+	}
+	if c := of(`{"reach_targets":[]}`); c.ReachTargets != nil {
+		t.Error("an empty list clears the targets (default gateway)")
+	}
+	if c := of(`{"reach_targets":["192.0.2.1","198.51.100.1","203.0.113.1"]}`); len(c.ReachTargets) != 3 {
+		t.Errorf("a list replaces the targets: %v", c.ReachTargets)
+	}
+}
+
 func TestConfigUpdateApplyTo_ParkedScopes(t *testing.T) {
 	parkedOf := func(body string) config.Cluster {
 		c := config.Cluster{ParkedScopes: map[string]config.ScopeConfig{"keep": {VLANID: 1}}}

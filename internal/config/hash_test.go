@@ -72,8 +72,8 @@ func TestConfigDocumentHashes_IgnoreNodeLocalAndMetadataFields(t *testing.T) {
 
 func TestHashedKeys(t *testing.T) {
 	v1, v2 := HashedKeys()
-	if len(v1) != 21 || len(v2) != 29 {
-		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 29", len(v1), len(v2))
+	if len(v1) != 21 || len(v2) != 30 {
+		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 30", len(v1), len(v2))
 	}
 	set := map[string]bool{}
 	for _, k := range v2 {
@@ -88,5 +88,23 @@ func TestHashedKeys(t *testing.T) {
 		if !set[k] {
 			t.Errorf("v2 lacks %s", k)
 		}
+	}
+}
+
+func TestReachTargets_HashOnlyWhenSet(t *testing.T) {
+	base := hashFixture()
+	v1, v2 := base.ConfigDocumentHashes()
+	c := hashFixture()
+	c.ReachTargets = []string{}
+	if a, b := c.ConfigDocumentHashes(); a != v1 || b != v2 {
+		t.Error("an empty target list changed a hash (mixed versions would disagree)")
+	}
+	c.ReachTargets = []string{"192.0.2.1"}
+	a, b := c.ConfigDocumentHashes()
+	if a != v1 {
+		t.Error("the targets changed the original hash")
+	}
+	if b == v2 {
+		t.Error("the targets are not covered by the v2 hash")
 	}
 }

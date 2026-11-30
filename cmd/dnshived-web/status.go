@@ -637,6 +637,8 @@ func versionMismatchWarning(rows []statusRow) string {
 // own leading ALL-CAPS tag.
 func coherenceWarningTitle(w string) string {
 	switch {
+	case strings.HasPrefix(w, "MEMBERSHIP:"):
+		return "This core still has the address as a peer although it is no longer a member of the cluster: adding, replacing or removing a node did not finish on every core. The core keeps probing it and counts it for nothing else. Finish or repeat the node operation under Cluster settings, Nodes."
 	case strings.HasPrefix(w, "DUAL-ACTIVE:"):
 		return "Two workers both believe they're serving this scope's DHCP at the same time — a real, active safety violation (the one thing this whole project's gate/witness design exists to prevent). Should never happen; investigate immediately, don't assume it will self-heal."
 	case strings.HasPrefix(w, "NO TOKEN:"):
@@ -652,7 +654,9 @@ func coherenceWarningTitle(w string) string {
 	case strings.HasPrefix(w, "CLOCK SKEW:"):
 		return "The flagged node's reported time differs by more than 5 seconds from this web host's clock, measured against the moment the data was fetched, in two readings in a row. Witness-token expiry and VRRP timing assume synced clocks. Check NTP/chrony on the flagged node; if every node is flagged, check the clock of the host named in the message."
 	case strings.HasPrefix(w, "MEMBERSHIP:"):
-		return "This node's own peer list (cluster.json peers) disagrees with the cluster's current core nodes. A stale entry usually means a decommission never reached this node; a missing one means it was never told about a node that joined. Either way the nodes are no longer working from the same membership: quorum sizing, peer probing and trusted_hosts can all differ between them. Fix the node's peer list rather than waiting, it does not heal on its own."
+		return "This node's own peer list (cluster.json peers) disagrees with the cluster's current core nodes. A stale entry usually means a decommission never reached this node; a missing one means it was never told about a node that joined. Either way the nodes are no longer working from the same membership: quorum sizing, peer probing and trusted_hosts can all differ between them. A core repairs a stale entry by itself once the old address is unreachable for two minutes and the other cores and the new core confirm the new one; anything else needs the node's peer list fixed."
+	case strings.HasPrefix(w, "JOURNAL:"):
+		return "This core's configuration stopped following the configuration journal at a conflict. It takes a copy from a core that follows the journal without errors and keeps its own differing values in the conflict log. It waits when no core offers a usable copy, and it stops for a person when the copy would change many items. Then an administrator declares one core's configuration the cluster's state (POST /api/v1/cfgjournal/rebase on that core, a backup is taken first); the other cores follow it."
 	case strings.HasPrefix(w, "TRUNK PATH:"):
 		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. Most common cause on Debian 13: reverse-path filtering (net.ipv4.conf.<trunk>.rp_filter, default 2) drops beacons on a trunk with no IPv4 address; dnshived sets it to 0 when it brings the trunk up, but a non-zero net.ipv4.conf.all.rp_filter still overrides that (the daemon log names it). Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
 	case strings.HasPrefix(w, "OUTAGE HOLD:"):
@@ -806,6 +810,7 @@ func checkCoherence(rows []statusRow, tokens map[string]tokenInfo, observerName 
 	}
 
 	warnings = append(warnings, membershipWarnings(rows)...)
+	warnings = append(warnings, journalResyncWarnings(rows)...)
 	warnings = append(warnings, trunkPathWarnings(rows)...)
 	warnings = append(warnings, configRevisionWarnings(rows)...)
 	warnings = append(warnings, outageRulesWarnings(rows)...)
@@ -850,6 +855,20 @@ func outageRulesWarnings(rows []statusRow) []string {
 	return warnings
 }
 
+// journalApplied is the journal position a core reports in config_journal.applied_rev, 0 without the journal.
+func journalApplied(state json.RawMessage) uint64 {
+	if !journalOn(state) {
+		return 0
+	}
+	var st struct {
+		Applied uint64 `json:"applied_rev"`
+	}
+	if json.Unmarshal(state, &st) != nil {
+		return 0
+	}
+	return st.Applied
+}
+
 // configRevisionWarnings compares the config revision of the core nodes: a
 // node behind the highest one, a node at the same revision with different
 // content (a hand edit; never changed automatically), and nodes that do not
@@ -871,6 +890,13 @@ func configRevisionWarnings(rows []statusRow) []string {
 		}
 	}
 	v2 := useHashV2(statuses)
+	// Under the configuration journal the per-core counters are not comparable; the journal position is.
+	journal := len(statuses) > 0
+	for _, st := range statuses {
+		if journalApplied(st.ConfigJournal) == 0 {
+			journal = false
+		}
+	}
 	for _, row := range rows {
 		if row.FetchError != "" || !isCoreRole(row.Status.Role) {
 			continue
@@ -880,6 +906,9 @@ func configRevisionWarnings(rows []statusRow) []string {
 			continue
 		}
 		r := *row.Status.ConfigRevision
+		if journal {
+			r = int64(journalApplied(row.Status.ConfigJournal))
+		}
 		h := pickHash(row.Status, v2)
 		reporting = append(reporting, seen{row.Status.Role, r, h})
 		if r > highest {
@@ -896,10 +925,14 @@ func configRevisionWarnings(rows []statusRow) []string {
 			differs = append(differs, s.role)
 		}
 	}
-	if len(behind) > 0 {
+	if len(behind) > 0 && journal {
+		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s is behind in the configuration journal (cluster at %d); it catches up through the journal", strings.Join(behind, ", "), highest))
+	} else if len(behind) > 0 {
 		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s missed a commit; the cluster is at revision %d. The web UI brings it up to date within about two minutes", strings.Join(behind, ", "), highest))
 	}
-	if len(differs) > 0 {
+	if len(differs) > 0 && journal {
+		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s differs from the other nodes at the same journal position %d; a field kept outside the journal (interface names, peers, trusted hosts) differs", strings.Join(differs, ", "), highest))
+	} else if len(differs) > 0 {
 		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s differs from the other nodes at the same revision %d (a hand edit?) and is not changed automatically", strings.Join(differs, ", "), highest))
 	}
 	if len(noRev) > 0 && len(reporting) > 0 {
@@ -1016,7 +1049,7 @@ func membershipWarnings(rows []statusRow) []string {
 		sort.Strings(extra)
 		sort.Strings(missing)
 		if len(extra) > 0 {
-			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s still lists %s as a peer, not a current cluster member", row.Status.Role, strings.Join(extra, ", ")))
+			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s lists %s, no longer a member", row.Status.Role, strings.Join(extra, ", ")))
 		}
 		if len(missing) > 0 {
 			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s does not list %s as a peer", row.Status.Role, strings.Join(missing, ", ")))
@@ -1420,6 +1453,14 @@ func warningKind(w string) string {
 // groupWarnings turns the coherence warnings into card lines: warnings of a kind
 // that occurs attnGroupMin times or more become one line with the first warning,
 // the count up front and the full list as tooltip, so many alike cannot fill the card.
+// attnTitle is the tooltip of one attention line: the full text, which the card may cut, and what it means.
+func attnTitle(w string) string {
+	if why := coherenceWarningTitle(w); why != "" {
+		return w + "\n\n" + why
+	}
+	return w
+}
+
 func groupWarnings(ws []string) []attnItem {
 	counts := map[string]int{}
 	for _, w := range ws {
@@ -1430,7 +1471,7 @@ func groupWarnings(ws []string) []attnItem {
 	for _, w := range ws {
 		k := warningKind(w)
 		if k == "" || counts[k] < attnGroupMin {
-			out = append(out, attnItem{Text: w, Title: coherenceWarningTitle(w)})
+			out = append(out, attnItem{Text: w, Title: attnTitle(w)})
 			continue
 		}
 		if done[k] {
@@ -1975,4 +2016,37 @@ func selfObserverName(cfg *WebConfig) string {
 		return self.Name
 	}
 	return ""
+}
+
+// journalResyncWarnings names the cores whose configuration stopped following the journal and is not resynced yet.
+func journalResyncWarnings(rows []statusRow) []string {
+	var out []string
+	for _, row := range rows {
+		if row.FetchError != "" || !isCoreRole(row.Status.Role) || !journalOn(row.Status.ConfigJournal) {
+			continue
+		}
+		var st struct {
+			Resync map[string]struct {
+				State string `json:"state"`
+				Items int    `json:"items"`
+			} `json:"resync"`
+		}
+		if json.Unmarshal(row.Status.ConfigJournal, &st) != nil {
+			continue
+		}
+		docs := make([]string, 0, len(st.Resync))
+		for d := range st.Resync {
+			docs = append(docs, d)
+		}
+		sort.Strings(docs)
+		for _, d := range docs {
+			switch r := st.Resync[d]; r.State {
+			case "waiting":
+				out = append(out, fmt.Sprintf("JOURNAL: %s %s stuck, no core offers a copy", row.Status.Role, d))
+			case "braked":
+				out = append(out, fmt.Sprintf("JOURNAL: %s %s stuck, %d items differ: admin decides", row.Status.Role, d, r.Items))
+			}
+		}
+	}
+	return out
 }

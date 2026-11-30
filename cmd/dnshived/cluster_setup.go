@@ -621,6 +621,21 @@ type adoptPayload struct {
 	TLSKeyPEM      []byte
 	CoreTLSCertPEM []byte
 	CoreTLSKeyPEM  []byte
+	JournalStamp   []byte
+}
+
+// adoptSwitchFiles are the feature switches a joining core takes over from the core that adopts it.
+var adoptSwitchFiles = []string{cfgJournalEnableFile, dnsStoreEnableFile, leaseStoreEnableFile, dnsFeedEnableFile}
+
+// enabledSwitches returns the base names of the switch files in paths that exist here.
+func enabledSwitches(paths []string) []string {
+	var on []string
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			on = append(on, filepath.Base(p))
+		}
+	}
+	return on
 }
 
 // pushAdoptConfig POSTs the generated cluster.json to a remote node's
@@ -635,6 +650,8 @@ func pushAdoptConfig(addr, otp string, payload adoptPayload) error {
 		TLSKeyPEM:      payload.TLSKeyPEM,
 		CoreTLSCertPEM: payload.CoreTLSCertPEM,
 		CoreTLSKeyPEM:  payload.CoreTLSKeyPEM,
+		Switches:       enabledSwitches(adoptSwitchFiles),
+		JournalStamp:   payload.JournalStamp,
 	})
 	if err != nil {
 		return err

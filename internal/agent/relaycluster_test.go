@@ -14,7 +14,7 @@ import (
 func TestAgent_relayClusterCarriesDHCPInputs(t *testing.T) {
 	a := newTestAgent("", map[string]config.ScopeConfig{"office": {Parent: "ens19", VLANID: 42}})
 	a.defaultDHCPOptions = []string{"option:ntp-server,10.0.0.1"}
-	a.nodeIPSuffixes = map[string]string{config.RoleCore1: ".11"}
+	a.SetNodeIPSuffixes(map[string]string{config.RoleCore1: ".11"})
 	c := a.relayCluster(a.allScopes())
 	if len(c.DefaultDHCPOptions) != 1 || c.ScopeDefaults == nil || c.ScopeDefaults.NodeIPSuffixes[config.RoleCore1] != ".11" {
 		t.Fatalf("relay cluster copy lacks the DHCP inputs: %+v", c)

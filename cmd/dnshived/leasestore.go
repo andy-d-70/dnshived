@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"dnshived/internal/agent"
@@ -32,7 +34,6 @@ import (
 	"dnshived/internal/leasesvc"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/tlspin"
-	"dnshived/internal/trustedhosts"
 )
 
 const (
@@ -154,7 +155,7 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 		_ = st.Close()
 		return
 	}
-	node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids)}, st, vfs.OS{}, dir)
+	node, err := dnsrepl.New(dnsrepl.Config{ID: cfg.Role, Peers: peers, Membership: dnsMembership(ids), Majority: storeMajority}, st, vfs.OS{}, dir)
 	if err != nil {
 		loglevel.Warnf("[LEASESTORE:ERROR] replication: %v", err)
 		_ = st.Close()
@@ -179,15 +180,25 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 		OnCommit: l.poke,
 		Log:      func(f string, a ...any) { loglevel.Infof("[LEASESTORE] "+f, a...) },
 	})
-	allowed := trustedhosts.New(trusted)
-	allow := func(r *http.Request) bool { return allowed.Allowed(r.RemoteAddr) }
+	allow := peerAllow(observer, trusted)
 	l.drv.RoutesAt(mux, leaseReplPrefix, token, allow)
 	mux.HandleFunc("POST "+leaseProposePath, l.handlePropose(allow))
 	leaseStore.Store(l)
 	l.drv.Start()
-	go l.syncLoop(context.Background())
-	go l.importLoop(context.Background())
-	go l.feedAgentLoop(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	var loops sync.WaitGroup
+	for _, loop := range []func(context.Context){l.syncLoop, l.importLoop, l.feedAgentLoop} {
+		loops.Add(1)
+		go func() {
+			defer loops.Done()
+			loop(ctx)
+		}()
+	}
+	persistStoppers = append(persistStoppers, func() {
+		cancel()
+		waitAtMost(&loops, 5*time.Second)
+		l.drv.Stop()
+	})
 	loglevel.Infof("[LEASESTORE:START] lease store open at revision %d (voters %v)", st.View().Rev(), ids)
 }
 
@@ -246,6 +257,7 @@ func (l *leaseRuntime) updateHealth(now time.Time) {
 func (l *leaseRuntime) syncLoop(ctx context.Context) {
 	var have uint64
 	var accepted, conflicts []dnsstore.ID
+	start := time.Now()
 	for ctx.Err() == nil {
 		l.updateHealth(time.Now())
 		v := l.store.View()
@@ -253,7 +265,9 @@ func (l *leaseRuntime) syncLoop(ctx context.Context) {
 		rows, head = committedOnly(rows, head, l.store.CommitIndex())
 		resp, err := l.callRelay(dhcpserver.ExchangeIn{Accepted: accepted, Conflicts: conflicts, Rows: rows, Head: head, After: have})
 		if err != nil || !resp.Active {
-			if err != nil {
+			if err != nil && relayStarting(err) && time.Since(start) < relayStartGrace {
+				loglevel.Debugf("[LEASESTORE] the relay's lease socket is not up yet: %v", err)
+			} else if err != nil {
 				l.noteErr(fmt.Errorf("lease sync with the relay: %w", err))
 			}
 			l.wait(ctx, leaseRetryRound)
@@ -411,4 +425,11 @@ func (l *leaseRuntime) handlePropose(allow func(*http.Request) bool) http.Handle
 		}
 		writeJSON(w, http.StatusOK, ans)
 	}
+}
+
+// relayStartGrace is how long after the daemon starts a missing relay socket is the relay still starting, not an error.
+const relayStartGrace = time.Minute
+
+func relayStarting(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED)
 }

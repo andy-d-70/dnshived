@@ -23,6 +23,13 @@ const DataFile = "/tmp/keepalived.data"
 // signaling, polling at a short interval.
 const waitForDump = 5 * time.Second
 
+// NoInstances is in the error of a dump that arrived but lists no VRRP instance: keepalived runs without its
+// configuration (a reload that could not read the file leaves it empty).
+const NoInstances = "reports no VRRP instance"
+
+// dumpMu serialises dumps: every keepalived process writes the same DataFile.
+var dumpMu sync.Mutex
+
 var (
 	sigOnce sync.Once
 	sigNum  syscall.Signal
@@ -83,6 +90,8 @@ func Dump(pidFile string) ([]byte, error) {
 		return nil, fmt.Errorf("find process %d: %w", pid, err)
 	}
 
+	dumpMu.Lock()
+	defer dumpMu.Unlock()
 	// Remove any previous dump before signaling, then wait for it to reappear.
 	os.Remove(DataFile)
 
@@ -90,21 +99,30 @@ func Dump(pidFile string) ([]byte, error) {
 		return nil, fmt.Errorf("signal pid %d: %w", pid, err)
 	}
 
-	deadline := time.Now().Add(waitForDump)
+	return awaitDump(DataFile, pid, waitForDump)
+}
+
+// awaitDump waits for path to hold a dump with at least one VRRP instance. keepalived's write may not be atomic, so a
+// read landing mid-write can look truncated; only the deadline decides that a complete dump has none.
+func awaitDump(path string, pid int, wait time.Duration) ([]byte, error) {
+	deadline := time.Now().Add(wait)
+	seen := false
 	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(DataFile)
+		data, err := os.ReadFile(path)
 		if err != nil {
 			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		// keepalived's write may not be atomic — a read landing mid-write can
-		// look truncated.
 		if bytes.Contains(data, []byte("VRRP Instance = ")) {
 			return data, nil
 		}
+		seen = seen || bytes.Contains(data, []byte("------< Interfaces >------"))
 		time.Sleep(20 * time.Millisecond)
 	}
-	return nil, fmt.Errorf("dump file %s did not reappear within %s", DataFile, waitForDump)
+	if seen {
+		return nil, fmt.Errorf("keepalived (pid %d) %s: its configuration is not loaded", pid, NoInstances)
+	}
+	return nil, fmt.Errorf("dump file %s did not reappear within %s", path, wait)
 }
 
 func verifyProcessIsKeepalived(pid int) error {

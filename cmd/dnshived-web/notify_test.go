@@ -79,6 +79,20 @@ func TestIsSender(t *testing.T) {
 	}
 }
 
+func TestIsSender_SkipsALeavingCore(t *testing.T) {
+	rows := []statusRow{
+		{Node: NodeConfig{Name: "core-1"}, Status: nodeStatus{Decommissioning: true}},
+		{Node: NodeConfig{Name: "core-2"}},
+		{Node: NodeConfig{Name: "core-3"}},
+	}
+	if isSender(rows, "core-1") {
+		t.Error("a core that is leaving the cluster sends alarms from its cut-off view")
+	}
+	if !isSender(rows, "core-2") {
+		t.Error("with the first core leaving, the next reachable core must send")
+	}
+}
+
 func TestNotifyTick_OnlyTheSenderActs(t *testing.T) {
 	r := newNotifyRig(t, notifySettings(), "core-3")
 	r.deps.tick()
@@ -417,5 +431,51 @@ func TestNotifyTick_SummaryCountsTheRoutineBackups(t *testing.T) {
 	}
 	if !strings.Contains(sum.body, "Backups") || !strings.Contains(sum.body, "2 of 2 written, 1 not on every core") || !strings.Contains(sum.subject, "warning") {
 		t.Errorf("%s\n%s", sum.subject, sum.body)
+	}
+}
+
+func TestLossHeadline(t *testing.T) {
+	got := lossHeadline(notify.ClusterAtRisk, "core-3", 1, 2)
+	if !strings.Contains(got, "core-3 not reachable, 1 of 2 cores answer") || !strings.Contains(got, "Fewer than a majority") || strings.Contains(got, "DHCP") {
+		t.Errorf("at-risk headline = %q", got)
+	}
+	if strings.Contains(got, "Two or more") {
+		t.Errorf("headline still uses the generic sentence: %q", got)
+	}
+	got = lossHeadline(notify.NodeLost, "core-2", 2, 3)
+	if !strings.Contains(got, "2 of 3 cores answer") {
+		t.Errorf("node-lost headline = %q", got)
+	}
+}
+
+func TestClusterCoreCount_FromTheCoresNotTheWebList(t *testing.T) {
+	rows := []statusRow{
+		{Node: NodeConfig{Name: "core-1"}, FetchError: "restarting"},
+		{Node: NodeConfig{Name: "core-2"}, Status: nodeStatus{Role: "core-2", PeersVisible: []string{"a:9443"}, PeersUnreachable: []string{"b:9443"}}},
+	}
+	if got := clusterCoreCount(rows); got != 3 {
+		t.Errorf("core count = %d, want 3 (the web list holds only 2 nodes; the cluster has 3)", got)
+	}
+	if got := clusterCoreCount([]statusRow{{FetchError: "x"}, {FetchError: "y"}}); got != 2 {
+		t.Errorf("without an answering core the web list is the fallback, got %d", got)
+	}
+}
+
+func TestIsSender_AReplacedCoreThatCameBackDoesNotSend(t *testing.T) {
+	peers := func(role string, p ...string) nodeStatus { return nodeStatus{Role: role, PeersVisible: p} }
+	stale := []statusRow{
+		{Node: NodeConfig{Name: "core-1", Addr: "10.0.0.1:9443"}, Status: peers("core-1", "10.0.0.2:9443", "10.0.0.3:9443")},
+		{Node: NodeConfig{Name: "core-2", Addr: "10.0.0.2:9443"}, Status: peers("core-2", "10.0.0.11:9443", "10.0.0.3:9443")},
+		{Node: NodeConfig{Name: "core-3", Addr: "10.0.0.3:9443"}, Status: peers("core-3", "10.0.0.11:9443", "10.0.0.2:9443")},
+	}
+	if isSender(stale, "core-1") {
+		t.Error("the old core-1 is no peer of the others any more and must not send")
+	}
+	if !isSender(stale, "core-2") {
+		t.Error("the next listed member sends")
+	}
+	alone := stale[:1]
+	if !isSender(alone, "core-1") {
+		t.Error("a core that is the only one answering still sends")
 	}
 }

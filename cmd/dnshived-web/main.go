@@ -120,6 +120,7 @@ func main() {
 	nodesDocHandlers := nodesDoc.handlers(nodesSync.PushAll)
 	selfNameFn = repl.selfName
 	newCatchUp(ref).run(context.Background())
+	runNodesReconcile(context.Background(), ref, *cfgPath)
 
 	labprofile.Start(func() string { return "/var/lib/dnshived" })
 	startPendingSummaryTicker(ref)
@@ -357,6 +358,7 @@ func main() {
 	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(handler)))))
 	primeAccess(ref)
 	go runAccessRefresh(context.Background(), ref)
+	go runProbeNodesCheck(context.Background(), ref)
 
 	if cfg.TLSCert != "" && cfg.TLSKey != "" {
 		if cfg.HTTPAddr != "" {

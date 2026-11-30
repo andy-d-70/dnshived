@@ -181,6 +181,18 @@ func (m *ScopeMonitor) Snapshot() []ScopeStatus {
 	return out
 }
 
+// PeerReachable reports whether any of roles currently answers scope's beacon on that scope's VLAN.
+func (m *ScopeMonitor) PeerReachable(scope string, roles []string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range roles {
+		if e, ok := m.entries[scopeKey(scope, r)]; ok && e.Reachable {
+			return true
+		}
+	}
+	return false
+}
+
 // Remove drops a (scope, peerRole) pairing from the tracked set entirely.
 func (m *ScopeMonitor) Remove(scope, peerRole string) {
 	m.mu.Lock()
