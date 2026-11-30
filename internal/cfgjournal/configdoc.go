@@ -71,6 +71,26 @@ func (d *ConfigDoc) Load() (tree any, rev uint64, contentSum string, err error) 
 	return tree, rev, contentSum, nil
 }
 
+// AdoptionStamp is the journal position a new core takes over together with c, the configuration it is adopted
+// with: this document's current revision, but only when c's replicated part is exactly this document's content
+// there (otherwise nil, and the new core starts from the beginning). Without it the new core would replay the whole
+// history over a configuration that already holds its result.
+func (d *ConfigDoc) AdoptionStamp(c *config.Cluster) ([]byte, error) {
+	_, rev, cur, err := d.Load()
+	if err != nil || rev == 0 {
+		return nil, err
+	}
+	tree, err := Replicated(c)
+	if err != nil {
+		return nil, err
+	}
+	s, err := sumTree(tree)
+	if err != nil || s != cur {
+		return nil, err
+	}
+	return json.Marshal(stamp{Rev: rev, Sum: s})
+}
+
 // merged builds the configuration this core will hold: the replicated tree with this core's own fields (identity,
 // per-node fields, secrets, a scope's node address) taken from its current file, and the revision advanced by the
 // number of change sets.

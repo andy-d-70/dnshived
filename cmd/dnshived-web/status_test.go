@@ -10,6 +10,7 @@ import (
 	"html"
 	"html/template"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1232,7 +1233,7 @@ func TestCheckCoherence_MembershipStaleAndMissingPeers(t *testing.T) {
 		{Node: NodeConfig{Name: "core-3", Addr: "10.0.0.3:9443"}, Status: nodeStatus{Role: "core-3", NodeID: "n3", PeersVisible: []string{"10.0.0.1:9443"}, PeersUnreachable: []string{"10.0.0.2:9443"}, Version: "v1"}},
 	}
 	warnings := membershipWarnings(rows)
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "core-3 still lists 10.0.0.2:9443") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "core-3 lists 10.0.0.2:9443, no longer a member") {
 		t.Errorf("membershipWarnings() = %v, want exactly core-3's stale 10.0.0.2 entry", warnings)
 	}
 
@@ -1792,5 +1793,64 @@ func TestStatusTmpl_ScopesCardShowsTheBigFigureAndTokens(t *testing.T) {
 	}
 	if n, rest := (overviewData{ServingText: "none"}).ServingNum(), (overviewData{ServingText: "none"}).ServingRest(); n != "none" || rest != "" {
 		t.Errorf("a text without a space stays whole: %q %q", n, rest)
+	}
+}
+
+func TestGroupWarnings_TitleCarriesTheFullText(t *testing.T) {
+	w := "MEMBERSHIP: core-1 lists 192.0.2.52:9443, no longer a member"
+	items := groupWarnings([]string{w, "SOMETHING NEW: a warning without an explanation"})
+	if len(items) != 2 {
+		t.Fatalf("items = %+v", items)
+	}
+	if !strings.HasPrefix(items[0].Title, w) || !strings.Contains(items[0].Title, "no longer a member of the cluster") {
+		t.Errorf("membership title = %q, want the full text and its explanation", items[0].Title)
+	}
+	if items[1].Title != "SOMETHING NEW: a warning without an explanation" {
+		t.Errorf("a line the card may cut must keep its full text in the title, got %q", items[1].Title)
+	}
+}
+
+// Under the journal the per-core counters are not comparable: the new core-3 has a higher counter (88) than core-1
+// (81) but is far behind in the journal; only the journal position may decide who missed something.
+func TestConfigRevisionWarnings_JournalPositionDecides(t *testing.T) {
+	rev := func(n int64) *int64 { return &n }
+	journal := func(applied int) json.RawMessage {
+		return json.RawMessage(fmt.Sprintf(`{"role":"follower","applied_rev":%d}`, applied))
+	}
+	rows := []statusRow{
+		{Status: nodeStatus{Role: "core-1", ConfigRevision: rev(81), ConfigHash: "same", ConfigJournal: journal(157)}},
+		{Status: nodeStatus{Role: "core-2", ConfigRevision: rev(101), ConfigHash: "same", ConfigJournal: journal(157)}},
+		{Status: nodeStatus{Role: "core-3", ConfigRevision: rev(88), ConfigHash: "old", ConfigJournal: journal(64)}},
+	}
+	w := configRevisionWarnings(rows)
+	if len(w) != 1 || !strings.Contains(w[0], "core-3 (revision 64) is behind in the configuration journal") {
+		t.Fatalf("warnings = %q, want only core-3 behind in the journal", w)
+	}
+	for _, x := range w {
+		if strings.Contains(x, "core-1") {
+			t.Errorf("an up-to-date core is flagged: %q", x)
+		}
+	}
+}
+
+func TestJournalResyncWarnings(t *testing.T) {
+	row := func(role, journal string) statusRow {
+		return statusRow{Node: NodeConfig{Name: role}, Status: nodeStatus{Role: role, ConfigJournal: json.RawMessage(journal)}}
+	}
+	rows := []statusRow{
+		row("core-1", `{"role":"leader","resync":{"cluster":{"state":"done","items":1}}}`),
+		row("core-2", `{"role":"follower","resync":{"templates":{"state":"waiting"},"cluster":{"state":"braked","items":40}}}`),
+		row("core-3", `{"role":"follower"}`),
+		{Node: NodeConfig{Name: "core-4"}, FetchError: "down"},
+	}
+	got := journalResyncWarnings(rows)
+	want := []string{"JOURNAL: core-2 cluster stuck, 40 items differ: admin decides", "JOURNAL: core-2 templates stuck, no core offers a copy"}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, w := range got {
+		if coherenceWarningTitle(w) == "" {
+			t.Errorf("%q has no tooltip", w)
+		}
 	}
 }

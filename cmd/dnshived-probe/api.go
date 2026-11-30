@@ -69,6 +69,7 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 			"tls_port":          probeTLSPort,
 			"tls_fingerprint":   currentFingerprint(),
 			"plain_http":        cfg.plainHTTP(),
+			"cluster_nodes":     cfg.ClusterNodes,
 		})
 	})
 

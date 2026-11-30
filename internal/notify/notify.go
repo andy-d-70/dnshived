@@ -50,7 +50,7 @@ func (i Impact) String() string {
 func (i Impact) Describe() string {
 	switch i {
 	case ClusterAtRisk:
-		return "Two or more cores are lost, or the cluster has no quorum: the next failure takes the service down."
+		return "Fewer than a majority of the cluster's cores answer."
 	case NodeLost:
 		return "One core is lost; the others carry the service."
 	case ServiceDegraded:

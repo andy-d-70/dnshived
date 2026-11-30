@@ -15,8 +15,10 @@ import (
 	"time"
 
 	"dnshived/internal/config"
+	"dnshived/internal/daemonstatus"
 	"dnshived/internal/netsnap"
 	"dnshived/internal/nstest"
+	"dnshived/internal/vrrpstate"
 )
 
 func TestCheckPlaneHealth_NotYetReadyScopeIsSkipped(t *testing.T) {
@@ -329,4 +331,58 @@ func BenchmarkCheckPlaneHealth102(b *testing.B) {
 			}
 		}
 	}
+}
+
+func TestCheckPlaneHealth_EmptyKeepalivedIsReportedAndReloadedOncePerMinute(t *testing.T) {
+	scopes := map[string]config.ScopeConfig{"office": {Parent: "lo", VLANID: 0}}
+	a := New(config.RoleCore1, "n", 1, "psk", "/tmp", scopes, nil)
+	a.ready["office"] = time.Now()
+	a.keepalivedReady = true
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{"dnshived-keepalived.service": {ActiveState: "active"}}
+	})
+	a.vrrpDumpOverride = func() ([]byte, error) {
+		return nil, fmt.Errorf("helper: keepalived (pid 7) %s: its configuration is not loaded", vrrpstate.NoInstances)
+	}
+	reloads := 0
+	a.reloadKeepalivedOverride = func() (bool, error) { reloads++; return false, nil }
+
+	found := a.CheckPlaneHealth()
+	a.CheckPlaneHealth()
+
+	var hit bool
+	for _, f := range found {
+		if f.What == "keepalived" && f.Healable && strings.Contains(f.Detail, "without its scope instances") {
+			hit = true
+		}
+	}
+	if !hit {
+		t.Errorf("no keepalived finding for an empty keepalived: %+v", found)
+	}
+	if reloads != 1 {
+		t.Errorf("reloads = %d, want 1 (one per minute)", reloads)
+	}
+
+	a.reloadKeepalivedOverride = func() (bool, error) { reloads++; return true, nil }
+	a.emptyKeepalivedReloadAt = time.Time{}
+	a.CheckPlaneHealth()
+	a.CheckPlaneHealth()
+	if reloads != 3 {
+		t.Errorf("reloads = %d, want 3: a throttled reload must be retried at the next check", reloads)
+	}
+}
+
+func TestCheckPlaneHealth_OtherDumpErrorsAskForNoReload(t *testing.T) {
+	scopes := map[string]config.ScopeConfig{"office": {Parent: "lo", VLANID: 0}}
+	a := New(config.RoleCore1, "n", 1, "psk", "/tmp", scopes, nil)
+	a.ready["office"] = time.Now()
+	a.keepalivedReady = true
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{"dnshived-keepalived.service": {ActiveState: "active"}}
+	})
+	a.vrrpDumpOverride = func() ([]byte, error) { return nil, errors.New("helper: dump file did not reappear") }
+	a.reloadKeepalivedOverride = func() (bool, error) { t.Error("reloaded on an unrelated dump error"); return false, nil }
+	a.CheckPlaneHealth()
 }

@@ -106,10 +106,20 @@ type Config struct {
 	Peers        []string
 	Membership   uint64
 	BatchEntries int
+	// Majority, when set, is the number of votes and copies a decision needs (clamped to 1..voters). The voters
+	// stay the same; the caller lowers the count only for members that left on purpose (a cluster of fewer cores),
+	// never for unreachable ones. Nil means a majority of the voters.
+	Majority func() int
 }
 
-func (c *Config) voters() int   { return len(c.Peers) + 1 }
-func (c *Config) majority() int { return c.voters()/2 + 1 }
+func (c *Config) voters() int { return len(c.Peers) + 1 }
+
+func (c *Config) majority() int {
+	if c.Majority != nil {
+		return min(max(c.Majority(), 1), c.voters())
+	}
+	return c.voters()/2 + 1
+}
 
 func (c *Config) validate() error {
 	if c.ID == "" {

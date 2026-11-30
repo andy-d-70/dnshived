@@ -374,3 +374,24 @@ func TestScopeBeaconRunner_LateResultAfterRemoveIsDropped(t *testing.T) {
 		t.Fatalf("live result not recorded: %+v", snap)
 	}
 }
+
+func TestScopeMonitor_PeerReachable(t *testing.T) {
+	m := NewScopeMonitor(nil)
+	m.recordResult("office", "core-2", true)
+	m.recordResult("office", "core-3", false)
+	m.recordResult("lab", "core-2", false)
+	for _, tt := range []struct {
+		scope string
+		roles []string
+		want  bool
+	}{
+		{"office", []string{"core-2", "core-3"}, true},
+		{"office", []string{"core-3"}, false},
+		{"lab", []string{"core-2", "core-3"}, false},
+		{"unknown", []string{"core-2"}, false},
+	} {
+		if got := m.PeerReachable(tt.scope, tt.roles); got != tt.want {
+			t.Errorf("PeerReachable(%s, %v) = %v, want %v", tt.scope, tt.roles, got, tt.want)
+		}
+	}
+}

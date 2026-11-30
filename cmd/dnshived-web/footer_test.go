@@ -133,3 +133,18 @@ func TestBuildFooter_DHCPClients(t *testing.T) {
 		t.Error("the footer shows the readout")
 	}
 }
+
+func TestBuildFooter_OSAndFeatures(t *testing.T) {
+	r := footerRow("a", "STABLE", true)
+	r.Status.OS = "rocky-10.3"
+	r.Status.Features = &nodeFeatures{Journal: true, LeaseStore: true, OwnDHCPScopes: 2}
+	old := footerRow("b", "STABLE", true)
+	got := buildFooter([]statusRow{r, old}, nil, time.Unix(1007, 0))
+	a, b := got.Nodes[0], got.Nodes[1]
+	if a.OS != "rocky-10.3" || strings.Join(a.Features, ",") != "journal,lease-store,own-dhcp" || a.OwnDHCP != 2 {
+		t.Errorf("node a = %+v", a)
+	}
+	if b.OS != "" || b.Features != nil {
+		t.Errorf("an older daemon reports neither: %+v", b)
+	}
+}

@@ -74,6 +74,49 @@ both relays). The role a host takes is set by the config it ends up
 with (`/etc/dnshived/cluster.json` for a core node,
 `/etc/dnshived/probe.json` for a probe host), not by what is installed.
 
+## Host network: trunk interfaces
+
+The trunk parents (the interfaces that carry the scope VLANs, without an
+address of their own) are the admin's to prepare; dnshived does not
+change the host's network manager.
+
+- **No DHCP client or network manager on a trunk parent.** On
+  NetworkManager hosts (RHEL-family default) an unconfigured interface
+  gets an automatic "Wired connection" DHCP profile that retries forever
+  and resets the interface's settings. Mark the trunks and their VLAN
+  interfaces unmanaged (example for trunks `eth1` and `eth2`):
+  ```sh
+  printf '[keyfile]\nunmanaged-devices=interface-name:eth1;interface-name:eth1.*;interface-name:eth2;interface-name:eth2.*\n' \
+    | sudo tee /etc/NetworkManager/conf.d/90-dnshived-trunks.conf
+  sudo nmcli general reload
+  sudo ip link set eth1 up && sudo ip link set eth2 up
+  ```
+  NetworkManager takes an interface down when it releases it, so bring
+  the trunks up again right away (dnshived also does it at its next
+  start). Do this before the node joins, or expect a short VLAN outage
+  on that node.
+- **Reverse-path filtering off on trunk parents.** Peer beacons arrive
+  on an address-less trunk with a source routed via management, and
+  `rp_filter` 1 or 2 drops them (Overview: "TRUNK PATH: ... hears no
+  beacon"). RHEL-family sets `net.ipv4.conf.*.rp_filter = 1`:
+  ```sh
+  printf 'net.ipv4.conf.eth1.rp_filter = 0\nnet.ipv4.conf.eth2.rp_filter = 0\n' \
+    | sudo tee /etc/sysctl.d/90-dnshived-trunks.conf
+  sudo sysctl -p /etc/sysctl.d/90-dnshived-trunks.conf
+  ```
+  `net.ipv4.conf.all.rp_filter` must be 0 as well (the kernel uses the
+  higher of `all` and the interface value).
+
+Check: `nmcli -t -f DEVICE,STATE dev` lists the trunks as `unmanaged`,
+and `cat /proc/sys/net/ipv4/conf/eth1/rp_filter` prints `0`.
+
+Reachability targets: a core pings the cluster's `reach_targets` (or the
+default gateway) through an unprivileged ICMP socket. Debian 13 and RHEL
+10 allow that for every group by default; check that
+`cat /proc/sys/net/ipv4/ping_group_range` prints `0	2147483647` (or a
+range that holds the `dnshived` group). Without it a core whose peers
+have all failed never serves DHCP alone.
+
 ## Configuration
 
 A fresh install starts in bootstrap mode; no manual `cluster.json`

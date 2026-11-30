@@ -159,6 +159,14 @@ The allowlist is explicit; nothing is derived from
 
 ## Two of three cores are gone: keep the last one serving
 
+DHCP and DNS keep running on the last core by themselves: once every peer
+has been unreachable for the fail-grace period, it serves DHCP alone as
+long as it reaches a majority of the cluster's `reach_targets` (or the
+default gateway when none are set) and hears no other core on a scope's
+network. Choose targets behind independent paths, so a core that is cut
+off itself does not reach them. The steps below are for changing the
+configuration while the others are gone.
+
 With the outage rules on (see `docs/OPERATIONS.md`) a node that sees fewer
 than a strict majority of the configured cores refuses configuration
 changes (`no_quorum`), and a restarted node waits up to 30 seconds for a
@@ -181,6 +189,32 @@ serving and shows `OUTAGE HOLD ... removed while away` on the Overview
 page. Re-adopt it from the standalone node (Cluster settings → Nodes,
 replace or onboard) so it takes over the standalone node's configuration and epoch.
 
+
+## A core's configuration stopped following the journal
+
+The Overview shows `JOURNAL: <core> <document> stuck`. The core found an
+item that does not hold what the journal expected (its file was changed
+outside the journal). It takes a copy from a core that follows the journal
+without errors, keeps every item of its own that differs in the conflict
+log, and writes its old file to `cfgjournal-resync/` in its data
+directory. It stops for a person when the copy would change more than ten
+items (or a tenth of the document), and it waits when no core follows the
+journal.
+
+In both cases decide which core's configuration is right and declare it
+the cluster's state on that core. A backup is taken first (the backup
+password from the settings, or one you send):
+
+```sh
+curl -sk -H "Authorization: Bearer $ADMIN_TOKEN" -X POST \
+  -d '{"actor":"your name","confirm":true}' \
+  https://<that core>:9443/api/v1/cfgjournal/rebase
+```
+
+The answer lists the documents it rebased and the backup's name. The
+other stuck cores then take that core's copy within about 30 seconds,
+without the limit, and keep their own differing values in the conflict
+log.
 
 ## Where the configuration lives, and the way back
 

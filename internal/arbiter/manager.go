@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"sync"
 	"time"
 
@@ -58,6 +59,36 @@ func New(psk []byte, quorumFunc func() bool, dataDir string) *Manager {
 
 		grantsPausedUntil: time.Now().Add(tokenTTL),
 	}
+}
+
+// StopPersisting stops every later write of the grants to disk. Used before a node wipes its data.
+func (m *Manager) StopPersisting() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dataDir = ""
+	m.dirty = false
+}
+
+// ReleaseOwner drops every grant held by nodeID and returns the released scopes, sorted. Only the holder itself may
+// ask for this, after it has stopped serving: a grant dropped while its holder still serves allows two servers.
+func (m *Manager) ReleaseOwner(nodeID string) []string {
+	if nodeID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var released []string
+	for scope, t := range m.tokens {
+		if t.Owner == nodeID {
+			delete(m.tokens, scope)
+			released = append(released, scope)
+		}
+	}
+	if len(released) > 0 {
+		m.dirty = true
+	}
+	sort.Strings(released)
+	return released
 }
 
 // ResumeGrants ends the startup pause early.
@@ -117,7 +148,8 @@ func (m *Manager) cleanupLoop() {
 
 		// Debounced persistence flush.
 		var snapshot map[string]*Token
-		if m.dirty {
+		dir := m.dataDir
+		if m.dirty && dir != "" {
 			snapshot = make(map[string]*Token, len(m.tokens))
 			for scope, tok := range m.tokens {
 				snapshot[scope] = tok
@@ -127,7 +159,7 @@ func (m *Manager) cleanupLoop() {
 		m.mu.Unlock()
 
 		if snapshot != nil {
-			if err := saveTokens(m.dataDir, snapshot); err != nil {
+			if err := saveTokens(dir, snapshot); err != nil {
 				loglevel.Warnf("[ARBITER:WARN] persist tokens: %v", err)
 			}
 		}

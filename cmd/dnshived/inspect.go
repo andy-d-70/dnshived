@@ -68,14 +68,23 @@ type inspectCandidateResponse struct {
 
 // bootstrapStatusFromCandidate is a plain, unauthenticated GET against a
 // still-untrusted candidate's own bootstrap status.
+// noRedirect keeps a bootstrap request on the candidate: a member's web interface answers its port with a redirect
+// to the management VIP, which is not the candidate.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+const maxBootstrapReply = 1 << 20
+
 func bootstrapStatusFromCandidate(addr string) (bootstrapStatusResponse, error) {
-	client := &http.Client{Timeout: 5 * time.Second}
+	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
 	resp, err := client.Get("http://" + addr + "/api/v1/bootstrap/status")
 	if err != nil {
 		return bootstrapStatusResponse{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxBootstrapReply))
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return bootstrapStatusResponse{}, fmt.Errorf("%s is not awaiting adoption: it answers with a redirect to %s (its web interface runs, so it is already a cluster member)", addr, resp.Header.Get("Location"))
+	}
 	if resp.StatusCode != http.StatusOK {
 		return bootstrapStatusResponse{}, fmt.Errorf("%s: %s", resp.Status, string(body))
 	}
@@ -92,7 +101,7 @@ func triggerCandidateInterfaceBurst(addr, candIface string, burstDuration time.D
 	body, _ := json.Marshal(bootstrapProbeInterfaceRequest{
 		Interface: candIface, DurationMS: int(burstDuration.Milliseconds()),
 	})
-	client := &http.Client{Timeout: inspectHTTPTimeout()}
+	client := &http.Client{Timeout: inspectHTTPTimeout(), CheckRedirect: noRedirect}
 	resp, err := client.Post("http://"+addr+"/api/v1/bootstrap/probe-interface", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err

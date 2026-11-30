@@ -317,3 +317,42 @@ func TestNode_MessagesAreBoundedInBytes(t *testing.T) {
 		t.Fatalf("%d entries of %d bytes in one message", len(areq.Entries), total)
 	}
 }
+
+// A cluster reduced to one core on purpose: the voters stay n1..n3, the majority hook says 1. The lone core elects
+// itself and commits alone; without the hook it cannot (an unreachable core must never be dropped this way).
+func TestNode_MajorityHookLetsALoneConfiguredCoreDecide(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		majority func() int
+		leader   bool
+	}{
+		{"one configured core", func() int { return 1 }, true},
+		{"three configured cores, two unreachable", nil, false},
+		{"hook out of range is clamped", func() int { return 0 }, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fs := faultfs.New(1)
+			st := newStore(t, fs, true)
+			n, err := New(Config{ID: "n1", Peers: peersFor("n1"), Membership: 1, Majority: tt.majority}, st, fs, simDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := n.Campaign(); err != nil {
+				t.Fatal(err)
+			}
+			if got := n.Role() == Leader; got != tt.leader {
+				t.Fatalf("leader = %v, want %v", got, tt.leader)
+			}
+			if !tt.leader {
+				return
+			}
+			rev, chain, term, err := n.Propose(dnsstore.Batch{Ops: []dnsstore.Op{{Kind: dnsstore.OpPut, Type: 1, ID: rowID(1), Body: []byte("x")}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if o := n.Outcome(rev, chain, term); o != Committed {
+				t.Errorf("outcome = %s, want committed by the lone core", o)
+			}
+		})
+	}
+}

@@ -23,7 +23,6 @@ import (
 	"dnshived/internal/config"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/tlspin"
-	"dnshived/internal/trustedhosts"
 )
 
 // The audit log is kept on every core as an append-only set and merged by union: each core pushes a new entry to
@@ -104,7 +103,6 @@ func newAuditRepl(st *auditlog.Store, token string, cfg *config.Cluster, observe
 		scheme = "https"
 		tr.TLSClientConfig = tlspin.Config()
 	}
-	allowed := trustedhosts.New(trusted)
 	self := cfg.Role
 	return &auditRepl{
 		st:     st,
@@ -125,7 +123,7 @@ func newAuditRepl(st *auditlog.Store, token string, cfg *config.Cluster, observe
 			ok, addr := observer.RoleReachable(role)
 			return addr, ok && addr != ""
 		},
-		allow: func(r *http.Request) bool { return allowed.Allowed(r.RemoteAddr) },
+		allow: peerAllow(observer, trusted),
 		queue: make(chan auditlog.StoredEntry, auditPushQueue),
 	}
 }
@@ -275,6 +273,9 @@ func (a *auditRepl) pullLoop() {
 	defer t.Stop()
 	var warned time.Time
 	for range t.C {
+		if decommissioning.Load() {
+			return
+		}
 		for _, role := range a.peers() {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*auditPeerTimeout)
 			n, err := a.pullFrom(ctx, role)

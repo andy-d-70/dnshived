@@ -53,4 +53,7 @@ type Identity struct {
 	ConfigHash      string `json:"config_hash,omitempty"`
 	ConfigHashV2    string `json:"config_hash_v2,omitempty"`
 	MembershipEpoch int64  `json:"membership_epoch,omitempty"`
+	// JournalRev is the configuration journal position this node's configuration is at (absent without the
+	// journal). Under the journal ConfigRevision is counted per node and not comparable between nodes.
+	JournalRev uint64 `json:"journal_rev,omitempty"`
 }

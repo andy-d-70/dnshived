@@ -328,9 +328,10 @@ func postSharedDocChanges(nodes []NodeConfig, name, author string, changes []cfg
 		case http.StatusConflict:
 			return fmt.Errorf("%w: %s", cfgjournal.ErrConflict, bytes.TrimSpace(resp))
 		}
-		return fmt.Errorf("%s: status %d: %s", n.Name, status, bytes.TrimSpace(resp))
+		// A refusal for a reason of this core's own (it is leaving, its journal is stopped): ask the next one.
+		last = fmt.Errorf("%s: status %d: %s", n.Name, status, bytes.TrimSpace(resp))
 	}
-	return fmt.Errorf("no node answered: %v", last)
+	return fmt.Errorf("no core took the change: %v", last)
 }
 
 // itemPath is the path of the template, option set or scope group a change lies in ("templates/[cams]/body" ->

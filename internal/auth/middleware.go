@@ -42,10 +42,11 @@ var exemptPaths = map[string]bool{
 	"/internal/dnsrepl/snapshot": true,
 	// The configuration journal's replication and its change hand-over to the leading core, gated the same way
 	// (trusted_hosts and a token derived from the cluster PSK) in cmd/dnshived.
-	"/internal/cfgrepl/vote":       true,
-	"/internal/cfgrepl/append":     true,
-	"/internal/cfgrepl/snapshot":   true,
-	"/internal/cfgjournal/propose": true,
+	"/internal/cfgrepl/vote":        true,
+	"/internal/cfgrepl/append":      true,
+	"/internal/cfgrepl/snapshot":    true,
+	"/internal/cfgjournal/propose":  true,
+	"/internal/cfgjournal/snapshot": true,
 	// The DHCP lease store's replication and its lease hand-over to the leading core, gated the same way in
 	// cmd/dnshived.
 	"/internal/leaserepl/vote":     true,

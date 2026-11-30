@@ -296,6 +296,18 @@ func (d *listDoc) saveChange(old, next *WebConfig) (ordered bool, err error) {
 	}
 	applied, err := orderChange(d.strict, d.pendingPath(), d.spec.part, d.self(), before, after)
 	var ce *secretindex.ConflictError
+	settled := map[string]bool{}
+	for errors.As(err, &ce) && !settled[ce.Key] && alreadyHolds(ce, after) {
+		settled[ce.Key] = true
+		before[ce.Key] = after[ce.Key]
+		if _, gone := after[ce.Key]; !gone {
+			delete(before, ce.Key)
+		}
+		if len(secretindex.Changed(before, after)) == 0 {
+			return false, nil
+		}
+		applied, err = orderChange(d.strict, d.pendingPath(), d.spec.part, d.self(), before, after)
+	}
 	if errors.As(err, &ce) {
 		msg := fmt.Sprintf("refused a change of %s %s on %s: it was changed by %s at %s", d.spec.noun, ce.Key, d.self(), ce.Entry.By, ce.Entry.At)
 		log.Printf("[REPL] %s", msg)
@@ -308,6 +320,16 @@ func (d *listDoc) saveChange(old, next *WebConfig) (ordered bool, err error) {
 	v, _, _, _ := d.spec.stamp(next)
 	d.setStamp(next, repldoc.Meta{Version: *v + 1, UpdatedAt: stampNow(), Origin: d.self()})
 	return true, nil
+}
+
+// alreadyHolds reports that the conflicting entry is exactly the change this save wants (another writer, such as the
+// node-list repair, got there first): the same result, not a lost update.
+func alreadyHolds(ce *secretindex.ConflictError, after map[string][]byte) bool {
+	want, present := after[ce.Key]
+	if !present {
+		return ce.Entry.Deleted
+	}
+	return !ce.Entry.Deleted && ce.Entry.Hash == secretindex.Hash(want)
 }
 
 // pullFromSiblings answers a sibling's direct change in strict mode: the list is fetched through the ordered

@@ -211,6 +211,23 @@ func (o *Observer) SetTrustedHosts(hosts []string) {
 	o.trustedHosts = trustedhosts.New(hosts)
 }
 
+// StopPersisting stops every later write of the path statistics to disk. Used before a node wipes its data.
+func (o *Observer) StopPersisting() {
+	o.mu.RLock()
+	r := o.pathReliability
+	o.mu.RUnlock()
+	if r != nil {
+		r.StopPersisting()
+	}
+}
+
+// AllowsHost reports whether remoteAddr is on the current trusted-host list; the list follows every membership change.
+func (o *Observer) AllowsHost(remoteAddr string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.trustedHosts.Allowed(remoteAddr)
+}
+
 func (o *Observer) SetGracePeriods(fail, reconnect time.Duration) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -422,6 +439,27 @@ func (o *Observer) UpdateConfigState(revision int64, hash, hashV2 string, member
 	o.self.ConfigHash = hash
 	o.self.ConfigHashV2 = hashV2
 	o.self.MembershipEpoch = membershipEpoch
+}
+
+// RoleAddrs returns the addresses of the peers whose last identity announced role.
+func (o *Observer) RoleAddrs(role string) []string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	var out []string
+	for addr, ps := range o.peers {
+		if ps.Identity != nil && ps.Identity.Role == role {
+			out = append(out, addr)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetJournalRev sets the configuration journal position announced to peers (0 = no journal).
+func (o *Observer) SetJournalRev(rev uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.self.JournalRev = rev
 }
 
 // UpdateServing sets the scopes this node announces as actively served.
@@ -742,13 +780,18 @@ const mgmtParentKey = "mgmt"
 
 func (o *Observer) ObserveMgmtBeacon(role string, heard bool) int {
 	o.mu.Lock()
-	if o.departedRoles[role] {
-		if !heard && !o.peerClaimsRoleLocked(role) {
-			o.mu.Unlock()
-			return 0
+	if !heard && !o.peerClaimsRoleLocked(role) {
+		// Nobody holds this role (removed, or never onboarded): no path to report, and no failed one either.
+		if byParent := o.fallbackStatus[role]; byParent != nil {
+			delete(byParent, mgmtParentKey)
+			if len(byParent) == 0 {
+				delete(o.fallbackStatus, role)
+			}
 		}
-		delete(o.departedRoles, role)
+		o.mu.Unlock()
+		return 0
 	}
+	delete(o.departedRoles, role)
 	o.mu.Unlock()
 	score := o.pathReliability.Observe(pathReliabilityKey(role, mgmtParentKey), heard)
 
@@ -1007,11 +1050,30 @@ func (o *Observer) CoreRoleLiveness() (core1Alive, core2Alive, core3Alive bool) 
 
 	alive := map[string]bool{self: true}
 	for _, role := range OtherCoreRoles(self) {
-		if reachable, _ := o.RoleReachable(role); reachable {
+		if reachable, _ := o.RoleReachable(role); reachable && !o.roleSeesNoMajority(role) {
 			alive[role] = true
 		}
 	}
 	return alive[config.RoleCore1], alive[config.RoleCore2], alive[config.RoleCore3]
+}
+
+// roleSeesNoMajority reports whether the reachable peer of role announces that it has no quorum itself. Such a core
+// gets no witness grants, so scopes given to it stay unserved. A peer known only through a fallback path (no
+// identity) is not judged.
+func (o *Observer) roleSeesNoMajority(role string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	judged := false
+	for _, ps := range o.peers {
+		if ps.Identity == nil || ps.Identity.Role != role || !ps.Reachable {
+			continue
+		}
+		if ps.Identity.ClaimsQuorum {
+			return false
+		}
+		judged = true
+	}
+	return judged
 }
 
 // ObservedToken pairs a peer with its announced fencing token and quorum

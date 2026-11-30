@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -29,6 +30,8 @@ type bootstrapAdoptRequest struct {
 	TLSKeyPEM      []byte          `json:"tls_key_pem,omitempty"`
 	CoreTLSCertPEM []byte          `json:"core_tls_cert_pem,omitempty"`
 	CoreTLSKeyPEM  []byte          `json:"core_tls_key_pem,omitempty"`
+	Switches       []string        `json:"switches,omitempty"`
+	JournalStamp   json.RawMessage `json:"journal_stamp,omitempty"`
 }
 
 // bootstrapAdoptHandler receives a real cluster.json pushed by a builder
@@ -90,6 +93,9 @@ func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
 			return
 		}
 
+		applyAdoptSwitches(req.Switches, adoptSwitchFiles)
+		writeAdoptJournalStamp(cfgPath, req.JournalStamp)
+
 		// Best-effort: a working core cluster matters more than the web UI
 		// convenience layer coming up immediately.
 		writeAndStartWebUI(req.WebUsersJSON, req.WebConfigJSON, req.TLSCertPEM, req.TLSKeyPEM)
@@ -109,6 +115,43 @@ func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
 			time.Sleep(300 * time.Millisecond)
 			reExecFunc()
 		}()
+	}
+}
+
+// writeAdoptJournalStamp keeps the journal position the adopting core sent next to the configuration; the journal
+// only uses it while the file's content matches it.
+func writeAdoptJournalStamp(cfgPath string, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var st struct {
+		Rev uint64 `json:"rev"`
+		Sum string `json:"sha256"`
+	}
+	if err := json.Unmarshal(raw, &st); err != nil || st.Rev == 0 || len(st.Sum) != 64 {
+		loglevel.Warnf("[BOOTSTRAP:ADOPT] journal position not usable, the journal starts from the beginning: %s", raw)
+		return
+	}
+	if err := os.WriteFile(cfgPath+".journal", raw, 0o600); err != nil {
+		loglevel.Warnf("[BOOTSTRAP:ADOPT] keep the journal position: %v", err)
+		return
+	}
+	loglevel.Infof("[BOOTSTRAP:ADOPT] journal position %d taken over", st.Rev)
+}
+
+// applyAdoptSwitches creates the switch files the adopting core runs with; only names of allowed are accepted.
+func applyAdoptSwitches(names, allowed []string) {
+	for _, name := range names {
+		i := slices.IndexFunc(allowed, func(p string) bool { return filepath.Base(p) == name })
+		if i < 0 {
+			loglevel.Warnf("[BOOTSTRAP:ADOPT] switch %q is not one a core takes over; ignored", name)
+			continue
+		}
+		if err := os.WriteFile(allowed[i], nil, 0o644); err != nil {
+			loglevel.Warnf("[BOOTSTRAP:ADOPT] switch on %s: %v", allowed[i], err)
+			continue
+		}
+		loglevel.Infof("[BOOTSTRAP:ADOPT] switched on %s like the cluster", allowed[i])
 	}
 }
 

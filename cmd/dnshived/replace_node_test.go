@@ -6,14 +6,17 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"dnshived/internal/arbiter"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
 	"dnshived/internal/identity"
@@ -708,6 +711,118 @@ func TestRemovePeerHandler_AlreadyRemovedDoesNotForward(t *testing.T) {
 	}
 }
 
+func writeNodesTestConfig(t *testing.T, cc *config.Cluster) string {
+	t.Helper()
+	dir := t.TempDir()
+	cc.SchemaVersion, cc.ClusterID, cc.DataDir = 2, "c", dir
+	cc.PSK = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd"
+	if cc.Scopes == nil {
+		cc.Scopes = map[string]config.ScopeConfig{}
+	}
+	raw, _ := json.MarshalIndent(cc, "", "  ")
+	path := filepath.Join(dir, "cluster.json")
+	if err := os.WriteFile(path, raw, 0o640); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	return path
+}
+
+// A survivor already swapped core-2 from .52 to .55; the leaving .52 (an older binary) then sends its own outdated
+// full list. The new core's host must stay trusted.
+func TestUpdateTrustedHostsHandler_KeepsConfiguredPeerHosts(t *testing.T) {
+	path := writeNodesTestConfig(t, &config.Cluster{
+		NodeID: "core-3-x", Role: "core-3", ControlAddr: "192.0.2.26:9443",
+		Peers:        []string{"192.0.2.55:9443", "192.0.2.51:9443"},
+		TrustedHosts: []string{"192.0.2.26", "192.0.2.51", "192.0.2.55"},
+	})
+	observer := cluster.NewObserver(identity.Identity{Role: "core-3"}, "192.0.2.26:9443", []string{"192.0.2.55:9443", "192.0.2.51:9443"}, "")
+
+	body, _ := json.Marshal(updateTrustedHostsRequest{Hosts: []string{"192.0.2.26", "192.0.2.51"}})
+	rec := httptest.NewRecorder()
+	updateTrustedHostsHandler(path, observer, nil, nil)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/nodes/update-trusted-hosts", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if !slices.Contains(reloaded.TrustedHosts, "192.0.2.55") {
+		t.Errorf("trusted_hosts = %v: the configured peer 192.0.2.55 was dropped by an outdated full list", reloaded.TrustedHosts)
+	}
+	var ans struct {
+		Kept []string `json:"kept"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &ans)
+	if !slices.Equal(ans.Kept, []string{"192.0.2.55"}) {
+		t.Errorf("kept = %v, want [192.0.2.55]", ans.Kept)
+	}
+}
+
+func TestUpdateTrustedHostsHandler_DropsHostThatIsNoPeer(t *testing.T) {
+	path := writeNodesTestConfig(t, &config.Cluster{
+		NodeID: "core-3-x", Role: "core-3", ControlAddr: "192.0.2.26:9443",
+		Peers:        []string{"192.0.2.55:9443", "192.0.2.51:9443"},
+		TrustedHosts: []string{"192.0.2.26", "192.0.2.51", "192.0.2.52", "192.0.2.55"},
+	})
+	observer := cluster.NewObserver(identity.Identity{Role: "core-3"}, "192.0.2.26:9443", nil, "")
+
+	body, _ := json.Marshal(updateTrustedHostsRequest{Hosts: []string{"192.0.2.26", "192.0.2.51", "192.0.2.55"}})
+	rec := httptest.NewRecorder()
+	updateTrustedHostsHandler(path, observer, nil, nil)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/nodes/update-trusted-hosts", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if slices.Contains(reloaded.TrustedHosts, "192.0.2.52") {
+		t.Errorf("trusted_hosts = %v: the replaced address 192.0.2.52 should be gone", reloaded.TrustedHosts)
+	}
+}
+
+func TestRemovePeerHandler_AlreadyReplacedKeepsRoleAddressing(t *testing.T) {
+	path := writeNodesTestConfig(t, &config.Cluster{
+		NodeID: "core-3-x", Role: "core-3", ControlAddr: "192.0.2.26:9443",
+		Peers:         []string{"192.0.2.55:9443", "192.0.2.51:9443"},
+		TrustedHosts:  []string{"192.0.2.26", "192.0.2.51", "192.0.2.52", "192.0.2.55"},
+		ScopeDefaults: &config.ScopeDefaults{NodeIPSuffixes: map[string]string{"core-1": "51", "core-2": "55", "core-3": "26"}},
+	})
+	observer := cluster.NewObserver(identity.Identity{Role: "core-3"}, "192.0.2.26:9443", []string{"192.0.2.55:9443", "192.0.2.51:9443"}, "")
+
+	body, _ := json.Marshal(removePeerRequest{Addr: "192.0.2.52:9443", Role: "core-2"})
+	rec := httptest.NewRecorder()
+	removePeerHandler(path, observer, nil, nil, nil)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/nodes/remove-peer", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if got := reloaded.ScopeDefaults.NodeIPSuffixes["core-2"]; got != "55" {
+		t.Errorf("core-2 node IP suffix = %q, want 55: the leaving old core-2 reset its replacement's addressing", got)
+	}
+	if slices.Contains(reloaded.TrustedHosts, "192.0.2.52") {
+		t.Errorf("trusted_hosts = %v: the leaving host should be removed", reloaded.TrustedHosts)
+	}
+	if !slices.Contains(reloaded.TrustedHosts, "192.0.2.55") {
+		t.Errorf("trusted_hosts = %v: the new core-2 must stay trusted", reloaded.TrustedHosts)
+	}
+}
+
+func TestRemoveTrustedHostInConfig_KeepsMemberHost(t *testing.T) {
+	path := writeNodesTestConfig(t, &config.Cluster{
+		NodeID: "core-1-x", Role: "core-1", ControlAddr: "192.0.2.51:9443",
+		Peers:        []string{"192.0.2.55:9443"},
+		TrustedHosts: []string{"192.0.2.51", "192.0.2.55"},
+	})
+	if _, changed, err := removeTrustedHostInConfig(path, "192.0.2.55"); err != nil || changed {
+		t.Fatalf("changed = %v, err = %v: a host still used by a configured peer must stay", changed, err)
+	}
+}
+
 func TestConfiguredThirdAddr(t *testing.T) {
 	self := "192.0.2.51:9443"
 	tests := []struct {
@@ -779,5 +894,127 @@ func TestUpdatePeerHandler_AppliesPeerLiveWithoutRestart(t *testing.T) {
 	}
 	if observer.BelievedDown("192.0.2.53:9443") {
 		t.Error("a just-added peer must not be reported as believed down before its first probe")
+	}
+}
+
+func TestReleaseGrantsHandler(t *testing.T) {
+	m := arbiter.New([]byte("psk"), func() bool { return true }, t.TempDir())
+	h := releaseGrantsHandler(m)
+
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodPost, "/api/v1/token/release", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("empty node_id: status = %d, want 400", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	h(rec, httptest.NewRequest(http.MethodPost, "/api/v1/token/release", strings.NewReader(`{"node_id":"core-2-old"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+// With the configuration journal on, the running daemon must use the addressing a replacement just saved; before, it
+// kept the old one until something else reloaded the configuration.
+func TestResetRoleAddressingInConfig_JournalUpdatesTheRunningConfig(t *testing.T) {
+	path := writeBaseConfig(t)
+	singleCoreJournal(t, path)
+	stale, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orig := currentConfig.Load()
+	t.Cleanup(func() { currentConfig.Store(orig) })
+	currentConfig.Store(stale)
+
+	if _, err := resetRoleAddressingInConfig(path, config.RoleCore2, "10.0.0.55:9443", nil); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	live := currentConfig.Load()
+	if live == stale || live.ScopeDefaults == nil || live.ScopeDefaults.NodeIPSuffixes[config.RoleCore2] != "55" {
+		t.Errorf("running config not updated: core-2 suffix = %v", live.ScopeDefaults)
+	}
+	saved, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, b := saved.ConfigDocumentHash(), live.ConfigDocumentHash(); a != b {
+		t.Errorf("running config hash %s differs from the saved one %s", b, a)
+	}
+}
+
+func TestPlannedRoleAddressing_CarriesSuffixAndInterfaces(t *testing.T) {
+	cfg := config.Cluster{
+		Platform:      &config.Platform{Mgmt: "ens18", Workers: []string{"ens19", "ens20"}},
+		ScopeDefaults: &config.ScopeDefaults{NodeIPSuffixes: map[string]string{"core-1": "51", "core-2": "52"}},
+	}
+	got := plannedRoleAddressing(cfg, "core-1", "192.0.2.55:9443", &roleInterfaces{Mgmt: "eth0", Workers: map[string]string{"ens19": "ens19", "ens20": "ens20"}})
+	if got.ScopeDefaults.NodeIPSuffixes["core-1"] != "55" {
+		t.Errorf("core-1 suffix = %q, want 55", got.ScopeDefaults.NodeIPSuffixes["core-1"])
+	}
+	if got.Platform.MgmtOverrides["core-1"] != "eth0" {
+		t.Errorf("core-1 mgmt override = %v, want eth0", got.Platform.MgmtOverrides)
+	}
+	if cfg.ScopeDefaults.NodeIPSuffixes["core-1"] != "51" {
+		t.Error("the input config was changed")
+	}
+}
+
+func TestRetryNodeStep(t *testing.T) {
+	calls := 0
+	err := retryNodeStep(10*time.Second, func() error {
+		calls++
+		if calls < 2 {
+			return errors.New("no journal leader yet")
+		}
+		return nil
+	})
+	if err != nil || calls != 2 {
+		t.Errorf("err = %v, calls = %d; want success on the second try", err, calls)
+	}
+	calls = 0
+	if err := retryNodeStep(0, func() error { calls++; return errors.New("down") }); err == nil || calls != 1 {
+		t.Errorf("with no time left: err = %v, calls = %d; want one failed try", err, calls)
+	}
+}
+
+func TestRoleHolderAddr_UsesThisCoresOwnView(t *testing.T) {
+	o := cluster.NewObserver(identity.Identity{Role: "core-1"}, "192.0.2.55:9443", nil, "")
+	o.SetPeerForTest("192.0.2.51:9443", &cluster.PeerState{Addr: "192.0.2.51:9443", Identity: &identity.Identity{Role: "core-3"}})
+	o.SetPeerForTest("192.0.2.52:9443", &cluster.PeerState{Addr: "192.0.2.52:9443", Identity: &identity.Identity{Role: "core-2"}})
+	if got := roleHolderAddr(o, "core-3", "192.0.2.26:9443"); got != "192.0.2.51:9443" {
+		t.Errorf("old holder of core-3 = %q, want the peer that announces it (a stale web list may name another)", got)
+	}
+	if got := roleHolderAddr(o, "core-3", "192.0.2.51:9443"); got != "" {
+		t.Errorf("the new address itself is not the old holder, got %q", got)
+	}
+}
+
+func TestRemovePeerHandler_StaleDuplicateKeepsTheNewHoldersAddressing(t *testing.T) {
+	path := writeNodesTestConfig(t, &config.Cluster{
+		NodeID: "core-1-x", Role: "core-1", ControlAddr: "192.0.2.55:9443",
+		Peers:         []string{"192.0.2.52:9443", "192.0.2.26:9443", "192.0.2.51:9443"},
+		TrustedHosts:  []string{"192.0.2.55", "192.0.2.52", "192.0.2.26", "192.0.2.51"},
+		ScopeDefaults: &config.ScopeDefaults{NodeIPSuffixes: map[string]string{"core-1": "55", "core-2": "52", "core-3": "26"}},
+	})
+	o := cluster.NewObserver(identity.Identity{Role: "core-1"}, "192.0.2.55:9443", []string{"192.0.2.52:9443", "192.0.2.26:9443", "192.0.2.51:9443"}, "")
+	o.SetPeerForTest("192.0.2.26:9443", &cluster.PeerState{Addr: "192.0.2.26:9443", Identity: &identity.Identity{Role: "core-3"}})
+	o.SetPeerForTest("192.0.2.51:9443", &cluster.PeerState{Addr: "192.0.2.51:9443", Identity: &identity.Identity{Role: "core-3"}})
+
+	body, _ := json.Marshal(removePeerRequest{Addr: "192.0.2.51:9443", Role: "core-3"})
+	rec := httptest.NewRecorder()
+	removePeerHandler(path, o, nil, nil, nil)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/nodes/remove-peer", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+	}
+	reloaded, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.ScopeDefaults.NodeIPSuffixes["core-3"]; got != "26" {
+		t.Errorf("core-3 suffix = %q, want 26: removing a stale duplicate wiped the new holder's addressing", got)
+	}
+	if slices.Contains(reloaded.Peers, "192.0.2.51:9443") {
+		t.Error("the stale duplicate is still a peer")
 	}
 }

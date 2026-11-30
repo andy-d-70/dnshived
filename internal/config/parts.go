@@ -126,7 +126,7 @@ func (c *Cluster) v2Extra() documentV2Extra {
 		SanityCheckDisabled: c.SanityCheckDisabled, BackupEnabled: c.BackupEnabled,
 		BackupIntervalHours: c.BackupIntervalHours, BackupRetentionCount: c.BackupRetentionCount,
 		BackupPassword: c.BackupPassword, BackupReplicateToPeers: c.BackupReplicateToPeers,
-		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes),
+		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes), ReachTargets: c.ReachTargets,
 	}
 }
 

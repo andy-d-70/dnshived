@@ -43,6 +43,10 @@ type footerNode struct {
 	Up     bool   `json:"up"`
 	Uptime string `json:"uptime,omitempty"`
 	Load   string `json:"load,omitempty"`
+	OS     string `json:"os,omitempty"`
+	// Features are the optional features the node runs; OwnDHCP how many scopes its own DHCP server answers.
+	Features []string `json:"features,omitempty"`
+	OwnDHCP  int      `json:"own_dhcp,omitempty"`
 }
 
 type footerData struct {
@@ -100,7 +104,10 @@ func buildFooter(rows []statusRow, att *footerAttn, now time.Time) footerData {
 		if !isCoreRole(row.Status.Role) {
 			continue
 		}
-		n := footerNode{Name: row.Nickname, Up: true}
+		n := footerNode{Name: row.Nickname, Up: true, OS: row.Status.OS, Features: row.Status.Features.names()}
+		if row.Status.Features != nil {
+			n.OwnDHCP = row.Status.Features.OwnDHCPScopes
+		}
 		if row.HasSystem {
 			n.Uptime = formatUptime(row.System.UptimeSec)
 			n.Load = fmt.Sprintf("%.2f", row.System.LoadAvg1)

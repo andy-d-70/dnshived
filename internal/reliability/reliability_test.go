@@ -4,6 +4,7 @@
 package reliability
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -242,5 +243,25 @@ func TestStore_ConcurrentObserve_NeverRacesTheSharedTempFile(t *testing.T) {
 	reloaded := NewStore(path)
 	if _, ok := reloaded.Get("ens19"); !ok {
 		t.Error("reloaded store after concurrent Observe() calls has no entry for ens19 — the persisted file was lost or corrupted by a write race")
+	}
+}
+
+func TestStore_StopPersistingWritesNothingAfterwards(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "reliability-path.json")
+	s := NewStore(path)
+	s.Observe("core-2/mgmt", true)
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("precondition: the store writes its file: %v", err)
+	}
+	s.StopPersisting()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	s.Observe("core-2/mgmt", false)
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("the store wrote its file again after StopPersisting (a wiped data dir must stay empty): %v", err)
+	}
+	if e, ok := s.Get("core-2/mgmt"); !ok || e.Score == 0 && e == (Entry{}) {
+		t.Error("the scores must stay in memory")
 	}
 }

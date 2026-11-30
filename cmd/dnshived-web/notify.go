@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,14 +85,31 @@ type notifyDeps struct {
 
 // isSender reports whether this instance is the first core, in the cluster's
 // fixed order, that it can reach: the instances see the same order, so one of
-// them sends and the others stay quiet.
+// them sends and the others stay quiet. A core that is leaving the cluster is
+// skipped: its view of the others is cut off.
 func isSender(rows []statusRow, self string) bool {
 	for _, r := range rows {
-		if r.FetchError == "" {
+		if r.FetchError == "" && !r.Status.Decommissioning && memberForOthers(rows, r) {
 			return r.Node.Name == self
 		}
 	}
 	return false
+}
+
+// memberForOthers reports that a majority of the other answering cores list r as a peer. A replaced core that comes
+// back still holds the old list and answers, but the cluster no longer names it; it must not send alarms.
+func memberForOthers(rows []statusRow, r statusRow) bool {
+	others, listing := 0, 0
+	for _, o := range rows {
+		if o.Node.Name == r.Node.Name || o.FetchError != "" || !isCoreRole(o.Status.Role) {
+			continue
+		}
+		others++
+		if slices.Contains(o.Status.PeersVisible, r.Node.Addr) || slices.Contains(o.Status.PeersUnreachable, r.Node.Addr) {
+			listing++
+		}
+	}
+	return others == 0 || listing*2 > others
 }
 
 func (d notifyDeps) tick() {
@@ -127,7 +145,7 @@ func (d notifyDeps) tick() {
 	}
 	sort.Strings(lost)
 	if !equalStrings(lost, st.Lost) {
-		d.sendLoss(s, lost, len(rows), now)
+		d.sendLoss(s, lost, clusterCoreCount(rows), now)
 		st.Lost, changed = lost, true
 	}
 
@@ -283,13 +301,40 @@ func lossMessage(i notify.Impact, isLoss bool, cluster, link string, lost []stri
 	names := strings.Join(lost, ", ")
 	m.Class = notify.ClassOf(i)
 	m.Title = fmt.Sprintf("%s: %s", i, names)
-	m.Headline = fmt.Sprintf("%s: %s. %s", i, names, i.Describe())
+	m.Headline = lossHeadline(i, names, total-len(lost), total)
 	m.Details = []notify.Detail{{Rows: []notify.Fact{
 		{Label: "Not reachable", Value: names},
 		{Label: "Since", Value: at},
 		{Label: "Cores", Value: fmt.Sprintf("%d of %d reachable", total-len(lost), total)},
 	}}}
 	return m
+}
+
+// lossHeadline says which cores are gone and how many of the cluster's cores still answer.
+func lossHeadline(i notify.Impact, names string, reachable, total int) string {
+	head := fmt.Sprintf("%s: %s not reachable, %d of %d cores answer.", i, names, reachable, total)
+	if i == notify.ClusterAtRisk {
+		return head + " Fewer than a majority answer."
+	}
+	return head
+}
+
+// clusterCoreCount is the number of cores in the cluster as the answering cores see it (their peers plus
+// themselves); this instance's own node list is only the fallback, it can be behind the cluster.
+func clusterCoreCount(rows []statusRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.FetchError != "" || !isCoreRole(r.Status.Role) {
+			continue
+		}
+		if c := len(r.Status.PeersVisible) + len(r.Status.PeersUnreachable) + 1; c > n {
+			n = c
+		}
+	}
+	if n == 0 {
+		return len(rows)
+	}
+	return n
 }
 
 func (d notifyDeps) sendLoss(s notify.Settings, lost []string, total int, now time.Time) {
