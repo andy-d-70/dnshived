@@ -672,7 +672,6 @@ func linkAddrs(name string) ([]net.Addr, error) {
 	return (&net.Interface{Index: idx, Name: name}).Addrs()
 }
 
-
 func hasAddr(addrs []net.Addr, cidr string) bool {
 	ip, want, err := net.ParseCIDR(cidr)
 	if err != nil {

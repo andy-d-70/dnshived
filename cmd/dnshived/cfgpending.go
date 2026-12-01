@@ -461,7 +461,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 						if c, err = j.doc.Candidate(cand); err == nil {
 							if res := c.ValidateExtended(); !res.OK() {
 								err = fmt.Errorf("the committed configuration would not be valid: %v", res.Errors)
-							} else {
+							} else if err = checkVRRPReuse(live, c); err == nil {
 								err = checkCutover(live, c, req.ForceCutover, req.Author)
 							}
 						}
@@ -544,5 +544,5 @@ func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, change
 	if res := c.ValidateExtended(); !res.OK() {
 		return fmt.Errorf("the staged configuration would not be valid: %v", res.Errors)
 	}
-	return nil
+	return checkVRRPReuse(currentConfig.Load(), c)
 }

@@ -145,6 +145,9 @@ func driftActionText(f agent.PlaneHealth) string {
 	if f.What == "lease_db_conflict" {
 		return "report only, never auto-resolved"
 	}
+	if f.What == "neighbour_table" {
+		return "report only: raise net.ipv4.neigh.default.gc_thresh3 on this host"
+	}
 	if f.What == "trunk_missing" {
 		return "report only: map the name to this core's interface"
 	}
@@ -1103,6 +1106,7 @@ func main() {
 	cutoverRelay := &relaygate.Client{Path: relaygate.DefaultPath}
 	mux.HandleFunc("GET /api/v1/dhcp/cutover/{scope}", cutoverHandler(ag, observer, cutoverRelay))
 	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
+	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
 	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
 
 	mux.HandleFunc("GET /api/v1/leases/{scope}", func(w http.ResponseWriter, r *http.Request) {
@@ -2373,6 +2377,9 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	result := current.ValidateExtended()
 	if !result.OK() {
 		return http.StatusBadRequest, result
+	}
+	if err := checkVRRPReuse(currentConfig.Load(), current); err != nil && !upd.ConfigCatchUp {
+		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 
 	if j := cfgJournal.Load(); j != nil {

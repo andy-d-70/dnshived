@@ -13,12 +13,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -187,7 +189,7 @@ type ScopeConfig struct {
 	// ClientDNSServer is the DNS server DHCP clients on this scope are told to
 	// use (DHCP option 6).
 	ClientDNSServer string `json:"client_dns_server,omitempty"`
-	VRRPID          int    `json:"vrrp_id"`          // VRRP virtual router ID (unique per scope)
+	VRRPID          int    `json:"vrrp_id"`          // VRRP virtual router ID (unique per VLAN ID; see vrrpKey)
 	PreferredWorker string `json:"preferred_worker"` // "core-1", "core-2", or "core-3"
 
 	// VRRP timing.
@@ -1184,6 +1186,34 @@ func (c *Cluster) fillLocalNodeIPs() {
 	}
 }
 
+// vrrpKey is where a VRRP ID must be unique: among the scopes of one VLAN ID (on every trunk, which may be one switch
+// network), and among all untagged scopes (vlan 0).
+type vrrpKey struct{ vlan, id int }
+
+func vlanLabel(vlan int) string {
+	if vlan == 0 {
+		return "(untagged)"
+	}
+	return strconv.Itoa(vlan)
+}
+
+// VRRPReuse lists the VRRP IDs that more than one scope uses (on different VLANs), as "vrrp_id N: a, b". Cores before
+// activation.VLANVRRPVersion refuse such a configuration.
+func (c *Cluster) VRRPReuse() []string {
+	byID := map[int][]string{}
+	for name, sc := range c.Scopes {
+		byID[sc.VRRPID] = append(byID[sc.VRRPID], name)
+	}
+	var out []string
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		if names := byID[id]; len(names) > 1 {
+			slices.Sort(names)
+			out = append(out, fmt.Sprintf("vrrp_id %d: %s", id, strings.Join(names, ", ")))
+		}
+	}
+	return out
+}
+
 // LocalNodeIP is role's address on sc when sc has no node_ip of its own.
 func LocalNodeIP(sc ScopeConfig, role, suffix, controlAddr string) string {
 	if v := sc.NodeIPOverrides[role]; v != "" {
@@ -1336,7 +1366,8 @@ func (c *Cluster) validate() error {
 	}
 
 	vlanIDs := make(map[string]string)
-	vrrpIDs := make(map[int]string)
+	vrrpIDs := make(map[vrrpKey]string)
+	mgmtVRRPID := 0
 	vipHosts := make(map[string]string)
 
 	if c.MgmtVIP != nil {
@@ -1346,7 +1377,7 @@ func (c *Cluster) validate() error {
 		if c.MgmtVIP.VRRPID < 1 || c.MgmtVIP.VRRPID > 255 {
 			return fmt.Errorf("mgmt_vip: vrrp_id %d out of range (1-255)", c.MgmtVIP.VRRPID)
 		}
-		vrrpIDs[c.MgmtVIP.VRRPID] = "mgmt_vip"
+		mgmtVRRPID = c.MgmtVIP.VRRPID
 		mgmtHost, _, _ := strings.Cut(c.MgmtVIP.VIP, "/")
 		vipHosts[mgmtHost] = "mgmt_vip"
 	}
@@ -1374,10 +1405,14 @@ func (c *Cluster) validate() error {
 		if sc.VRRPID < 1 || sc.VRRPID > 255 {
 			return fmt.Errorf("scope %q: vrrp_id %d out of range (1-255)", name, sc.VRRPID)
 		}
-		if prev, dup := vrrpIDs[sc.VRRPID]; dup {
-			return fmt.Errorf("scope %q: vrrp_id %d conflicts with scope %q", name, sc.VRRPID, prev)
+		if sc.VRRPID == mgmtVRRPID {
+			return fmt.Errorf("scope %q: vrrp_id %d conflicts with mgmt_vip", name, sc.VRRPID)
 		}
-		vrrpIDs[sc.VRRPID] = name
+		key := vrrpKey{vlan: sc.VLANID, id: sc.VRRPID}
+		if prev, dup := vrrpIDs[key]; dup {
+			return fmt.Errorf("scope %q: vrrp_id %d conflicts with scope %q on the same VLAN %s", name, sc.VRRPID, prev, vlanLabel(sc.VLANID))
+		}
+		vrrpIDs[key] = name
 		if host, _, _ := strings.Cut(sc.VIP, "/"); host != "" {
 			if prev, dup := vipHosts[host]; dup {
 				return fmt.Errorf("scope %q: vip %s is already used by %s", name, host, prev)

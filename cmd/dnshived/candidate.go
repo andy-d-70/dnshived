@@ -67,6 +67,9 @@ func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int
 	if !result.OK() {
 		return http.StatusBadRequest, result
 	}
+	if err := checkVRRPReuse(live, &candidate); err != nil {
+		return http.StatusConflict, map[string]string{"error": err.Error()}
+	}
 
 	old, _, _ := loadCandidateConfig(dataDir)
 	recordCandidateAuthors(dataDir, live, old, &candidate, upd.Author)
@@ -126,6 +129,9 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	result := next.ValidateExtended()
 	if !result.OK() {
 		return http.StatusBadRequest, result
+	}
+	if err := checkVRRPReuse(live, &next); err != nil {
+		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 	if len(upd.Base) == 0 {
 		if err := j.stageLocked(dataDir, &next, upd.Author); err != nil {

@@ -168,12 +168,13 @@ func TestSameVLANIDDifferentParent_NoConflict(t *testing.T) {
 	}
 }
 
-func TestDuplicateVRRPID(t *testing.T) {
+func TestDuplicateVRRPIDOnTheSameVLAN(t *testing.T) {
 	cfg := validBase()
+	cfg["platform"].(map[string]interface{})["workers"] = []string{"eth1", "eth2"}
 	scopes := cfg["scopes"].(map[string]interface{})
 	scopes["dante"] = map[string]interface{}{
-		"parent":           "eth1",
-		"vlan_id":          200,
+		"parent":           "eth2",
+		"vlan_id":          100,
 		"vip":              "10.200.0.1/24",
 		"dhcp_range":       []string{"10.200.0.100", "10.200.0.200"},
 		"gateway":          "10.200.0.1",

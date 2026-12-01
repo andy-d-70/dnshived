@@ -31,6 +31,10 @@ const OutageRulesVersion = "0.9.8.9~dev-3"
 // own DHCP server. It is the first lab build that has it; the release is higher.
 const OwnDHCPVersion = "0.9.8.11~dev-9"
 
+// VLANVRRPVersion is the version every core member must run before a VRRP ID may be used on more than one VLAN
+// (older cores require it to be unique in the whole cluster and refuse such a configuration).
+const VLANVRRPVersion = "0.9.8.11~dev-55"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`
