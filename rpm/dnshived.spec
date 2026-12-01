@@ -137,6 +137,13 @@ for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do
 done
 [ "$neigh_applied" = yes ] || sysctl -q -p /usr/lib/sysctl.d/90-dnshived-neigh.conf >/dev/null 2>&1 || :
 
+# Raise the open-file limit of a keepalived that is already running (its unit now allows more); no restart.
+if command -v prlimit >/dev/null 2>&1; then
+    for p in $(systemctl show -p ControlGroup --value dnshived-keepalived.service 2>/dev/null | xargs -r -I{} cat /sys/fs/cgroup{}/cgroup.procs 2>/dev/null); do
+        prlimit --pid "$p" --nofile=65536:65536 >/dev/null 2>&1 || :
+    done
+fi
+
 # A fresh install does not seed cluster.json (the node boots into
 # bootstrap mode); cluster.json.example ships as schema reference.
 # probe.json is written only by dnshived-probe-helper.
