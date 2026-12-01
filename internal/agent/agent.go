@@ -67,6 +67,13 @@ const tokenSafetyMargin = 2 * time.Second
 // starting new scopes.
 const settlingDuration = 15 * time.Second
 
+// settlingBlocks reports whether the settling window keeps a scope closed that would otherwise open. A scope this
+// core owned in the cluster's map before it restarted (reclaim) and that no peer serves opens at once; the witness
+// grant still decides.
+func settlingBlocks(reclaim, peerServing bool) bool {
+	return !reclaim || peerServing
+}
+
 // keepalivedPIDFile is the consolidated keepalived unit's PID file, used
 // in direct (non-privsep) mode.
 const keepalivedPIDFile = "/run/dnshived/keepalived.pid"
@@ -494,7 +501,11 @@ type Agent struct {
 
 	// Convergence settling — wall-clock (see settlingDuration).
 	stableSince time.Time
-	lastState   fsm.State
+
+	// reclaim holds the scopes this core owned in the cluster's map when it restarted (AllowReclaim); they skip the
+	// first settling window when no peer serves them.
+	reclaim   map[string]bool
+	lastState fsm.State
 
 	// startedAt is when this Agent (and therefore this daemon process) came
 	// into existence — set once here, never mutated.
@@ -2303,11 +2314,18 @@ func (a *Agent) applyCoreDNSConfig() (restarted, throttled bool, err error) {
 
 	a.mu.Lock()
 	changed := a.coreDNSConfigHash != hash
+	unknown := a.coreDNSConfigHash == ""
 	a.mu.Unlock()
 	if !changed {
 		if a.unitActive("dnshived-dnsmasq@core-dns.service") {
 			return false, false, nil
 		}
+	}
+	if unknown && a.appliedOnDisk(coreDNSConfigPath(a.dataDir), text, "dnshived-dnsmasq@core-dns.service") {
+		a.mu.Lock()
+		a.coreDNSConfigHash = hash
+		a.mu.Unlock()
+		return false, false, nil
 	}
 
 	if err := atomicWriteFile(coreDNSConfigPath(a.dataDir), []byte(text), 0640); err != nil {
@@ -2361,11 +2379,18 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 
 	a.mu.Lock()
 	changed := a.coreDHCPConfigHash != hash
+	unknown := a.coreDHCPConfigHash == ""
 	a.mu.Unlock()
 	if !changed {
 		if a.unitActive("dnshived-dnsmasq@core-dhcp.service") {
 			return false, false, nil
 		}
+	}
+	if unknown && a.appliedOnDisk(coreDHCPConfigPath(a.dataDir), text, "dnshived-dnsmasq@core-dhcp.service") {
+		a.mu.Lock()
+		a.coreDHCPConfigHash = hash
+		a.mu.Unlock()
+		return false, false, nil
 	}
 
 	if err := atomicWriteFile(coreDHCPConfigPath(a.dataDir), []byte(text), 0640); err != nil {
@@ -2383,6 +2408,25 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 	a.coreDHCPConfigHash = hash
 	a.mu.Unlock()
 	return true, false, nil
+}
+
+// appliedOnDisk reports whether a running unit already uses text: the file holds exactly text and the unit became
+// active after the file was last written. A freshly started daemon does not know what it applied
+// before; without this it restarted both central dnsmasq instances (a short DNS and DHCP gap) on every start.
+func (a *Agent) appliedOnDisk(path, text, unit string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != text {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	st := a.unitCache().Get(unit)
+	if st.ActiveState != "active" || st.ActiveSince.IsZero() {
+		return false
+	}
+	return st.ActiveSince.After(fi.ModTime())
 }
 
 // contentHash is the shared hash primitive behind
@@ -2997,7 +3041,17 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 		auth := a.buildAuthority(scope, in, wasServing)
 		allowed, reason := scopeServeAllowed(auth)
 
-		forceSettlingClose := settling && allowed && !wasServing
+		forceSettlingClose := false
+		if settling && allowed && !wasServing {
+			reclaim := a.reclaim[scope]
+			forceSettlingClose = settlingBlocks(reclaim, reclaim && a.peerCurrentlyServing(scope))
+			if !forceSettlingClose {
+				loglevel.Infof("[AGENT:RECLAIM] scope %s: this core owned it before its restart and no one serves it — opening without the settling wait", scope)
+			}
+		}
+		if !settling {
+			delete(a.reclaim, scope)
+		}
 		effAllowed := allowed && !forceSettlingClose
 
 		if effAllowed {
@@ -4437,6 +4491,18 @@ func (a *Agent) readyScopeSet(extra map[string]bool) map[string]bool {
 		out[s] = true
 	}
 	return out
+}
+
+// AllowReclaim marks scopes the cluster's map gave this core when it restarted.
+func (a *Agent) AllowReclaim(scopes []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.reclaim == nil {
+		a.reclaim = make(map[string]bool, len(scopes))
+	}
+	for _, s := range scopes {
+		a.reclaim[s] = true
+	}
 }
 
 // StableSince returns when this node's FSM state last changed.

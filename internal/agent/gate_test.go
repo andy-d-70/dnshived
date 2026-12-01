@@ -166,3 +166,27 @@ func newTestAgent(psk string, scopes map[string]config.ScopeConfig) *Agent {
 	a.keepalivedReady = true
 	return a
 }
+
+func TestSettlingBlocks_OnlyAReclaimedScopeNobodyServesSkipsTheWait(t *testing.T) {
+	cases := []struct {
+		reclaim, peerServing, want bool
+	}{
+		{false, false, true},
+		{false, true, true},
+		{true, true, true},
+		{true, false, false},
+	}
+	for _, c := range cases {
+		if got := settlingBlocks(c.reclaim, c.peerServing); got != c.want {
+			t.Errorf("reclaim=%v peerServing=%v: blocks=%v, want %v", c.reclaim, c.peerServing, got, c.want)
+		}
+	}
+}
+
+func TestAllowReclaim_MarksScopes(t *testing.T) {
+	a := newTestAgent("", testScopes("office"))
+	a.AllowReclaim([]string{"office"})
+	if !a.reclaim["office"] || a.reclaim["lab"] {
+		t.Fatalf("reclaim = %v", a.reclaim)
+	}
+}

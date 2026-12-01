@@ -79,6 +79,9 @@ type PeerState struct {
 	// continuously unreachable for at least failGracePeriod.
 	ExcludedFromQuorum bool `json:"excluded_from_quorum,omitempty"`
 
+	// incarnationSince is when this peer's current incarnation was first seen (unix seconds, 0 = unknown).
+	incarnationSince int64
+
 	// StateChanges is a bounded ring of recent reachability transitions.
 	StateChanges []StateChange `json:"state_changes,omitempty"`
 
@@ -602,6 +605,9 @@ func (o *Observer) probe(addr string) {
 	ps.LastError = ""
 	ps.LastSeen = now
 	ps.RTTms = rtt
+	if ps.Identity == nil || ps.Identity.Incarnation != peerID.Incarnation {
+		ps.incarnationSince = now
+	}
 	ps.Identity = &peerID
 	ps.ClusterMismatch = peerID.ClusterID != o.self.ClusterID
 
@@ -1057,12 +1063,17 @@ func (o *Observer) CoreRoleLiveness() (core1Alive, core2Alive, core3Alive bool) 
 	return alive[config.RoleCore1], alive[config.RoleCore2], alive[config.RoleCore3]
 }
 
+// restartGrace is how long a peer that has just (re)started is not judged by its missing quorum claim: it needs a
+// few seconds after its API answers to reach STABLE, and must keep its scopes meanwhile.
+const restartGrace = 20 * time.Second
+
 // roleSeesNoMajority reports whether the reachable peer of role announces that it has no quorum itself. Such a core
 // gets no witness grants, so scopes given to it stay unserved. A peer known only through a fallback path (no
-// identity) is not judged.
+// identity), or one whose incarnation started less than restartGrace ago, is not judged.
 func (o *Observer) roleSeesNoMajority(role string) bool {
 	o.mu.RLock()
 	defer o.mu.RUnlock()
+	now := time.Now().Unix()
 	judged := false
 	for _, ps := range o.peers {
 		if ps.Identity == nil || ps.Identity.Role != role || !ps.Reachable {
@@ -1070,6 +1081,9 @@ func (o *Observer) roleSeesNoMajority(role string) bool {
 		}
 		if ps.Identity.ClaimsQuorum {
 			return false
+		}
+		if ps.incarnationSince > 0 && now-ps.incarnationSince < int64(restartGrace/time.Second) {
+			continue
 		}
 		judged = true
 	}

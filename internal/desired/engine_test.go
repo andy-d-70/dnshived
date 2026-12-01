@@ -394,3 +394,37 @@ func TestEngine_DisputedUnservedOwnerIsDroppedBeforeTheGrace(t *testing.T) {
 		t.Fatalf("disputed and not serving: owner = %q, want core-1 without waiting for the 1h grace", m.Assignments[0].Owner)
 	}
 }
+
+func TestEngine_SeedKeepsARestartedCoresScopes(t *testing.T) {
+	scopes := []ScopeDefinition{{Name: "office", PreferredWorker: config.RoleCore1}, {Name: "lab", PreferredWorker: config.RoleCore2}}
+	allAlive := WorkerLiveness{Core1Alive: true, Core2Alive: true, Core3Alive: true}
+
+	fresh := New(0, scopes, time.Millisecond, 0)
+	fresh.Reconcile(fsm.StateDegraded, allAlive, 0)
+	if m := fresh.Reconcile(fsm.StateStable, allAlive, 0); OwnerMap(m.Assignments)["office"] != config.RoleCore1 {
+		t.Fatalf("without a seed a restarted engine gives office to its preferred core (the old behaviour): %v", m.Assignments)
+	}
+
+	e := New(0, scopes, time.Millisecond, 0)
+	e.SetUnservedGrace(time.Hour)
+	e.Reconcile(fsm.StateDegraded, allAlive, 0)
+	if !e.Seed(map[string]string{"office": config.RoleCore3, "lab": config.RoleCore2, "gone": config.RoleCore1}) {
+		t.Fatal("seed refused before the first authoritative map")
+	}
+	e.Reconcile(fsm.StateDegraded, allAlive, 0)
+	m := e.Reconcile(fsm.StateStable, allAlive, 0)
+	if got := OwnerMap(m.Assignments); got["office"] != config.RoleCore3 || got["lab"] != config.RoleCore2 || len(got) != 2 {
+		t.Fatalf("seeded engine must keep the cluster's owners within the grace: %v", got)
+	}
+	if e.Seed(map[string]string{"office": config.RoleCore2}) {
+		t.Fatal("a second seed, or one after the engine was authoritative, must be refused")
+	}
+}
+
+func TestEngine_SeedIgnoresUnknownRoles(t *testing.T) {
+	e := New(0, []ScopeDefinition{{Name: "office", PreferredWorker: config.RoleCore1}}, time.Millisecond, 0)
+	e.Seed(map[string]string{"office": "probe-1"})
+	if got := OwnerMap(e.Snapshot().Assignments)["office"]; got == "probe-1" {
+		t.Fatal("a seed must name core roles only")
+	}
+}
