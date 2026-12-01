@@ -291,7 +291,7 @@ func TestObserver_UpdateServing_EmptyClearsField(t *testing.T) {
 func TestObserver_Probe_OversizedResponseBodyIsRejected(t *testing.T) {
 	var body strings.Builder
 	body.WriteString(`{"cluster_id":"test-cluster","node_id":"peer","role":"core-2","leases":{`)
-	for i := 0; i < 20000; i++ {
+	for i := 0; i < 100000; i++ {
 		if i > 0 {
 			body.WriteByte(',')
 		}
@@ -321,8 +321,8 @@ func TestObserver_Probe_OversizedResponseBodyIsRejected(t *testing.T) {
 	if failures == 0 {
 		t.Error("Failures = 0 after an oversized response body — expected the truncated decode to count as a failed probe")
 	}
-	if lastErr == "" {
-		t.Error("LastError is empty — expected a decode error to be recorded for the truncated body")
+	if !strings.Contains(lastErr, "handshake larger than") {
+		t.Errorf("LastError = %q, want it to say the handshake is too large", lastErr)
 	}
 	if ident != nil && len(ident.Leases) > 1000 {
 		t.Errorf("ps.Identity.Leases has %d entries — the oversized payload was decoded and stored instead of being rejected", len(ident.Leases))

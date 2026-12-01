@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -54,8 +55,23 @@ func signPingBody(psk []byte, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// maxIdentityBodyBytes bounds any wire-decoded identity.Identity payload.
-const maxIdentityBodyBytes = 64 * 1024
+// maxIdentityBodyBytes bounds any wire-decoded identity.Identity payload. An identity carries about 170 bytes per
+// scope the core holds, so this allows about 6,000 scopes (versions before 0.9.8.11 accepted 64 KiB).
+const maxIdentityBodyBytes = 1 << 20
+
+var errIdentityTooLarge = fmt.Errorf("handshake larger than %d bytes", maxIdentityBodyBytes)
+
+// readIdentityBody reads at most maxIdentityBodyBytes and fails instead of cutting a larger body short.
+func readIdentityBody(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxIdentityBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxIdentityBodyBytes {
+		return nil, errIdentityTooLarge
+	}
+	return b, nil
+}
 
 // PeerState is the observed state of a single peer.
 type PeerState struct {
@@ -580,7 +596,7 @@ func (o *Observer) probe(addr string) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxIdentityBodyBytes))
+	respBody, err := readIdentityBody(resp.Body)
 	if err != nil {
 		o.recordProbeFailure(ps, now, wasReachable, "bad handshake response: "+err.Error(), "bad handshake")
 		return
@@ -731,7 +747,7 @@ func (o *Observer) probeFallbackSweep() {
 			default:
 				func() {
 					defer resp.Body.Close()
-					respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxIdentityBodyBytes))
+					respBody, err := readIdentityBody(resp.Body)
 					if err != nil {
 						result.LastError = "bad handshake response: " + err.Error()
 						return
@@ -1260,8 +1276,14 @@ func (o *Observer) HandlePing(w http.ResponseWriter, r *http.Request) {
 	if len(psk) > 0 {
 		var reqBody []byte
 		if r.Body != nil {
-			reqBody, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, maxIdentityBodyBytes))
+			var err error
+			reqBody, err = readIdentityBody(r.Body)
 			r.Body.Close()
+			if errors.Is(err, errIdentityTooLarge) {
+				loglevel.Warnf("[OBSERVER:DENY_SIZE] ping from %s refused: %v", r.RemoteAddr, err)
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
 		}
 		if sig := r.Header.Get(pingSigHeader); sig == "" || !hmac.Equal([]byte(signPingBody(psk, reqBody)), []byte(sig)) {
 			loglevel.Warnf("[OBSERVER:DENY_UNSIGNED] ping without a valid cluster signature: remote_addr=%s", r.RemoteAddr)
