@@ -3,13 +3,8 @@
 
 package main
 
-// overviewRasterScriptHTML lets the Overview be arranged on a 12 column grid:
-// every card carries data-w, can be moved and resized in whole grid cells, and
-// can be shown or hidden. The arrangement is kept per browser in localStorage
-// ("dnshived-overview"). Below 1181 px the page keeps its stacked layout and
-// ignores the arrangement. Elements are built with the DOM API only.
-const overviewRasterScriptHTML = `
-<style>
+// overviewRasterStyle goes into the page head: at the end of a large page the Arrange button showed unstyled first.
+const overviewRasterStyle = `<style>
 .ov-h1{display:flex;align-items:center;gap:1rem}
 .ov-h1 .ov-arrange{margin-left:auto;font-size:var(--fs-sm);font-weight:400;min-height:0;padding:.2rem .7rem}
 .card-grid.ov-on{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:1.5rem;gap:0}
@@ -32,7 +27,14 @@ const overviewRasterScriptHTML = `
 .ov-menu button:disabled{opacity:.4;cursor:default}
 .ov-menu .ov-add{display:block;width:calc(100% - .6rem);margin:.1rem .3rem;text-align:left;padding:.25rem .5rem;border-color:transparent}
 .ov-menu .ov-wide{display:block;width:calc(100% - .6rem);margin:.35rem .3rem .1rem;padding:.3rem .5rem}
-</style>
+</style>`
+
+// overviewRasterScriptHTML lets the Overview be arranged on a 12 column grid:
+// every card carries data-w, can be moved and resized in whole grid cells, and
+// can be shown or hidden. The arrangement is kept per browser in localStorage
+// ("dnshived-overview"). Below 1181 px the page keeps its stacked layout and
+// ignores the arrangement. Elements are built with the DOM API only.
+const overviewRasterScriptHTML = `
 <script>
 (function(){
 var IDS=['nodes','scopes','probes','attn','paths','health','events'];

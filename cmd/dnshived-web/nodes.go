@@ -114,18 +114,13 @@ func isLocalAddr(hostport string) bool {
 	if target == nil {
 		return false
 	}
-	ifaces, err := net.Interfaces()
+	byIx, err := hostAddrsByIndex()
 	if err != nil {
 		return false
 	}
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if ok && ipNet.IP.Equal(target) {
+	for _, ips := range byIx {
+		for _, ip := range ips {
+			if ip.Equal(target) {
 				return true
 			}
 		}

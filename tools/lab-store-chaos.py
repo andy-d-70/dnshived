@@ -18,6 +18,7 @@ during the test (a client simulator on a probe host) and check them for NAKs and
 Prints PASS/FAIL lines; the exit code is the number of failures. The admin token never leaves a node (tools/lab-api.sh).
 """
 import argparse
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -51,11 +52,11 @@ def stamp():
 
 
 def snapshot(cores):
-    out = {}
-    for h in cores:
-        s = api(h, "/api/v1/status")
-        out[h] = s
-    return out
+    """Reads every core's status at the same moment (in parallel): one after another, the store moved on between
+    the reads under steady writes and the revisions never matched."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(cores)) as ex:
+        futs = {h: ex.submit(api, h, "/api/v1/status") for h in cores}
+        return {h: f.result() for h, f in futs.items()}
 
 
 def consistent(cores, scope, timeout):

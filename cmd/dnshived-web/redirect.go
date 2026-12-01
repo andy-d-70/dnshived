@@ -100,25 +100,17 @@ func floatingMgmtAddr(nodeHosts []string, host string) bool {
 	if nodes[ip.String()] {
 		return false
 	}
-	ifaces, err := net.Interfaces()
+	byIx, err := hostAddrsByIndex()
 	if err != nil {
 		return false
 	}
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
+	for _, addrs := range byIx {
 		hasNode, hasHost := false, false
 		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			if nodes[ipNet.IP.String()] {
+			if nodes[a.String()] {
 				hasNode = true
 			}
-			if ipNet.IP.Equal(ip) {
+			if a.Equal(ip) {
 				hasHost = true
 			}
 		}
