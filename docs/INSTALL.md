@@ -74,6 +74,59 @@ both relays). The role a host takes is set by the config it ends up
 with (`/etc/dnshived/cluster.json` for a core node,
 `/etc/dnshived/probe.json` for a probe host), not by what is installed.
 
+## Interface names: trunk1, trunk2, mgmt
+
+Operating systems name the same network card differently (`ens19` on
+Debian, `eth1` on an older CentOS, `enp6s0` on bare metal). A cluster
+therefore uses its own neutral names, the interface aliases:
+
+- `trunk1`, `trunk2`, ... for the trunks that carry the scope VLANs, numbered
+  in the order they were picked in the setup wizard;
+- `mgmt` for the management interface.
+
+Scopes and settings only use these names (a scope sits on `trunk1`, VLAN
+104). Every core maps each alias to its own interface, and so does every
+probe host:
+
+| Alias    | core-1 (Debian) | core-3 (CentOS) |
+|----------|-----------------|-----------------|
+| `mgmt`   | `ens18`         | `eth0`          |
+| `trunk1` | `ens19`         | `eth1`          |
+| `trunk2` | `ens20`         | `eth2`          |
+
+How a core gets its mapping:
+
+- **Setup.** The founding core maps the aliases to the interfaces picked in
+  the wizard. For every other core the wizard finds its interfaces by a
+  short broadcast on each trunk (the interface that hears it is the one on
+  the same network). A trunk where nothing was heard gets the founding
+  core's name, and the wizard says so.
+- **Join or replace.** The same broadcast match runs against the new core.
+- **Sharing.** Each core shares its own mapping with the others through
+  the configuration journal, so every core and the web interface know all
+  of them.
+
+Where it is shown: the topology view lists each core's interfaces as
+`trunk1 · ens19` and `mgmt: mgmt · ens18`, and the VLAN interfaces under
+the core's own names (`eth1.104` on core-3). A core that cannot find the
+interface behind an alias reports it on the Overview ("trunk1 is eth1 on
+this core, but there is no interface eth1"); the scopes of that trunk
+cannot be built on that core until the mapping is right.
+
+Where it is stored: `platform.worker_overrides` and
+`platform.mgmt_overrides` in `/etc/dnshived/cluster.json`, one entry per
+core role. To correct a core's own mapping, change its own role's entry
+on that core and restart `dnshived` there; the others take it over from
+the journal. A probe host keeps its mapping in `interface_map` in
+`/etc/dnshived/probe.json` (it starts with the names of the core that
+adopted it; restart `dnshived-probe` after a change).
+
+Clusters set up before aliases keep their names (for example `ens19`);
+those work exactly as before, with the same per-core mapping where a core
+names an interface differently. Scopes imported into a cluster with
+aliases from an older export are moved to the alias that one of the
+cores maps to the old name (the same on every core).
+
 ## Host network: trunk interfaces
 
 The trunk parents (the interfaces that carry the scope VLANs, without an

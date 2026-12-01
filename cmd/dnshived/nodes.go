@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"dnshived/internal/loglevel"
 	"encoding/json"
@@ -81,11 +82,13 @@ func addProbeHandler(observer *cluster.Observer) http.HandlerFunc {
 		probeAdminToken, _ := findTokenByRole(cfg, "probe-admin") // optional — see doc comment above
 		readonlyToken, _ := findTokenByRole(cfg, "readonly")
 
+		probeMap := probeInterfaceMap(cfg.Platform, cfg.Role)
 		pc := generatedProbeConfig{
 			ListenAddr:        probeListenAddr,
-			TrunkParent:       cfg.Platform.ServingInterfaces()[0],
-			TrunkParents:      cfg.Platform.Workers,
-			MgmtInterface:     mgmtIfaceIfServing(cfg.Platform),
+			TrunkParent:       probeLocal(probeMap, cfg.Platform.ServingInterfaces()[0]),
+			TrunkParents:      probeLocals(probeMap, cfg.Platform.Workers),
+			InterfaceMap:      probeMap,
+			MgmtInterface:     probeLocal(probeMap, mgmtIfaceIfServing(cfg.Platform)),
 			ClusterToken:      probeToken,
 			ClusterNodes:      liveCoreNodes(cfg, observer.Snapshot()),
 			LocalOctet:        deriveProbeLocalOctet(req.Addr),
@@ -295,6 +298,16 @@ func resetRoleAddressing(cfg config.Cluster, role, newAddr string) config.Cluste
 	return withRoleInterfaces(out, role, nil)
 }
 
+func probeLocal(m map[string]string, name string) string { return cmp.Or(m[name], name) }
+
+func probeLocals(m map[string]string, names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = probeLocal(m, n)
+	}
+	return out
+}
+
 // roleInterfaces is a role's own interface names, from the pre-onboarding
 // broadcast match.
 type roleInterfaces struct {
@@ -364,17 +377,35 @@ func matchCandidateInterfaces(ctx context.Context, cfg *config.Cluster, addr str
 	if err != nil {
 		return nil, nil, err
 	}
-	ri := &roleInterfaces{Workers: make(map[string]string), Mgmt: status.MgmtInterface}
+	ri, warnings := candidateRoleInterfaces(cfg, trunks, canonicalOf, mapping, status.MgmtInterface)
+	return ri, warnings, nil
+}
+
+// candidateRoleInterfaces turns a broadcast match (this core's trunk -> candidate interface) into the candidate's
+// names per canonical trunk. An alias nothing was heard on takes this core's name, like the founding does.
+func candidateRoleInterfaces(cfg *config.Cluster, trunks []string, canonicalOf, mapping map[string]string, mgmt string) (*roleInterfaces, []string) {
+	ri := &roleInterfaces{Workers: make(map[string]string), Mgmt: mgmt}
 	var warnings []string
 	for _, local := range sortedTrunkNames(mapping) {
 		canonical := canonicalOf[local]
 		if mapping[local] == "" {
-			warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, keeping the name %s", canonical, canonical))
+			if !config.IsAlias(canonical) {
+				warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, keeping the name %s", canonical, canonical))
+			}
 			continue
 		}
 		ri.Workers[canonical] = mapping[local]
 	}
-	return ri, warnings, nil
+	for _, local := range trunks {
+		if canonical := canonicalOf[local]; config.IsAlias(canonical) && ri.Workers[canonical] == "" {
+			ri.Workers[canonical] = local
+			warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, assuming %s (its name on this core)", canonical, local))
+		}
+	}
+	if ri.Mgmt == "" && config.IsAlias(cfg.Platform.Mgmt) {
+		ri.Mgmt = cfg.Platform.ResolveMgmt(cfg.Role)
+	}
+	return ri, warnings
 }
 
 // resetRoleAddressingInConfig is resetRoleAddressing's load/validate/

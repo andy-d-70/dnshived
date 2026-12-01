@@ -579,6 +579,10 @@ func fetchAllScopes(cfg *ProbeConfig) (map[string]probeConfigResponse, []config.
 			log.Printf("[PROBE:FETCH] %v", r.err)
 			continue
 		}
+		for name, sc := range r.resp.Scopes {
+			sc.Parent = cfg.localParent(sc.Parent)
+			r.resp.Scopes[name] = sc
+		}
 		byNodeID[r.resp.NodeID] = r.resp
 		rememberNodeReport(r.resp)
 		if len(r.resp.DefaultDNSChecks) > 0 {

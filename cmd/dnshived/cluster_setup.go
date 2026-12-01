@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"dnshived/internal/loglevel"
 	"encoding/hex"
@@ -361,6 +362,7 @@ type generatedProbeConfig struct {
 	ListenAddr        string            `json:"listen_addr"`
 	TrunkParent       string            `json:"trunk_parent"`
 	TrunkParents      []string          `json:"trunk_parents,omitempty"`
+	InterfaceMap      map[string]string `json:"interface_map,omitempty"`
 	MgmtInterface     string            `json:"mgmt_interface,omitempty"`
 	ClusterToken      string            `json:"cluster_token"`
 	ClusterNodes      []probeConfigNode `json:"cluster_nodes"`
@@ -404,6 +406,7 @@ func buildProbeConfig(secrets generatedSecrets, allNodes []clusterNode, probeNod
 		ListenAddr:   probeListenAddr,
 		TrunkParent:  probeNode.TrunkParent,
 		TrunkParents: mgmt.PlatformWorkers,
+		InterfaceMap: probeInterfaceMap(coreCfg.Platform, founderRole(core)),
 		ClusterToken: secrets.ProbeToken,
 		ClusterNodes: nodes,
 		APITokens: []config.APIToken{
@@ -414,6 +417,38 @@ func buildProbeConfig(secrets generatedSecrets, allNodes []clusterNode, probeNod
 		ProbeHelperSocket: defaultProbeHelperSocket,
 		KnownVLANsPath:    defaultKnownVLANsPath,
 	}, nil
+}
+
+// founderRole is the role of the core running the setup wizard.
+func founderRole(cores []clusterNode) string {
+	for _, n := range cores {
+		if n.Self {
+			return n.Role
+		}
+	}
+	return cores[0].Role
+}
+
+// probeInterfaceMap maps each interface alias to role's own name for it. A probe host has no broadcast match of its
+// own, so it starts with the names of the core that adopts it (before aliases it took the cluster names as they were).
+func probeInterfaceMap(p *config.Platform, role string) map[string]string {
+	if p == nil {
+		return nil
+	}
+	out := map[string]string{}
+	add := func(alias, local string) {
+		if config.IsAlias(alias) && local != "" && local != alias {
+			out[alias] = local
+		}
+	}
+	for _, w := range p.Workers {
+		add(w, p.ResolveParent(role, w))
+	}
+	add(p.Mgmt, p.ResolveMgmt(role))
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func pushProbeAdopt(addr, otp string, probeJSON []byte) error {
@@ -567,36 +602,44 @@ func buildClusterConfig(secrets generatedSecrets, self clusterNode, allNodes []c
 		mgmtIface = mgmt.Iface
 	}
 	if mgmtIface != "" {
-		cc.Platform = &config.Platform{Mgmt: mgmtIface, Workers: mgmt.PlatformWorkers}
-		// WorkerOverrides is built once here, from every recorded node's own
-		// (already broadcast-correlated, never hand-typed) WorkerOverride.
-		var overrides map[string]map[string]string
-		for _, n := range allNodes {
-			if len(n.WorkerOverride) == 0 {
-				continue
-			}
-			if overrides == nil {
-				overrides = make(map[string]map[string]string)
-			}
-			overrides[n.Role] = n.WorkerOverride
-		}
-		cc.Platform.WorkerOverrides = overrides
-		var mgmtOverrides map[string]string
-		for _, n := range coreNodes(allNodes) {
-			if n.Mgmt == "" || n.Mgmt == mgmtIface {
-				continue
-			}
-			if mgmtOverrides == nil {
-				mgmtOverrides = make(map[string]string)
-			}
-			mgmtOverrides[n.Role] = n.Mgmt
-		}
-		cc.Platform.MgmtOverrides = mgmtOverrides
+		cc.Platform = aliasPlatform(mgmtIface, mgmt.PlatformWorkers, coreNodes(allNodes))
 	}
 	if mgmt.VIP != "" {
 		cc.MgmtVIP = &config.MgmtVIPConfig{VIP: mgmt.VIP, VRRPID: mgmt.VRRPID}
 	}
 	return cc, nil
+}
+
+// aliasPlatform names the founder's interfaces trunk1..N and mgmt and maps them for every core: a core's broadcast-
+// correlated name where one was found, the founder's name otherwise (the founder itself always uses its own).
+func aliasPlatform(mgmtIface string, workers []string, cores []clusterNode) *config.Platform {
+	p := &config.Platform{Mgmt: config.MgmtAlias}
+	for i := range workers {
+		p.Workers = append(p.Workers, config.TrunkAlias(i+1))
+	}
+	if len(cores) == 0 {
+		return p
+	}
+	p.WorkerOverrides = make(map[string]map[string]string, len(cores))
+	p.MgmtOverrides = make(map[string]string, len(cores))
+	for _, n := range cores {
+		if len(workers) > 0 {
+			own := make(map[string]string, len(workers))
+			for i, w := range workers {
+				local := w
+				if v := n.WorkerOverride[w]; v != "" {
+					local = v
+				}
+				own[p.Workers[i]] = local
+			}
+			p.WorkerOverrides[n.Role] = own
+		}
+		p.MgmtOverrides[n.Role] = cmp.Or(n.Mgmt, mgmtIface)
+	}
+	if len(p.WorkerOverrides) == 0 {
+		p.WorkerOverrides = nil
+	}
+	return p
 }
 
 // pushResult is one node's outcome from a commit attempt, shown on the

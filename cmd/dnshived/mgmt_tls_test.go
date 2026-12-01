@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -252,8 +253,8 @@ func TestBuildClusterConfig_MgmtSetupWiresPlatformAndMgmtVIP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cc.Platform == nil || cc.Platform.Mgmt != "eth0" {
-		t.Errorf("Platform = %+v, want Mgmt=eth0", cc.Platform)
+	if cc.Platform == nil || cc.Platform.Mgmt != config.MgmtAlias || cc.Platform.ResolveMgmt(config.RoleCore2) != "eth0" {
+		t.Errorf("Platform = %+v, want Mgmt=mgmt mapped to eth0", cc.Platform)
 	}
 	if cc.MgmtVIP == nil || cc.MgmtVIP.VIP != "192.0.2.230/24" || cc.MgmtVIP.VRRPID != 60 {
 		t.Errorf("MgmtVIP = %+v, want {192.0.2.230/24 60}", cc.MgmtVIP)
@@ -296,23 +297,19 @@ func TestBuildClusterConfig_AssemblesWorkerOverridesFromRecordedNodes(t *testing
 	if cc.Platform == nil {
 		t.Fatal("Platform is nil")
 	}
-	got := cc.Platform.WorkerOverrides["core-2"]
-	if got["ens19"] != "eth1" || got["ens20"] != "eth2" {
-		t.Errorf("WorkerOverrides[core-2] = %+v, want {ens19:eth1 ens20:eth2}", got)
+	if !reflect.DeepEqual(cc.Platform.Workers, []string{"trunk1", "trunk2"}) {
+		t.Errorf("Workers = %v, want [trunk1 trunk2]", cc.Platform.Workers)
 	}
-	if _, ok := cc.Platform.WorkerOverrides["core-3"]; ok {
-		t.Errorf("core-3 has no recorded override — must not get an entry at all, got %+v", cc.Platform.WorkerOverrides["core-3"])
+	want := map[string]map[string]string{
+		"core-1": {"trunk1": "ens19", "trunk2": "ens20"},
+		"core-2": {"trunk1": "eth1", "trunk2": "eth2"},
+		"core-3": {"trunk1": "ens19", "trunk2": "ens20"},
 	}
-	if _, ok := cc.Platform.WorkerOverrides["core-1"]; ok {
-		t.Error("self (the founder) must never get a WorkerOverrides entry — its own names ARE the canonical ones")
+	if !reflect.DeepEqual(cc.Platform.WorkerOverrides, want) {
+		t.Errorf("WorkerOverrides = %v, want %v (founder: own names; correlated core: its names; others: the founder's)", cc.Platform.WorkerOverrides, want)
 	}
-	// Confirms the actual resolution round-trips correctly end to end,
-	// not just that the map shape looks right.
-	if local := cc.Platform.ResolveParent("core-2", "ens19"); local != "eth1" {
-		t.Errorf("ResolveParent(core-2, ens19) = %q, want eth1", local)
-	}
-	if local := cc.Platform.ResolveParent("core-3", "ens19"); local != "ens19" {
-		t.Errorf("ResolveParent(core-3, ens19) = %q, want ens19 (no override)", local)
+	if local := cc.Platform.ResolveParent("core-2", "trunk1"); local != "eth1" {
+		t.Errorf("ResolveParent(core-2, trunk1) = %q, want eth1", local)
 	}
 }
 

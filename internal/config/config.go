@@ -126,6 +126,18 @@ func (p *Platform) ServingInterfaces() []string {
 	return out
 }
 
+// MgmtAlias and TrunkAlias are the neutral interface names a new cluster uses; every core maps them to its own
+// interfaces through WorkerOverrides and MgmtOverrides.
+const MgmtAlias = "mgmt"
+
+// TrunkAlias is the alias of the n-th trunk (1-based).
+func TrunkAlias(n int) string { return "trunk" + strconv.Itoa(n) }
+
+var trunkAliasPattern = regexp.MustCompile(`^trunk[1-9][0-9]{0,2}$`)
+
+// IsAlias reports whether name is one of the neutral interface names.
+func IsAlias(name string) bool { return name == MgmtAlias || trunkAliasPattern.MatchString(name) }
+
 // LocalName maps a configured name to this host's kernel name; dnshived
 // sets it to follow kernel altnames.
 var LocalName = func(name string) string { return name }

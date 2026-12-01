@@ -2845,8 +2845,12 @@ func (a *Agent) checkTrunkLinkState() []PlaneHealth {
 		a.trunkLinkDown = make(map[string]bool)
 	}
 	for _, trunk := range names {
-		up, ok := readCarrierFor(a.localParent(trunk))
+		local := a.localParent(trunk)
+		up, ok := readCarrierFor(local)
 		if !ok {
+			if !interfaceExistsFor(local) {
+				found = append(found, PlaneHealth{Scope: trunk, What: "trunk_missing", Detail: missingTrunkDetail(trunk, local)})
+			}
 			continue
 		}
 		readings = append(readings, trunkReading{trunk: trunk, up: up})
@@ -2933,6 +2937,18 @@ func (a *Agent) RestoreTrunkReliability(entries map[string]reliability.Entry) {
 // disabled).
 // readCarrierFor is readCarrier; tests replace it.
 var readCarrierFor = readCarrier
+
+var interfaceExistsFor = func(iface string) bool {
+	_, err := os.Stat(filepath.Join("/sys/class/net", iface))
+	return err == nil
+}
+
+func missingTrunkDetail(trunk, local string) string {
+	if local == trunk {
+		return fmt.Sprintf("%s has no interface on this core: no interface is named %s and this core has no mapping for it; its scopes cannot be built here", trunk, trunk)
+	}
+	return fmt.Sprintf("%s is %s on this core, but there is no interface %s; its scopes cannot be built here", trunk, local, local)
+}
 
 func readCarrier(iface string) (up bool, ok bool) {
 	data, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "carrier"))

@@ -65,6 +65,10 @@ type ProbeConfig struct {
 	// VLAN construction.
 	TrunkParents []string `json:"trunk_parents,omitempty"`
 
+	// InterfaceMap is this host's own name for each of the cluster's interface aliases (trunk1, mgmt); a scope's
+	// parent that is not in it is taken as this host's name.
+	InterfaceMap map[string]string `json:"interface_map,omitempty"`
+
 	// MgmtInterface is this host's management NIC. It may serve scopes
 	// (untagged ones), but its static address and sub-interfaces are never
 	// touched: it is not a trunk and no VLAN is built or removed on it.
@@ -175,6 +179,14 @@ func loadProbeConfig(path string) (*ProbeConfig, error) {
 		}
 	}
 	return &c, nil
+}
+
+// localParent is this host's name for a scope's parent.
+func (c *ProbeConfig) localParent(parent string) string {
+	if v := c.InterfaceMap[parent]; v != "" {
+		return v
+	}
+	return parent
 }
 
 // trunkParents are the NICs VLANs are built on; the management interface
