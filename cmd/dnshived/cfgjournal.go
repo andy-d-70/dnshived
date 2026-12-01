@@ -165,6 +165,9 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 		loglevel.Warnf("[CFGJOURNAL:ERROR] open %s: %v", dir, err)
 		return
 	}
+	if r := st.Recovery(); r.Repaired() {
+		loglevel.Warnf("[CFGJOURNAL:RECOVERED] %s: the end of the log was damaged (power loss or crash) and was cut; the other cores fill in what is missing: %s", dir, r)
+	}
 	ids := dnsVoters(cfg)
 	var peers []string
 	self := false

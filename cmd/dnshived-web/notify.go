@@ -44,6 +44,11 @@ type notifyState struct {
 	LastLeases  *int      `json:"last_leases,omitempty"`
 	BackupsOK   int       `json:"backups_ok,omitempty"`
 	BackupsBad  int       `json:"backups_bad,omitempty"`
+	// Unserved are the scopes reported as having no DHCP server; UnservedSeen those seen without one on the
+	// last tick, reported when they are still without one on the next.
+	Unserved      []string  `json:"unserved,omitempty"`
+	UnservedSeen  []string  `json:"unserved_seen,omitempty"`
+	UnservedSince time.Time `json:"unserved_since,omitempty"`
 }
 
 func loadNotifyState(path string) notifyState {
@@ -149,6 +154,27 @@ func (d notifyDeps) tick() {
 		st.Lost, changed = lost, true
 	}
 
+	if cur, known := unservedScopes(rows); known {
+		confirmed := intersect(cur, st.UnservedSeen)
+		if len(cur) > 0 && len(st.UnservedSeen) == 0 {
+			st.UnservedSince = now
+		}
+		if !equalStrings(cur, st.UnservedSeen) {
+			st.UnservedSeen, changed = cur, true
+		}
+		switch {
+		case len(confirmed) > 0 && !equalStrings(confirmed, st.Unserved) && !subset(confirmed, st.Unserved):
+			d.deliverAlarm(s, "alert: "+notify.ServiceDegraded.String(), s.Route(notify.ServiceDegraded),
+				unservedMessage(confirmed, d.cluster, d.link(), st.UnservedSince, now, d.loc))
+			st.Unserved, changed = confirmed, true
+		case len(cur) == 0 && len(st.Unserved) > 0:
+			d.deliverAlarm(s, "recover", s.Route(notify.Info), servedAgainMessage(st.Unserved, d.cluster, d.link(), now))
+			st.Unserved, st.UnservedSince, changed = nil, time.Time{}, true
+		case len(confirmed) < len(st.Unserved) && len(confirmed) > 0:
+			st.Unserved, changed = confirmed, true
+		}
+	}
+
 	if fresh := d.collect(rows, st.LastEvents); len(fresh) > 0 {
 		d.sendAlerts(s, fresh)
 		last := st.LastEvents
@@ -176,6 +202,85 @@ func (d notifyDeps) tick() {
 			log.Printf("[NOTIFY] save state: %v", err)
 		}
 	}
+}
+
+// unservedScopes are the configured, not disabled scopes that no reachable core serves; known is false when no
+// core answers (the loss alarm covers that).
+func unservedScopes(rows []statusRow) (out []string, known bool) {
+	configured := map[string]bool{}
+	served := map[string]bool{}
+	for _, r := range rows {
+		if r.FetchError != "" || !isCoreRole(r.Status.Role) {
+			continue
+		}
+		known = true
+		disabled := map[string]bool{}
+		for _, n := range r.Status.DisabledScopes {
+			disabled[n] = true
+		}
+		for _, n := range r.Status.ConfiguredScopes {
+			if !disabled[n] {
+				configured[n] = true
+			}
+		}
+		for _, n := range r.Status.Serving {
+			served[n] = true
+		}
+	}
+	for n := range configured {
+		if !served[n] {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, known
+}
+
+func intersect(a, b []string) []string {
+	in := map[string]bool{}
+	for _, x := range b {
+		in[x] = true
+	}
+	var out []string
+	for _, x := range a {
+		if in[x] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func subset(a, b []string) bool {
+	return len(intersect(a, b)) == len(a)
+}
+
+func scopeList(names []string) string {
+	if len(names) > 12 {
+		return strings.Join(names[:12], ", ") + fmt.Sprintf(" and %d more", len(names)-12)
+	}
+	return strings.Join(names, ", ")
+}
+
+func unservedMessage(names []string, cluster, link string, since, now time.Time, loc *time.Location) notify.Message {
+	m := notify.Message{Class: notify.ClassError, Level: notify.LevelAlarm, Cluster: cluster, At: now, Link: link}
+	if len(names) == 1 {
+		m.Title = names[0] + " has no DHCP server"
+		m.Headline = "No core serves " + names[0] + ". Clients in this network get no address until a core serves it again."
+	} else {
+		m.Title = fmt.Sprintf("%d scopes have no DHCP server", len(names))
+		m.Headline = fmt.Sprintf("No core serves %d scopes. Clients in these networks get no address until a core serves them again.", len(names))
+	}
+	m.Details = []notify.Detail{{Rows: []notify.Fact{
+		{Label: "Scopes", Value: scopeList(names)},
+		{Label: "Since", Value: since.In(loc).Format("2006-01-02 15:04:05 MST")},
+	}}}
+	return m
+}
+
+func servedAgainMessage(names []string, cluster, link string, now time.Time) notify.Message {
+	return notify.Message{Class: notify.ClassNotify, Level: notify.LevelOK, Cluster: cluster, At: now, Link: link,
+		Title:    "every scope is served again",
+		Headline: "Every scope has a DHCP server again: " + scopeList(names) + "."}
 }
 
 func equalStrings(a, b []string) bool {

@@ -90,6 +90,15 @@ type RecoveryInfo struct {
 	SkippedSnapshots []string
 }
 
+// Repaired reports whether opening the store had to cut or drop anything.
+func (r RecoveryInfo) Repaired() bool {
+	return r.TruncatedBytes > 0 || r.DroppedSegment != "" || len(r.SkippedSnapshots) > 0
+}
+
+func (r RecoveryInfo) String() string {
+	return fmt.Sprintf("truncated=%d dropped=%q skipped_snapshots=%v", r.TruncatedBytes, r.DroppedSegment, r.SkippedSnapshots)
+}
+
 func segName(rev uint64) string { return fmt.Sprintf("seg-%016x.log", rev) }
 
 func parseName(name, prefix, suffix string) (uint64, bool) {

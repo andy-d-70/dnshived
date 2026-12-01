@@ -126,8 +126,8 @@ func New(o Options) (*Service, error) {
 		owned = true
 	}
 	s := &Service{o: o, store: st, owned: owned, seen: map[string]bool{}, stop: make(chan struct{}), kick: make(chan struct{}, 1)}
-	if r := st.Recovery(); r.TruncatedBytes > 0 || r.DroppedSegment != "" || len(r.SkippedSnapshots) > 0 {
-		o.Log("[DNSSTORE:RECOVERED] truncated=%d dropped=%q skipped_snapshots=%v", r.TruncatedBytes, r.DroppedSegment, r.SkippedSnapshots)
+	if r := st.Recovery(); r.Repaired() {
+		o.Log("[DNSSTORE:RECOVERED] %s", r)
 	}
 	if err := s.Rebuild(true); err != nil {
 		o.Log("[DNSSTORE:ERROR] first build: %v", err)

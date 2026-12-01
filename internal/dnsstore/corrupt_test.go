@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"math/rand"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dnshived/internal/dnsstore/vfs/faultfs"
@@ -126,8 +127,8 @@ func TestCorrupt_TornTailIsTruncated(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer s.Close()
-	if s.Recovery().TruncatedBytes == 0 {
-		t.Fatal("torn tail was not reported")
+	if r := s.Recovery(); r.TruncatedBytes == 0 || !r.Repaired() || !strings.Contains(r.String(), "truncated=") {
+		t.Fatalf("torn tail was not reported: %+v %q", r, r.String())
 	}
 	checkModel(t, s.View(), m)
 	if _, err := s.Commit(putBatch(9, "again")); err != nil {

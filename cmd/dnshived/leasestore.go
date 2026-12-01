@@ -140,6 +140,9 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 		loglevel.Warnf("[LEASESTORE:ERROR] open %s: %v", dir, err)
 		return
 	}
+	if r := st.Recovery(); r.Repaired() {
+		loglevel.Warnf("[LEASESTORE:RECOVERED] %s: the end of the log was damaged (power loss or crash) and was cut; the other cores fill in what is missing: %s", dir, r)
+	}
 	ids := dnsVoters(cfg)
 	var peers []string
 	self := false

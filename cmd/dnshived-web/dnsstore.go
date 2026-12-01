@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 type dsPublished struct {
@@ -132,14 +133,38 @@ func dsPost(n NodeConfig, path string, payload any) (int, map[string]any, error)
 	return resp.StatusCode, out, nil
 }
 
+// dsLeaderWait is how long a write waits for a leader while the cores elect one (a leader that just went away).
+var (
+	dsLeaderWait = 15 * time.Second
+	dsLeaderStep = time.Second
+)
+
 // dsWrite sends a write to the leader, following the cores in leader-first order, and words the answer for the page.
+// While no core accepts it as leader (an election after the leader went away) it asks again until dsLeaderWait;
+// the writes it sends (settings, import) give the same result when they arrive twice.
 func dsWrite(cfg *WebConfig, path string, payload any) (map[string]any, string) {
+	deadline := time.Now().Add(dsLeaderWait)
+	for {
+		out, errText, retry := dsWriteOnce(cfg, path, payload)
+		if !retry || time.Now().Add(dsLeaderStep).After(deadline) {
+			if retry {
+				errText += " (no leader for " + dsLeaderWait.String() + ")"
+			}
+			return out, errText
+		}
+		time.Sleep(dsLeaderStep)
+	}
+}
+
+func dsWriteOnce(cfg *WebConfig, path string, payload any) (map[string]any, string, bool) {
 	states := dsOrder(dsFetchStatuses(nodesIncludingSelf(cfg)))
 	var last string
+	enabled := false
 	for _, s := range states {
 		if s.Status == nil {
 			continue
 		}
+		enabled = true
 		code, out, err := dsPost(s.Node, path, payload)
 		if err != nil {
 			last = s.Node.Name + ": " + err.Error()
@@ -150,14 +175,14 @@ func dsWrite(cfg *WebConfig, path string, payload any) (map[string]any, string) 
 			continue
 		}
 		if code == http.StatusOK {
-			return out, ""
+			return out, "", false
 		}
-		return out, dsErrorText(code, out)
+		return out, dsErrorText(code, out), false
 	}
-	if last == "" {
-		last = "the DNS store is not enabled on any core"
+	if !enabled {
+		return nil, "the DNS store is not enabled on any core", false
 	}
-	return nil, last
+	return nil, last, true
 }
 
 func dsErrorText(code int, out map[string]any) string {
