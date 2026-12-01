@@ -95,3 +95,27 @@ func TestIsLinkUp_LoopbackIsUpAndAMissingLinkIsNot(t *testing.T) {
 		t.Error("a missing link is not up")
 	}
 }
+
+func TestLinkAddrs_LoopbackFromSysfsIndex(t *testing.T) {
+	addrs, err := linkAddrs("lo")
+	if err != nil {
+		t.Fatalf("linkAddrs(lo): %v", err)
+	}
+	if !hasAddr(addrs, "127.0.0.1/8") {
+		t.Errorf("lo addresses = %v, want 127.0.0.1/8", addrs)
+	}
+	if hasAddr(addrs, "127.0.0.1/24") {
+		t.Error("hasAddr must match address and prefix")
+	}
+	if _, err := linkAddrs("definitely-missing-xyz"); err == nil {
+		t.Error("linkAddrs of a missing link must fail")
+	}
+}
+
+func TestReadLinkAttr_RefusesPathTricks(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../lo", "lo/../lo", "a/b"} {
+		if _, ok := readLinkAttr(name, "flags"); ok {
+			t.Errorf("readLinkAttr(%q) succeeded, want refused", name)
+		}
+	}
+}

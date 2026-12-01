@@ -620,40 +620,58 @@ func reconcileInterfaceAddrs(iface, nodeIP, vip string, untagged bool) {
 	}
 	wantNode, wantVIP := parseIP(nodeIP), parseIP(vip)
 
-	if !untagged {
-		if link, err := net.InterfaceByName(iface); err == nil {
-			if addrs, err := link.Addrs(); err == nil {
-				for _, ipNet := range staleIPv4(addrs, wantNode, wantVIP) {
-					log.Printf("[HELPER:RECONCILE] %s: removing stale address %s (neither node_ip nor vip)", iface, ipNet.String())
-					run("ip", "addr", "del", ipNet.String(), "dev", iface)
-				}
-			}
+	addrs, addrErr := linkAddrs(iface)
+	if !untagged && addrErr == nil {
+		for _, ipNet := range staleIPv4(addrs, wantNode, wantVIP) {
+			log.Printf("[HELPER:RECONCILE] %s: removing stale address %s (neither node_ip nor vip)", iface, ipNet.String())
+			run("ip", "addr", "del", ipNet.String(), "dev", iface)
 		}
 	}
 
-	if nodeIP != "" && !interfaceHasAddr(iface, nodeIP) {
+	if nodeIP != "" && (addrErr != nil || !hasAddr(addrs, nodeIP)) {
 		run("ip", "addr", "add", nodeIP, "dev", iface)
 	}
 }
 
-// isLinkUp reports whether name exists and is administratively up; reading it costs no process start.
-func isLinkUp(name string) bool {
-	link, err := net.InterfaceByName(name)
-	return err == nil && link.Flags&net.FlagUp != 0
+// sysClassNet is where the kernel lists the network interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// readLinkAttr reads one attribute of a link from sysfs. Unlike net.InterfaceByName it does not fetch every link of
+// the host, which made each call slower the more VLAN interfaces exist.
+func readLinkAttr(name, attr string) (string, bool) {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return "", false
+	}
+	b, err := os.ReadFile(filepath.Join(sysClassNet, name, attr))
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(b)), true
 }
 
-// interfaceHasAddr reports whether iface already carries cidr (same address and prefix).
-func interfaceHasAddr(iface, cidr string) bool {
-	link, err := net.InterfaceByName(iface)
-	if err != nil {
+// isLinkUp reports whether name exists and is administratively up.
+func isLinkUp(name string) bool {
+	v, ok := readLinkAttr(name, "flags")
+	if !ok {
 		return false
 	}
-	addrs, err := link.Addrs()
-	if err != nil {
-		return false
-	}
-	return hasAddr(addrs, cidr)
+	flags, err := strconv.ParseUint(strings.TrimPrefix(v, "0x"), 16, 32)
+	return err == nil && flags&uint64(net.FlagUp) != 0
 }
+
+// linkAddrs returns the addresses of name, asking the kernel only for addresses, not for every link.
+func linkAddrs(name string) ([]net.Addr, error) {
+	v, ok := readLinkAttr(name, "ifindex")
+	if !ok {
+		return nil, fmt.Errorf("no interface %s", name)
+	}
+	idx, err := strconv.Atoi(v)
+	if err != nil || idx <= 0 {
+		return nil, fmt.Errorf("interface %s: bad index %q", name, v)
+	}
+	return (&net.Interface{Index: idx, Name: name}).Addrs()
+}
+
 
 func hasAddr(addrs []net.Addr, cidr string) bool {
 	ip, want, err := net.ParseCIDR(cidr)
