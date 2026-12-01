@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1124,6 +1125,15 @@ func (c *Cluster) HasScopes() bool {
 }
 
 func Load(path string) (*Cluster, error) {
+	c, err := load(path)
+	if err != nil {
+		return nil, err
+	}
+	c.fillLocalNodeIPs()
+	return c, nil
+}
+
+func load(path string) (*Cluster, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -1150,6 +1160,57 @@ func Load(path string) (*Cluster, error) {
 		}
 	}
 	return &c, nil
+}
+
+// fillLocalNodeIPs gives every scope without a node_ip this core's own address on it: the scope's override for this
+// role, else the cluster's suffix for this role, else the last octet of this core's control address. node_ip is not
+// replicated, so a scope that arrived through the configuration journal has none.
+func (c *Cluster) fillLocalNodeIPs() {
+	if c.Role == "" {
+		return
+	}
+	var suffix string
+	if c.ScopeDefaults != nil {
+		suffix = c.ScopeDefaults.NodeIPSuffixes[c.Role]
+	}
+	for name, sc := range c.Scopes {
+		if sc.NodeIP != "" {
+			continue
+		}
+		if ip := LocalNodeIP(sc, c.Role, suffix, c.ControlAddr); ip != "" {
+			sc.NodeIP = ip
+			c.Scopes[name] = sc
+		}
+	}
+}
+
+// LocalNodeIP is role's address on sc when sc has no node_ip of its own.
+func LocalNodeIP(sc ScopeConfig, role, suffix, controlAddr string) string {
+	if v := sc.NodeIPOverrides[role]; v != "" {
+		return v
+	}
+	prefix, err := netip.ParsePrefix(sc.VIP)
+	if err != nil || !prefix.Addr().Is4() {
+		return ""
+	}
+	if suffix == "" {
+		host, _, err := net.SplitHostPort(controlAddr)
+		if err != nil {
+			host = controlAddr
+		}
+		a, err := netip.ParseAddr(host)
+		if err != nil || !a.Is4() {
+			return ""
+		}
+		suffix = strconv.Itoa(int(a.As4()[3]))
+	}
+	o, err := strconv.Atoi(suffix)
+	if err != nil || o < 0 || o > 255 {
+		return ""
+	}
+	b := prefix.Masked().Addr().As4()
+	b[3] = byte(o)
+	return netip.PrefixFrom(netip.AddrFrom4(b), prefix.Bits()).String()
 }
 
 // Save validates c and writes it to path atomically. When the configuration at
