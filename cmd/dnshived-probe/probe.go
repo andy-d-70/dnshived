@@ -9,6 +9,8 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -639,7 +641,32 @@ func isCoreRole(role string) bool {
 }
 
 // ifaceExistsFn checks whether a named interface exists on this host.
-var ifaceExistsFn = func(name string) (*net.Interface, error) { return net.InterfaceByName(name) }
+var ifaceExistsFn = sysLink
+
+// sysClassNet is where the kernel lists the interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// sysLink reads one interface (index, MAC) from sysfs. net.InterfaceByName reads every interface of the host, which
+// made each scope check cost more the more scope VLANs the probe host has.
+func sysLink(name string) (*net.Interface, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, fmt.Errorf("bad interface name %q", name)
+	}
+	dir := filepath.Join(sysClassNet, name)
+	b, err := os.ReadFile(filepath.Join(dir, "ifindex"))
+	if err != nil {
+		return nil, fmt.Errorf("no interface %s", name)
+	}
+	idx, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("interface %s: bad index", name)
+	}
+	ifi := &net.Interface{Index: idx, Name: name}
+	if mac, err := os.ReadFile(filepath.Join(dir, "address")); err == nil {
+		ifi.HardwareAddr, _ = net.ParseMAC(strings.TrimSpace(string(mac)))
+	}
+	return ifi, nil
+}
 
 func clusterConvergence(cfg *ProbeConfig) (converged bool, served, total int) {
 	type fetchResult struct {
@@ -711,7 +738,7 @@ const (
 
 func probeDHCPOptions(iface string) dhcpprobe.Options {
 	opts := dhcpprobe.DefaultOptions()
-	ifi, err := net.InterfaceByName(iface)
+	ifi, err := sysLink(iface)
 	if err != nil || len(ifi.HardwareAddr) != 6 {
 		return opts
 	}
