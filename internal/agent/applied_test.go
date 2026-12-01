@@ -55,3 +55,24 @@ func TestAppliedOnDisk(t *testing.T) {
 		t.Error("a missing file is not applied")
 	}
 }
+
+func TestDNSRelayStartRecord_OnlyForTheSameProcess(t *testing.T) {
+	pid := 42
+	a := &Agent{dataDir: t.TempDir()}
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{"dnshived-dnsrelay.service": {ActiveState: "active", PID: pid}}
+	})
+	if got := a.dnsRelayStartedWith(); got != "" {
+		t.Fatalf("no record yet: %q", got)
+	}
+	a.recordDNSRelayStart("cache-1")
+	if got := a.dnsRelayStartedWith(); got != "cache-1" {
+		t.Fatalf("same process: %q, want cache-1", got)
+	}
+	pid = 43
+	a.units.Invalidate()
+	if got := a.dnsRelayStartedWith(); got != "" {
+		t.Fatalf("another process may run other cache settings: %q", got)
+	}
+}

@@ -69,3 +69,29 @@ func TestStaleIPv4(t *testing.T) {
 		})
 	}
 }
+
+func TestHasAddr_SameAddressAndPrefixOnly(t *testing.T) {
+	_, n24, _ := net.ParseCIDR("192.168.2.52/24")
+	n24.IP = net.ParseIP("192.168.2.52").To4()
+	_, n16, _ := net.ParseCIDR("10.0.0.5/16")
+	n16.IP = net.ParseIP("10.0.0.5").To4()
+	addrs := []net.Addr{n24, n16}
+	if !hasAddr(addrs, "192.168.2.52/24") {
+		t.Error("the node address with its prefix is there")
+	}
+	if hasAddr(addrs, "192.168.2.52/16") {
+		t.Error("another prefix must be added again")
+	}
+	if hasAddr(addrs, "192.168.2.53/24") || hasAddr(addrs, "bogus") {
+		t.Error("a missing or invalid address is not there")
+	}
+}
+
+func TestIsLinkUp_LoopbackIsUpAndAMissingLinkIsNot(t *testing.T) {
+	if !isLinkUp("lo") {
+		t.Error("lo is up on every test host")
+	}
+	if isLinkUp("no-such-link-xyz") {
+		t.Error("a missing link is not up")
+	}
+}

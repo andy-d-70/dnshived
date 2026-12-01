@@ -513,6 +513,10 @@ func main() {
 		lastHoldKey: "false/false",
 	}
 	go func() {
+		// The first pass runs as soon as the peers were probed once, not a full tick later: after a restart this core
+		// can rejoin and reopen its scopes about 5 s sooner.
+		waitObservedOnce(observer.ObservedOnce, 5*time.Second, 100*time.Millisecond)
+		rl.once("start")
 		ticker := time.NewTicker(lease.DefaultRenewInterval)
 		defer ticker.Stop()
 		// eventDebounce guards only the event-triggered path against a rapidly
@@ -1776,6 +1780,14 @@ func (rl *reconcileLoop) once(reason string) {
 	rl.observer.UpdateServing(newServing)
 	rl.observer.UpdateTrunkHealth(rl.ag.TrunkHealth())
 	rl.observer.UpdateTrunkScore(rl.ag.LocalTrunkScores())
+}
+
+// waitObservedOnce returns once observed reports true or after limit, checking every step.
+func waitObservedOnce(observed func() bool, limit, step time.Duration) {
+	deadline := time.Now().Add(limit)
+	for !observed() && time.Now().Before(deadline) {
+		time.Sleep(step)
+	}
 }
 
 // seedSource picks the cluster's current assignment from the peers: the authoritative announced map with the
