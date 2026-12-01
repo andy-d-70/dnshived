@@ -27,6 +27,7 @@ import (
 	"dnshived/internal/cliguard"
 	"dnshived/internal/ifname"
 	"dnshived/internal/instlock"
+	"dnshived/internal/netsnap"
 	"dnshived/internal/rpfilter"
 	"dnshived/internal/unixsock"
 	"dnshived/internal/vrrpstate"
@@ -659,7 +660,43 @@ func isLinkUp(name string) bool {
 	return err == nil && flags&uint64(net.FlagUp) != 0
 }
 
-// linkAddrs returns the addresses of name, asking the kernel only for addresses, not for every link.
+// addrSnapTTL is how long one listing of the host's addresses serves the consecutive scope requests of a rebuild;
+// every ip command the helper runs drops it at once. Reading all addresses for each scope cost 90 ms per scope at 866
+// scopes.
+const addrSnapTTL = 2 * time.Second
+
+type addrSnapshot struct {
+	mu   sync.Mutex
+	at   time.Time
+	byIx map[int][]net.Addr
+}
+
+var addrSnap addrSnapshot
+
+func (s *addrSnapshot) drop() {
+	s.mu.Lock()
+	s.byIx = nil
+	s.mu.Unlock()
+}
+
+// takeHostAddrs reads every address of the host with one netlink dump; a variable for tests.
+var takeHostAddrs = netsnap.TakeAddrs
+
+func hostAddrs() (map[int][]net.Addr, error) {
+	addrSnap.mu.Lock()
+	defer addrSnap.mu.Unlock()
+	if addrSnap.byIx != nil && time.Since(addrSnap.at) < addrSnapTTL {
+		return addrSnap.byIx, nil
+	}
+	byIx, err := takeHostAddrs()
+	if err != nil {
+		return nil, err
+	}
+	addrSnap.byIx, addrSnap.at = byIx, time.Now()
+	return byIx, nil
+}
+
+// linkAddrs returns the addresses of name from the cached listing of all addresses.
 func linkAddrs(name string) ([]net.Addr, error) {
 	v, ok := readLinkAttr(name, "ifindex")
 	if !ok {
@@ -669,7 +706,11 @@ func linkAddrs(name string) ([]net.Addr, error) {
 	if err != nil || idx <= 0 {
 		return nil, fmt.Errorf("interface %s: bad index %q", name, v)
 	}
-	return (&net.Interface{Index: idx, Name: name}).Addrs()
+	byIx, err := hostAddrs()
+	if err != nil {
+		return nil, err
+	}
+	return byIx[idx], nil
 }
 
 func hasAddr(addrs []net.Addr, cidr string) bool {
@@ -1299,8 +1340,14 @@ func run(name string, args ...string) error {
 			relabelSELinuxDataDir()
 		}
 	}
+	if name == "ip" {
+		addrSnap.drop()
+	}
 	cmd := exec.Command(name, args...)
 	out, err := cmd.CombinedOutput()
+	if name == "ip" {
+		addrSnap.drop()
+	}
 	if err != nil {
 		return fmt.Errorf("%s %v: %s (%w)", name, args, strings.TrimSpace(string(out)), err)
 	}

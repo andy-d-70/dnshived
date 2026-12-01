@@ -7,7 +7,6 @@ package rpfilter
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,8 +16,13 @@ import (
 var procRoot = "/proc/sys/net/ipv4/conf"
 
 // interfaceExists is overridden in tests.
+// sysClassNet is where the kernel lists the interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// interfaceExists checks one interface by its sysfs entry: net.InterfaceByName reads every interface of the host, and
+// this runs for each scope (90 ms per scope at 866 scopes).
 var interfaceExists = func(name string) error {
-	_, err := net.InterfaceByName(name)
+	_, err := os.Stat(filepath.Join(sysClassNet, name))
 	return err
 }
 

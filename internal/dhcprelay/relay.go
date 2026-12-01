@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -155,12 +159,24 @@ func (r *Relay) setServerConn(c udpConn) udpConn {
 
 const logThrottleWindow = 30 * time.Second
 
+// sysClassNet is where the kernel lists the interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// currentIfIndex is the interface's index, or 0 when it does not exist. It reads one sysfs file: net.InterfaceByName
+// reads every interface of the host, which made the relay's start take 35 s at 866 client interfaces.
 func currentIfIndex(name string) int {
-	iface, err := net.InterfaceByName(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(sysClassNet, name, "ifindex"))
 	if err != nil {
 		return 0
 	}
-	return iface.Index
+	idx, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || idx < 0 {
+		return 0
+	}
+	return idx
 }
 
 // resolveServerAddr resolves a client interface's own effective forward-to
