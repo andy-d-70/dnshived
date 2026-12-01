@@ -15,7 +15,6 @@ import (
 	"dnshived/internal/agent"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
-	"dnshived/internal/ifname"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/relaygate"
 	"dnshived/internal/relayrender"
@@ -122,7 +121,7 @@ func localCutoverReport(scope string, ag *agent.Agent, observer *cluster.Observe
 		views, err := relay.Shadows()
 		if err != nil {
 			in.shadowErr = err.Error()
-		} else if v, ok := views[ifname.InterfaceName(sc.Parent, sc.VLANID)]; ok {
+		} else if v, ok := views[ag.ScopeInterface(sc)]; ok {
 			in.shadow = &v
 		}
 	}

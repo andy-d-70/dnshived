@@ -142,7 +142,9 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 		return
 	}
 
+	r.shadowRequest(ci, shadowed, now)
 	if _, err := r.serverConn.Load().WriteToUDP(packet, ci.serverAddr); err != nil {
+		r.shadowCancel(ci, shadowed)
 		r.pending.delete(key)
 		r.metrics.requestsDropped.Add(1)
 		ci.stats.drop(dropUpstreamWrite)
@@ -151,5 +153,4 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	}
 	r.metrics.requestsForwarded.Add(1)
 	ci.stats.requestsForwarded.Add(1)
-	r.shadowRequest(ci, shadowed, now)
 }

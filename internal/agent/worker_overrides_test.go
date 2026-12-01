@@ -85,3 +85,14 @@ func TestTopoBeaconIfaceSpecs_ResolvesToLocalNames(t *testing.T) {
 		t.Errorf("topoBeaconIfaceSpecs() = %+v, want an entry for the resolved local name eth1", specs)
 	}
 }
+
+func TestScopeInterface_UsesThisNodesTrunkName(t *testing.T) {
+	a := New(config.RoleCore3, "test-node", 1, "", "/tmp", testScopes("office"), nil)
+	a.SetPlatform(&config.Platform{
+		Workers:         []string{"ens19"},
+		WorkerOverrides: map[string]map[string]string{config.RoleCore3: {"ens19": "eth1"}},
+	})
+	if got := a.ScopeInterface(config.ScopeConfig{Parent: "ens19", VLANID: 1007}); got != "eth1.1007" {
+		t.Errorf("ScopeInterface = %q, want eth1.1007", got)
+	}
+}

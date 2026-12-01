@@ -892,6 +892,11 @@ func (a *Agent) localParent(canonical string) string {
 	return a.platform.ResolveParent(a.role, canonical)
 }
 
+// ScopeInterface is the VLAN interface name sc has on this node.
+func (a *Agent) ScopeInterface(sc config.ScopeConfig) string {
+	return ifname.InterfaceName(a.localParent(sc.Parent), sc.VLANID)
+}
+
 // resolveScopeParents returns a copy of scopes with every entry's own
 // Parent resolved to this node's real local interface name via
 // localParent.

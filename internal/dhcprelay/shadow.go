@@ -173,6 +173,17 @@ func (r *Relay) shadowRequest(ci *clientInterface, p *dhcpserver.Packet, now tim
 	ci.shadow.request(full)
 }
 
+// shadowCancel withdraws the comparison of a request that never reached the central server.
+func (r *Relay) shadowCancel(ci *clientInterface, p *dhcpserver.Packet) {
+	sh := r.shadow.Load()
+	if p == nil || sh == nil {
+		return
+	}
+	sh.mu.Lock()
+	delete(sh.pending, shadowKey{ci.scope, p.XID, p.CHAddr})
+	sh.mu.Unlock()
+}
+
 // shadowReply compares the central server's reply, as the client receives it, with the own server's answer
 // and lets the shadow learn the central server's decision.
 func (r *Relay) shadowReply(ci *clientInterface, packet []byte, now time.Time) {
