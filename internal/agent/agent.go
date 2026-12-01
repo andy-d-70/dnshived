@@ -63,6 +63,9 @@ import (
 // clock drift between nodes.
 const tokenSafetyMargin = 2 * time.Second
 
+// helperScopeBatch keeps one add-scopes request well below the helper's 64 KiB request limit.
+const helperScopeBatch = 200
+
 // settlingDuration is how long after entering STABLE the agent withholds
 // starting new scopes.
 const settlingDuration = 15 * time.Second
@@ -1315,9 +1318,22 @@ func (a *Agent) ConstructPlane() {
 	}
 	sort.Strings(names)
 
+	registered := false
+	if a.helperClient != nil && len(names) > 0 {
+		registered = true
+		for i := 0; i < len(names); i += helperScopeBatch {
+			batch := names[i:min(i+helperScopeBatch, len(names))]
+			if err := a.helperClient.AddScopes(batch); err != nil {
+				loglevel.Warnf("[AGENT:WARN] register %d scope(s) with the helper at once: %v — registering one by one", len(batch), err)
+				registered = false
+				break
+			}
+		}
+	}
+
 	built := 0
 	for _, name := range names {
-		if a.constructScope(name, allScopes[name]) {
+		if a.constructScope(name, allScopes[name], registered) {
 			a.mu.Lock()
 			a.ready[name] = time.Now()
 			a.mu.Unlock()
@@ -1393,12 +1409,13 @@ func (a *Agent) leftoverDnsmasq(scope string) bool {
 	return leftoverDnsmasqRunning(c.Get("dnshived-dnsmasq@" + scope + ".service"))
 }
 
-func (a *Agent) constructScope(name string, sc config.ScopeConfig) bool {
+// constructScope builds one scope's interface; registered says the helper already knows the scope.
+func (a *Agent) constructScope(name string, sc config.ScopeConfig, registered bool) bool {
 	sc.Parent = a.localParent(sc.Parent)
 	iface := ifname.InterfaceName(sc.Parent, sc.VLANID)
 
 	if !a.shouldSkipInterfaceRebuild(name, iface) {
-		if err := a.createInterface(name, sc); err != nil {
+		if err := a.createInterface(name, sc, registered); err != nil {
 			loglevel.Warnf("[AGENT:ERROR] scope %s: create interface %s: %v", name, iface, err)
 			return false
 		}
@@ -1603,6 +1620,17 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	cacheHash := contentHash(string(cacheData))
 
 	a.mu.Lock()
+	unknownCache := a.dnsRelayCacheHash == ""
+	a.mu.Unlock()
+	if unknownCache {
+		if h := a.dnsRelayStartedWith(); h != "" {
+			a.mu.Lock()
+			a.dnsRelayCacheHash = h
+			a.mu.Unlock()
+		}
+	}
+
+	a.mu.Lock()
 	changed := a.dnsRelayConfigHash != hash
 	cacheChanged := a.dnsRelayCacheHash != cacheHash
 	a.mu.Unlock()
@@ -1626,6 +1654,9 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 		if err != nil {
 			return true, false, fmt.Errorf("restart dnshived-dnsrelay: %w", err)
 		}
+		if !throttled {
+			a.recordDNSRelayStart(cacheHash)
+		}
 	}
 	if throttled {
 		return true, true, nil
@@ -1636,6 +1667,48 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	a.dnsRelayCacheHash = cacheHash
 	a.mu.Unlock()
 	return true, false, nil
+}
+
+// dnsRelayAppliedFile records the cache settings the running DNS relay process was started with, and its PID: cache
+// settings take effect only at a restart, so a freshly started daemon would otherwise restart the DNS relay (a DNS
+// gap on every scope, cache lost) just to be sure.
+const dnsRelayAppliedFile = "dnsrelay-applied.json"
+
+type dnsRelayApplied struct {
+	CacheHash string `json:"cache_hash"`
+	PID       int    `json:"pid"`
+}
+
+// dnsRelayStartedWith returns the cache hash the running DNS relay was started with, or "" when that process is not
+// the one recorded.
+func (a *Agent) dnsRelayStartedWith() string {
+	b, err := os.ReadFile(filepath.Join(a.dataDir, dnsRelayAppliedFile))
+	if err != nil {
+		return ""
+	}
+	var rec dnsRelayApplied
+	if json.Unmarshal(b, &rec) != nil || rec.CacheHash == "" || rec.PID <= 0 {
+		return ""
+	}
+	st := a.unitCache().Get("dnshived-dnsrelay.service")
+	if st.ActiveState != "active" || st.PID != rec.PID {
+		return ""
+	}
+	return rec.CacheHash
+}
+
+func (a *Agent) recordDNSRelayStart(cacheHash string) {
+	st := a.unitCache().Get("dnshived-dnsrelay.service")
+	if st.ActiveState != "active" || st.PID <= 0 {
+		return
+	}
+	b, err := json.Marshal(dnsRelayApplied{CacheHash: cacheHash, PID: st.PID})
+	if err != nil {
+		return
+	}
+	if err := atomicWriteFile(filepath.Join(a.dataDir, dnsRelayAppliedFile), b, 0o640); err != nil {
+		loglevel.Warnf("[AGENT:WARN] record the DNS relay start: %v", err)
+	}
 }
 
 // refreshDNSRelayConfig is constructDNSRelayPlane's steady-state
@@ -3127,7 +3200,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 				"removed while this tick waited for constructMu", scope)
 			continue
 		}
-		if a.constructScope(scope, sc) {
+		if a.constructScope(scope, sc, false) {
 			constructedScopes[scope] = true
 		}
 	}
@@ -3904,10 +3977,12 @@ func (a *Agent) renewalLoop(ticker *time.Ticker, quit chan struct{}) {
 
 // --- Privileged operations (dispatch to helper or direct) ---
 
-func (a *Agent) createInterface(scope string, sc config.ScopeConfig) error {
+func (a *Agent) createInterface(scope string, sc config.ScopeConfig, registered bool) error {
 	if a.helperClient != nil {
-		if err := a.helperClient.AddScopes([]string{scope}); err != nil {
-			return fmt.Errorf("sync helper allowlist for scope %s: %w", scope, err)
+		if !registered {
+			if err := a.helperClient.AddScopes([]string{scope}); err != nil {
+				return fmt.Errorf("sync helper allowlist for scope %s: %w", scope, err)
+			}
 		}
 		return a.helperClient.CreateInterface(scope, sc.Parent, sc.VLANID, sc.NodeIP, sc.VIP)
 	}

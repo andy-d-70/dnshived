@@ -631,9 +631,42 @@ func reconcileInterfaceAddrs(iface, nodeIP, vip string, untagged bool) {
 		}
 	}
 
-	if nodeIP != "" {
+	if nodeIP != "" && !interfaceHasAddr(iface, nodeIP) {
 		run("ip", "addr", "add", nodeIP, "dev", iface)
 	}
+}
+
+// isLinkUp reports whether name exists and is administratively up; reading it costs no process start.
+func isLinkUp(name string) bool {
+	link, err := net.InterfaceByName(name)
+	return err == nil && link.Flags&net.FlagUp != 0
+}
+
+// interfaceHasAddr reports whether iface already carries cidr (same address and prefix).
+func interfaceHasAddr(iface, cidr string) bool {
+	link, err := net.InterfaceByName(iface)
+	if err != nil {
+		return false
+	}
+	addrs, err := link.Addrs()
+	if err != nil {
+		return false
+	}
+	return hasAddr(addrs, cidr)
+}
+
+func hasAddr(addrs []net.Addr, cidr string) bool {
+	ip, want, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if ok && n.IP.Equal(ip) && n.Mask.String() == want.Mask.String() {
+			return true
+		}
+	}
+	return false
 }
 
 func createInterface(req Request) error {
@@ -641,7 +674,9 @@ func createInterface(req Request) error {
 	untagged := req.VLANID == 0
 
 	if !untagged {
-		run("ip", "link", "set", req.Parent, "up")
+		if !isLinkUp(req.Parent) {
+			run("ip", "link", "set", req.Parent, "up")
+		}
 		if err := rpfilter.DisableOnTrunk(req.Parent); err != nil {
 			log.Printf("[HELPER:WARN] %v", err)
 		}
@@ -649,6 +684,10 @@ func createInterface(req Request) error {
 
 	// If interface exists, try to bring it up.
 	if _, err := os.Stat("/sys/class/net/" + iface); err == nil {
+		if isLinkUp(iface) {
+			reconcileInterfaceAddrs(iface, req.NodeIP, req.VIP, untagged)
+			return nil
+		}
 		if err := run("ip", "link", "set", iface, "up"); err != nil {
 			if untagged {
 				return fmt.Errorf("bring up untagged parent interface %s: %w (never deleting real hardware to retry)", iface, err)
@@ -898,8 +937,14 @@ func restartMgmtKeepalived() (throttled bool, err error) {
 // unit without restarting a running one.
 func ensureMgmtKeepalived() error {
 	unit := "dnshived-keepalived-mgmt.service"
-	if err := run("systemctl", "enable", unit); err != nil {
-		return fmt.Errorf("enable %s: %w", unit, err)
+	// "enable" costs about 0.7 s even when nothing changes; it runs only when the unit is not enabled yet.
+	if run("systemctl", "is-enabled", "--quiet", unit) != nil {
+		if err := run("systemctl", "enable", unit); err != nil {
+			return fmt.Errorf("enable %s: %w", unit, err)
+		}
+	}
+	if run("systemctl", "is-active", "--quiet", unit) == nil {
+		return nil
 	}
 	if err := run("systemctl", "start", unit); err != nil {
 		return fmt.Errorf("start %s: %w", unit, err)

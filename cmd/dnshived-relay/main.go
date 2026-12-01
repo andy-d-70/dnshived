@@ -47,10 +47,14 @@ func main() {
 		role = cliguard.RootTool
 	}
 	cliguard.CheckUser("dnshived-relay", role, "dnshived-relay")
+	// Signals are caught from the start: the daemon reloads a freshly started relay at once, and a SIGHUP before
+	// the handler existed ended the process (systemd counts that as a clean exit and does not restart it).
+	sig := make(chan os.Signal, 1)
 	if role == cliguard.Daemon {
 		if err := instlock.Hold(*runtimeDir + "/relay.lock"); err != nil {
 			cliguard.Exit("dnshived-relay", err)
 		}
+		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	}
 
 	if *showStatus {
@@ -95,8 +99,6 @@ func main() {
 		go logStatusPeriodically(r, *statusInterval, stopStatus)
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	for s := range sig {
 		if s == syscall.SIGHUP {
 			reloadConfig(r, *configPath)
