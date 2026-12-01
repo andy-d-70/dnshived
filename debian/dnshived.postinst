@@ -33,6 +33,16 @@ chmod 0755 /etc/dnshived
 chown dnshived:dnshived /etc/dnshived/cluster.json 2>/dev/null || true
 chmod 0640 /etc/dnshived/cluster.json 2>/dev/null || true
 
+# ARP table limits for many scopes; by name, so a file of the same name in /etc/sysctl.d wins.
+neigh_applied=no
+for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do
+    if [ -x "$s" ] && "$s" 90-dnshived-neigh.conf >/dev/null 2>&1; then
+        neigh_applied=yes
+        break
+    fi
+done
+[ "$neigh_applied" = yes ] || sysctl -q -p /usr/lib/sysctl.d/90-dnshived-neigh.conf >/dev/null 2>&1 || true
+
 # Environment checks before anything starts (required packages, no
 # conflicting service on dnshived's ports); a failure aborts the install.
 /usr/local/bin/dnshived-preflight

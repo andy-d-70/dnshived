@@ -64,12 +64,13 @@
 
 **Documentation**
 
-- Installation: sizing the kernel's ARP table for clusters with many scopes (about 4 entries per scope plus clients).
+- Installation: the ARP table limits the packages set, and how to change them.
 - Installation: a new section on interface aliases (`trunk1`, `trunk2`, `mgmt`): what they are, how a core maps them to its own interfaces, and where the mapping is shown.
 - Installation: a new section on preparing the trunk interfaces of a host: not managed by NetworkManager or a DHCP client, and reverse-path filtering off. Without it, a RHEL-family host (where both are the default) does not hear the other cores' beacons on its trunks ("TRUNK PATH: ... hears no beacon").
 
 **New features**
 
+- The packages now raise the kernel's ARP table limits (`/usr/lib/sysctl.d/90-dnshived-neigh.conf`: 4096/8192/16384 entries, enough for about 3,000 scopes) and apply them on installation; the Linux default of 1024 entries ran out at about 340 scopes. A file of the same name in `/etc/sysctl.d` replaces it.
 - More than 254 scopes: a VRRP ID now only has to be unique among the scopes on the same VLAN (across all trunks), no longer in the whole cluster, so a cluster is no longer limited to 254 scopes. Untagged scopes keep unique IDs among themselves, and the management address's ID stays reserved. Reusing an ID on another VLAN is accepted only when every core runs this version or newer; until then the change is refused with the cores that block it. The scope wizard keeps offering IDs that are free in the whole cluster first.
 - Interface aliases: a new cluster names its interfaces neutrally, `trunk1`, `trunk2`, ... for the trunks and `mgmt` for the management interface, in the order chosen in the setup wizard. Each core (and each probe host) maps these names to its own interface names (for example `trunk1` is `ens19` on one core and `eth1` on another), so scopes and settings never depend on the operating system's naming. The mapping is found at setup and when a core joins (the same broadcast match as before), shared through the configuration journal, and shown in the topology view (`trunk1 · ens19`). A core that cannot find the interface behind a name reports it ("trunk1 has no interface on this core") instead of skipping it silently. Existing clusters keep their interface names unchanged; the old names work like aliases. Scopes imported into a new cluster from an export file are moved to the matching alias.
 - The status (`/api/v1/status`) now names each core's operating system (`os`, for example `debian-13`) and which optional features it runs (`features`: configuration journal, DNS store, lease store, DNS feed, the cluster's own DHCP server, outage rules).

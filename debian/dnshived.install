@@ -10,3 +10,4 @@ packaging/systemd/dnshived-dnsrelay.service usr/lib/systemd/system/
 packaging/systemd/dnshived-probe.service usr/lib/systemd/system/
 packaging/systemd/dnshived-probe-helper.service usr/lib/systemd/system/
 packaging/systemd/dnshived-probe-vlans@.service usr/lib/systemd/system/
+packaging/sysctl/90-dnshived-neigh.conf usr/lib/sysctl.d/

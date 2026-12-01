@@ -52,7 +52,7 @@ rpm:
 	mkdir -p $(RPM_TOPDIR)/SOURCES $(RPM_TOPDIR)/SPECS $(RPM_TOPDIR)/BUILD $(RPM_TOPDIR)/BUILDROOT $(RPM_TOPDIR)/RPMS $(RPM_TOPDIR)/SRPMS; \
 	rm -f $(RPM_TOPDIR)/RPMS/*/dnshived-*.rpm; \
 	TMPIDX=$$(mktemp); cp "$$(git rev-parse --git-path index)" "$$TMPIDX"; \
-	GIT_INDEX_FILE="$$TMPIDX" git add -u && GIT_INDEX_FILE="$$TMPIDX" git add -A -- $(wildcard cmd internal rpm debian tools); TREEISH=$$(GIT_INDEX_FILE="$$TMPIDX" git write-tree); rm -f "$$TMPIDX"; \
+	GIT_INDEX_FILE="$$TMPIDX" git add -u && GIT_INDEX_FILE="$$TMPIDX" git add -A -- $(wildcard cmd internal rpm debian tools packaging); TREEISH=$$(GIT_INDEX_FILE="$$TMPIDX" git write-tree); rm -f "$$TMPIDX"; \
 	git archive --format=tar --prefix=dnshived-$$RPM_VERSION/ $$TREEISH \
 		| gzip > $(RPM_TOPDIR)/SOURCES/dnshived-$$RPM_VERSION.tar.gz; \
 	echo "Building dnshived $$RPM_VERSION-$$RPM_RELEASE ..."; \
