@@ -438,6 +438,7 @@ type fakeUDPConn struct {
 	writeErr error
 	closed   bool
 	inbound  chan fakePacket // queued packets for ReadFromUDP; unset -> blocks forever
+	onWrite  func([]byte)
 }
 
 type fakeWrite struct {
@@ -474,11 +475,16 @@ func (f *fakeUDPConn) ReadFromUDP(b []byte) (int, *net.UDPAddr, error) {
 
 func (f *fakeUDPConn) WriteToUDP(b []byte, addr *net.UDPAddr) (int, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.writeErr != nil {
+		f.mu.Unlock()
 		return 0, f.writeErr
 	}
 	f.writes = append(f.writes, fakeWrite{data: append([]byte(nil), b...), addr: addr})
+	hook := f.onWrite
+	f.mu.Unlock()
+	if hook != nil {
+		hook(b)
+	}
 	return len(b), nil
 }
 

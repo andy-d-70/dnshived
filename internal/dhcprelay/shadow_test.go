@@ -282,3 +282,27 @@ func TestShadow_AddsScopeKeepingWhatItLearned(t *testing.T) {
 		t.Fatalf("a new scope asks the cluster for every lease again: have %d", have)
 	}
 }
+
+func TestShadow_ReplyBeforeRequestReturnsIsCompared(t *testing.T) {
+	r, serverConn, ci := newShadowRelay(t)
+	c := central(t)
+	req := clientPacket(t, dhcpserver.Discover, nil)
+	reply := centralReply(t, c, req, nil)
+	serverConn.onWrite = func([]byte) { r.handleServerReply(ci, reply, fromCentral) }
+	r.handleClientRequest(ci, append([]byte(nil), req...), &net.UDPAddr{IP: net.IPv4zero, Port: 68})
+	r.sweepShadow(time.Now().Add(shadowWait + time.Second))
+	s := ci.shadow.snapshot()
+	if s.Compared != 1 || s.Matched != 1 || s.Differences["type"] != 0 {
+		t.Fatalf("a reply that arrives while the request is still being forwarded must be compared: %+v", s)
+	}
+}
+
+func TestShadow_FailedForwardIsNotCompared(t *testing.T) {
+	r, serverConn, ci := newShadowRelay(t)
+	serverConn.writeErr = net.ErrClosed
+	r.handleClientRequest(ci, clientPacket(t, dhcpserver.Discover, nil), &net.UDPAddr{IP: net.IPv4zero, Port: 68})
+	r.sweepShadow(time.Now().Add(shadowWait + time.Second))
+	if s := ci.shadow.snapshot(); s != nil && s.Compared != 0 {
+		t.Fatalf("a request that never reached the central server is not compared: %+v", s)
+	}
+}
