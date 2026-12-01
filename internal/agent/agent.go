@@ -1362,6 +1362,26 @@ func (a *Agent) servesScopes() bool {
 	return true
 }
 
+// leftoverDnsmasqRunning reports whether a per-scope dnsmasq unit from an old version still runs. Stopping one that
+// systemd does not know costs a systemctl call per scope (about 3 s for 100 scopes at every start).
+func leftoverDnsmasqRunning(st daemonstatus.Status) bool {
+	switch st.ActiveState {
+	case "", "inactive", "failed":
+		return false
+	}
+	return true
+}
+
+// leftoverDnsmasq is leftoverDnsmasqRunning for a scope; when systemd could not be asked it says yes, so the
+// unit is stopped as before.
+func (a *Agent) leftoverDnsmasq(scope string) bool {
+	c := a.unitCache()
+	if c.Get("dnshived-dnsmasq@*.service").Error != "" {
+		return true
+	}
+	return leftoverDnsmasqRunning(c.Get("dnshived-dnsmasq@" + scope + ".service"))
+}
+
 func (a *Agent) constructScope(name string, sc config.ScopeConfig) bool {
 	sc.Parent = a.localParent(sc.Parent)
 	iface := ifname.InterfaceName(sc.Parent, sc.VLANID)
@@ -1373,8 +1393,10 @@ func (a *Agent) constructScope(name string, sc config.ScopeConfig) bool {
 		}
 	}
 
-	if err := a.stopDnsmasqUnit(name); err != nil {
-		loglevel.Warnf("[AGENT:WARN] scope %s: stop leftover per-scope dnsmasq: %v (continuing)", name, err)
+	if a.leftoverDnsmasq(name) {
+		if err := a.stopDnsmasqUnit(name); err != nil {
+			loglevel.Warnf("[AGENT:WARN] scope %s: stop leftover per-scope dnsmasq: %v (continuing)", name, err)
+		}
 	}
 
 	if sc.DNSMasqDisabled {

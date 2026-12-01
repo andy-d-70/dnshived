@@ -35,3 +35,26 @@ func TestUnitActions_InvalidateUnitSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestLeftoverDnsmasq_StopsOnlyARunningUnitOrWhenUnknown(t *testing.T) {
+	a := &Agent{}
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{
+			"dnshived-dnsmasq@core-dhcp.service": {ActiveState: "active"},
+			"dnshived-dnsmasq@old.service":       {ActiveState: "active"},
+			"dnshived-dnsmasq@gone.service":      {ActiveState: "failed"},
+		}
+	})
+	for scope, want := range map[string]bool{"old": true, "gone": false, "office": false} {
+		if got := a.leftoverDnsmasq(scope); got != want {
+			t.Errorf("%s: %v, want %v", scope, got, want)
+		}
+	}
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{"dnshived-dnsmasq@*.service": {Unit: "dnshived-dnsmasq@*.service", Error: "systemctl show: timeout"}}
+	})
+	if !a.leftoverDnsmasq("office") {
+		t.Error("when systemd cannot be asked, the unit must be stopped as before")
+	}
+}

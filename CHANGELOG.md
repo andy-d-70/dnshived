@@ -4,6 +4,7 @@
 
 **Bug fixes**
 
+- A core whose daemon crashed or was killed is back sooner: systemd restarts the daemon after 1 second instead of 5 (it still never gives up), and the start no longer asks systemd once per scope to stop an old per-scope DHCP server that does not exist (about 3 seconds with 100 scopes). The core can then renew its scope permissions before they run out and keep serving its scopes instead of handing them over.
 - Notifications: a scope that no core serves for more than a minute now raises an alarm ("office has no DHCP server"), and one green message follows when every scope is served again. Short gaps during a takeover stay quiet.
 - DNS store changes from the web interface (settings, import) no longer fail while the cores elect a new leader after the old one went away; the web interface waits up to 15 seconds for the new leader and says so if none appears.
 - The lease store, the configuration journal and the relay's own lease store now log when they had to cut a damaged end of their log at start (after a power loss or crash), like the DNS store already did.
