@@ -4,6 +4,7 @@
 
 **Bug fixes**
 
+- Lease store and DNS store: when the disk was full at the moment a store started a new log file, that core's store stopped (as it should on a write error), but it could not write again after a restart either ("file already exists"), even once there was space again; it needed a manual repair. The store now completes the started log file and continues.
 - DHCP comparison with the own server (shadow mode): when the central server answered within the same moment the request was passed on, its answer was sometimes not matched and counted as "central server sent nothing", which reset the scope's count of agreeing comparisons and kept the scope from being switched over. The comparison now starts before the request is passed on.
 - DHCP cutover check: on a core whose network interfaces have other names than in the cluster configuration (for example eth1 instead of ens19), the check never found the comparison with the own DHCP server and reported "no comparison yet" for every scope that core serves, so none of them could be switched over. It now uses the core's own interface names.
 - DHCP: the DHCP server of a core checked each new address with a ping first and handled no other DHCP request of any scope for up to 3 seconds per check; with the probe hosts' regular checks it was deaf for more than half of the time, so clients often had to send their requests twice. The address check is now off (as in other common DHCP servers); a client still refuses an address it finds in use, and the server then gives another one.
