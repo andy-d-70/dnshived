@@ -84,7 +84,10 @@ func BuildSummary(f Facts, loc *time.Location) Message {
 	}
 	byImpact := map[Impact][]Event{}
 	for _, e := range f.Events {
-		i := Classify(e.Level, e.Prefix)
+		if Quiet(e.Prefix) {
+			continue
+		}
+		i := ClassifyEvent(e.Level, e.Prefix, e.Message)
 		byImpact[i] = append(byImpact[i], e)
 	}
 	worst := Info
@@ -109,16 +112,21 @@ func BuildSummary(f Facts, loc *time.Location) Message {
 	if routineOnly {
 		worst = Warning
 	}
-	m := Message{Class: ClassSummary, Cluster: f.Cluster, At: f.To, Link: f.Link}
-	if routineOnly {
-		m.Title = "routine fell short"
-		m.Headline = fmt.Sprintf("%s: %s. %d of %d cores up.", worst, strings.Join(short, "; "), up, len(f.Nodes))
-	} else if worst == Info {
+	m := Message{Class: ClassSummary, Level: LevelOf(worst), Cluster: f.Cluster, At: f.To, Link: f.Link}
+	cores := fmt.Sprintf("%d of %d cores answer.", up, len(f.Nodes))
+	switch {
+	case routineOnly:
+		m.Title = "a routine fell short"
+		m.Headline = fmt.Sprintf("Everything ran, but not all as planned: %s. %s", strings.Join(short, "; "), cores)
+	case worst == Info:
 		m.Title = "all clear"
-		m.Headline = fmt.Sprintf("All clear: %d of %d cores up.", up, len(f.Nodes))
-	} else {
-		m.Title = strings.ToLower(worst.String())
-		m.Headline = fmt.Sprintf("%s in this period, %d of %d cores up.", worst, up, len(f.Nodes))
+		m.Headline = "All clear. " + cores
+	case worst == Warning:
+		m.Title = "warnings"
+		m.Headline = fmt.Sprintf("Nothing was down, but there were warnings: %s. %s", eventCounts(byImpact), cores)
+	default:
+		m.Title = "problems: " + strings.ToLower(worst.String())
+		m.Headline = fmt.Sprintf("There were problems in this period: %s. %s", eventCounts(byImpact), cores)
 	}
 
 	m.Facts = append(m.Facts, Fact{Label: "Period", Value: f.From.In(loc).Format("2006-01-02 15:04") + " to " + f.To.In(loc).Format("2006-01-02 15:04 MST")},
@@ -239,7 +247,8 @@ func trim(s string, n int) string {
 // kind last for searching the logs.
 func Alert(i Impact, cluster string, events []Event, loc *time.Location, link string) Message {
 	groups := groupEvents(events)
-	m := Message{Class: ClassOf(i), Cluster: cluster, Headline: i.String() + ": " + i.Lead(), Link: link}
+	m := Message{Class: ClassOf(i), Level: LevelOf(i), Cluster: cluster, Link: link}
+	var firstNodes []string
 	if len(events) > 0 {
 		m.At = events[len(events)-1].Time
 	}
@@ -262,7 +271,10 @@ func Alert(i Impact, cluster string, events []Event, loc *time.Location, link st
 			where = "on " + strings.Join(nodes, ", ") + ", between"
 		}
 		seen := Fact{Label: "Seen", Value: fmt.Sprintf("%s %s and %s", where, clock(g.first), clock(g.last))}
-		if cut, ok := compactKinds[g.prefix]; ok {
+		if n == 0 {
+			firstNodes = nodes
+		}
+		if cut, ok := compactKinds[g.prefix]; ok && strings.HasPrefix(g.example, cut) {
 			d := Detail{Title: title + ": " + strings.TrimPrefix(ex, cut)}
 			if g.count > 1 {
 				d.Title = fmt.Sprintf("%dx %s, latest: %s", g.count, title, strings.TrimPrefix(ex, cut))
@@ -281,8 +293,10 @@ func Alert(i Impact, cluster string, events []Event, loc *time.Location, link st
 	if m.Title == "" {
 		m.Title = i.String()
 	}
-	if i == Info {
-		m.Headline = m.Class + ": " + m.Title
+	m.Headline = m.Title
+	if len(firstNodes) > 0 {
+		m.Headline += " on " + strings.Join(firstNodes, ", ")
 	}
+	m.Headline += ". " + i.Lead()
 	return m
 }
