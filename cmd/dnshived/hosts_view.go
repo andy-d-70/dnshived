@@ -35,6 +35,7 @@ func registerHostsViewRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		arp, arpErr := neighbors.ListAll()
 		out := make(map[string]hostsViewScope, len(names))
 		for _, name := range names {
 			sc, ok := cfg.Scopes[name]
@@ -49,12 +50,10 @@ func registerHostsViewRoutes(mux *http.ServeMux) {
 					}
 				}
 			}
-			if iface, _, _, ok := scopeNeighborView(sc); ok {
-				if list, err := neighbors.List(iface); err == nil {
-					v.NeighborsOK = true
-					if list != nil {
-						v.Neighbors = list
-					}
+			if iface, _, _, ok := scopeNeighborView(sc); ok && arpErr == nil {
+				v.NeighborsOK = true
+				if list := arp[iface]; list != nil {
+					v.Neighbors = list
 				}
 			}
 			out[name] = v

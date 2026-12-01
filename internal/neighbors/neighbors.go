@@ -8,6 +8,7 @@ package neighbors
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -45,23 +46,30 @@ func Parse(r io.Reader, iface string) ([]Neighbor, error) {
 		if len(f) < 6 || f[5] != iface {
 			continue
 		}
-		ip, err := netip.ParseAddr(f[0])
-		if err != nil || !ip.Is4() {
-			continue
+		if n, ok := parseLine(f); ok {
+			out = append(out, n)
 		}
-		var flags int
-		if _, err := fmt.Sscanf(f[2], "0x%x", &flags); err != nil {
-			continue
-		}
-		n := Neighbor{IP: ip.String(), Complete: flags&flagComplete != 0}
-		if n.Complete {
-			if hw, err := net.ParseMAC(f[3]); err == nil {
-				n.MAC = hw.String()
-			}
-		}
-		out = append(out, n)
 	}
 	return out, sc.Err()
+}
+
+// parseLine reads the fields of one /proc/net/arp line (IP, HW type, flags, MAC, mask, device).
+func parseLine(f []string) (Neighbor, bool) {
+	ip, err := netip.ParseAddr(f[0])
+	if err != nil || !ip.Is4() {
+		return Neighbor{}, false
+	}
+	var flags int
+	if _, err := fmt.Sscanf(f[2], "0x%x", &flags); err != nil {
+		return Neighbor{}, false
+	}
+	n := Neighbor{IP: ip.String(), Complete: flags&flagComplete != 0}
+	if n.Complete {
+		if hw, err := net.ParseMAC(f[3]); err == nil {
+			n.MAC = hw.String()
+		}
+	}
+	return n, true
 }
 
 // List returns the neighbor table of iface.
@@ -72,6 +80,36 @@ func List(iface string) ([]Neighbor, error) {
 	}
 	defer f.Close()
 	return Parse(f, iface)
+}
+
+// ListAll returns the neighbor table of every interface from one read.
+func ListAll() (map[string][]Neighbor, error) {
+	b, err := os.ReadFile(arpPath)
+	if err != nil {
+		return nil, fmt.Errorf("read neighbor table: %w", err)
+	}
+	return ParseAll(bytes.NewReader(b))
+}
+
+// ParseAll reads /proc/net/arp text and returns the entries by interface.
+func ParseAll(r io.Reader) (map[string][]Neighbor, error) {
+	out := map[string][]Neighbor{}
+	sc := bufio.NewScanner(r)
+	first := true
+	for sc.Scan() {
+		if first {
+			first = false
+			continue
+		}
+		f := strings.Fields(sc.Text())
+		if len(f) < 6 {
+			continue
+		}
+		if n, ok := parseLine(f); ok {
+			out[f[5]] = append(out[f[5]], n)
+		}
+	}
+	return out, sc.Err()
 }
 
 // CheckTargets refuses addresses that are not usable hosts of network and

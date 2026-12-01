@@ -1594,6 +1594,10 @@ func (a *Agent) constructDNSRelayPlane() bool {
 }
 
 func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
+	if a.unitInTransition("dnshived-dnsrelay.service") {
+		loglevel.Infof("[AGENT:DNSRELAY_WAIT] dnshived-dnsrelay is still starting or stopping — applying its configuration next round")
+		return false, true, nil
+	}
 	cluster := config.Cluster{
 		Scopes:                a.resolveScopeParents(scopes),
 		CoreDNSAddress:        a.coreDNSAddress,
@@ -1805,6 +1809,17 @@ func (a *Agent) unitCache() *daemonstatus.Cache {
 
 func (a *Agent) unitActive(unit string) bool {
 	return a.unitCache().Get(unit).ActiveState == "active"
+}
+
+// unitInTransition reports a unit that is starting, stopping or reloading: restarting it then only queues another job
+// behind the running one (with hundreds of scopes the DNS relay's start took longer than the helper waits, and each
+// failed restart started the next).
+func (a *Agent) unitInTransition(unit string) bool {
+	switch a.unitCache().Get(unit).ActiveState {
+	case "activating", "deactivating", "reloading":
+		return true
+	}
+	return false
 }
 
 func (a *Agent) unitsChanged() {

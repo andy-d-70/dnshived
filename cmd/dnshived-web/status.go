@@ -1220,7 +1220,7 @@ var statusTmpl = template.Must(template.New("status").Funcs(template.FuncMap{
 	"coherenceTitle": coherenceWarningTitle,
 }).Parse(`<!doctype html>
 <title>dnshived-web — overview</title>
-` + styleHTML + `
+` + styleHTML + overviewRasterStyle + `
 ` + navHTML + `
 <h1 class="ov-h1">Overview <button type="button" id="ov-arrange" class="ov-arrange" title="Choose which widgets to show, then move and resize them on the grid">Arrange</button></h1>
 

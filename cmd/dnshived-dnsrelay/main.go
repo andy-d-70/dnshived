@@ -1904,17 +1904,15 @@ func addrSocketReconcileLoop(ctx context.Context) {
 // buildIfaceInfo resolves one interface name into its current ifIndex and
 // a fresh *ifaceInfo (own subnet, derived from whichever IPv4 address
 // happens to be first).
-func buildIfaceInfo(name string) (int, *ifaceInfo, error) {
-	iface, err := net.InterfaceByName(name)
-	if err != nil {
+// snap is one netsnap of the whole pass: looking each interface up on its own read every interface of the host
+// each time (83 s for 610 scope interfaces).
+func buildIfaceInfo(name string, snap *netsnap.Snapshot) (int, *ifaceInfo, error) {
+	iface, found := snap.ByName(name)
+	if !found {
 		return 0, nil, fmt.Errorf("interface not found: %s", name)
 	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return 0, nil, fmt.Errorf("read addresses for %s: %w", name, err)
-	}
 	var subnet *net.IPNet
-	for _, a := range addrs {
+	for _, a := range iface.Addrs {
 		if ipNet, ok := a.(*net.IPNet); ok {
 			if ipNet.IP.To4() != nil {
 				subnet = ipNet
@@ -1944,13 +1942,18 @@ func reconfigureInterfaces(newNames []string) bool {
 		}
 	}
 
+	snap, err := netsnap.Take()
+	if err != nil {
+		logger.Printf("[RELOAD] refusing: cannot read the interfaces: %v — keeping the current set", err)
+		return false
+	}
 	next := make(map[int]*ifaceInfo, len(newNames))
 	var added, unchanged, failed []string
 	seenNames := make(map[string]bool, len(newNames))
 
 	for _, name := range newNames {
 		seenNames[name] = true
-		idx, info, err := buildIfaceInfo(name)
+		idx, info, err := buildIfaceInfo(name, snap)
 		if err != nil {
 			logger.Printf("[RELOAD] %v (keeping this interface out of the allowed set)", err)
 			failed = append(failed, name)
@@ -2699,8 +2702,12 @@ func main() {
 
 	// register allowed interfaces
 	initialIfaces := make(map[int]*ifaceInfo, len(conf().AllowedInterfaces))
+	startSnap, err := netsnap.Take()
+	if err != nil {
+		logger.Fatalf("read the interfaces: %v", err)
+	}
 	for _, name := range conf().AllowedInterfaces {
-		idx, info, err := buildIfaceInfo(name)
+		idx, info, err := buildIfaceInfo(name, startSnap)
 		if err != nil {
 			logger.Fatalf("%v", err)
 		}

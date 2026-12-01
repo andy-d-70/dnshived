@@ -62,3 +62,11 @@ console.log(JSON.stringify(res));
 		}
 	}
 }
+
+func TestOverviewArrangeStyleComesBeforeTheHeading(t *testing.T) {
+	src := statusTmpl.Tree.Root.String()
+	style, heading := strings.Index(src, ".ov-h1 .ov-arrange{"), strings.Index(src, `<h1 class="ov-h1">`)
+	if style < 0 || heading < 0 || style > heading {
+		t.Errorf("the Arrange button's style (at %d) must come before the heading (at %d), or the button shows unstyled while the page loads", style, heading)
+	}
+}
