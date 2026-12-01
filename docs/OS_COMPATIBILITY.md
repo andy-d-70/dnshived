@@ -43,6 +43,8 @@ chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
 install -m 0755 builds/* /usr/local/bin/
 install -m 0644 debian/dnshived.tmpfiles /usr/lib/tmpfiles.d/dnshived.conf
 systemd-tmpfiles --create /usr/lib/tmpfiles.d/dnshived.conf
+install -m 0644 packaging/sysctl/90-dnshived-neigh.conf /usr/lib/sysctl.d/
+sysctl -p /usr/lib/sysctl.d/90-dnshived-neigh.conf   # ARP table limits for many scopes
 
 # 3. systemd units
 cp packaging/systemd/*.service /etc/systemd/system/

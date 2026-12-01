@@ -16,6 +16,7 @@
 # value.
 %{!?_unitdir: %global _unitdir /usr/lib/systemd/system}
 %{!?_tmpfilesdir: %global _tmpfilesdir /usr/lib/tmpfiles.d}
+%{!?_sysctldir: %global _sysctldir /usr/lib/sysctl.d}
 
 # The Go binaries are built with -s -w, so there is no debug info for
 # find-debuginfo to extract.
@@ -90,6 +91,7 @@ done
 %install
 rm -rf %{buildroot}
 install -D -m 0644 debian/dnshived.tmpfiles %{buildroot}%{_tmpfilesdir}/dnshived.conf
+install -D -m 0644 packaging/sysctl/90-dnshived-neigh.conf %{buildroot}%{_sysctldir}/90-dnshived-neigh.conf
 install -d %{buildroot}%{_prefix}/bin
 for b in %{core_binaries} %{probe_binaries} dnshived-dnsrelay; do
     install -m 0755 builds/$b %{buildroot}%{_prefix}/bin/$b
@@ -125,6 +127,15 @@ exit 0
 mkdir -p /etc/dnshived /var/lib/dnshived /var/log/dnshived
 chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
 systemd-tmpfiles --create %{_tmpfilesdir}/dnshived.conf || :
+# ARP table limits for many scopes; by name, so a file of the same name in /etc/sysctl.d wins.
+neigh_applied=no
+for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do
+    if [ -x "$s" ] && "$s" 90-dnshived-neigh.conf >/dev/null 2>&1; then
+        neigh_applied=yes
+        break
+    fi
+done
+[ "$neigh_applied" = yes ] || sysctl -q -p /usr/lib/sysctl.d/90-dnshived-neigh.conf >/dev/null 2>&1 || :
 
 # A fresh install does not seed cluster.json (the node boots into
 # bootstrap mode); cluster.json.example ships as schema reference.
@@ -227,6 +238,7 @@ exit 0
 
 %files
 %{_tmpfilesdir}/dnshived.conf
+%{_sysctldir}/90-dnshived-neigh.conf
 %{_prefix}/bin/dnshived
 %{_prefix}/bin/dnshived-helper
 %{_prefix}/bin/dnshived-web

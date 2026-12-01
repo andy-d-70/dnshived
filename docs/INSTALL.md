@@ -160,20 +160,19 @@ change the host's network manager.
   `net.ipv4.conf.all.rp_filter` must be 0 as well (the kernel uses the
   higher of `all` and the interface value).
 
-- **ARP table large enough for many scopes.** A core keeps an ARP entry
+- **ARP table limits (set by the package).** A core keeps an ARP entry
   on every scope network for each other core and the probe host (about 3
   per scope), plus the clients it talks to. Linux allows 1024 entries by
   default (`net.ipv4.neigh.default.gc_thresh3`), which runs out at about
   340 scopes: the kernel logs "neighbor table overflow", the VRRP
   messages between the cores fail and clients may not be reached. The
-  Overview reports it ("ARP table holds ... of at most ..."). Above about
-  200 scopes, raise the limits on every core and probe host (enough for
-  about 3000 scopes):
-  ```sh
-  printf 'net.ipv4.neigh.default.gc_thresh1 = 4096\nnet.ipv4.neigh.default.gc_thresh2 = 8192\nnet.ipv4.neigh.default.gc_thresh3 = 16384\n' \
-    | sudo tee /etc/sysctl.d/90-dnshived-neigh.conf
-  sudo sysctl -p /etc/sysctl.d/90-dnshived-neigh.conf
-  ```
+  package therefore installs `/usr/lib/sysctl.d/90-dnshived-neigh.conf`
+  (4096 / 8192 / 16384 entries, enough for about 3000 scopes) and applies
+  it on installation; the system applies it again at every boot. To use
+  other values, put a file with the same name into `/etc/sysctl.d`; it
+  replaces the package's file. If the table still comes close to its
+  limit, the Overview reports it ("ARP table holds ... of at most ...").
+  Check: `sysctl net.ipv4.neigh.default.gc_thresh3` prints `16384`.
 
 Check: `nmcli -t -f DEVICE,STATE dev` lists the trunks as `unmanaged`,
 and `cat /proc/sys/net/ipv4/conf/eth1/rp_filter` prints `0`.
