@@ -37,6 +37,15 @@ both.
 - `lab-membership-check.py user@core ...` checks that membership, peer lists,
   configuration and web node lists agree after adding, replacing or removing a
   core.
+- `lab-lone-proof.py user@survivor user@peer user@peer --expect serve|refuse`
+  stops two cores and checks that the third serves alone (or refuses when it
+  does not reach its reachability targets), then brings the cluster back.
+- `lab-store-chaos.py check|kill-leader|kill-follower|kill-serving|kill-chain|disk-full user@core ... --scope NAME`
+  kills daemons (or fills one core's disk) and checks that the replicated lease
+  store agrees on every core afterwards, with no lease lost or duplicated.
+- `lab-dns-store-chaos.py user@core user@core user@core` writes test hosts into
+  the DNS store once a second, kills the store's leader, checks that every
+  acknowledged write is on every core, and deletes the test hosts again.
 
 ## SNMP
 

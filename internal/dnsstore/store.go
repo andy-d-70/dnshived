@@ -610,6 +610,17 @@ func (s *Store) ensureSegment(rev uint64, need int64) error {
 	if min := headerSize + need; size < min {
 		size = min
 	}
+	// An empty segment for this revision is left when its space could not be reserved (full disk); reserve it now.
+	if s.seg != nil && s.seg.off == headerSize && s.seg.info.firstRev == rev {
+		if err := s.seg.f.Preallocate(size); err != nil {
+			return err
+		}
+		if err := s.seg.f.Sync(); err != nil {
+			return err
+		}
+		s.seg.size = size
+		return nil
+	}
 	if s.seg != nil {
 		_ = s.seg.f.Close()
 		s.seg = nil

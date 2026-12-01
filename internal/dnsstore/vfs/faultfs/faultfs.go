@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 
 	"dnshived/internal/dnsstore/vfs"
 )
@@ -41,6 +42,7 @@ type FS struct {
 	crashed  bool
 	syncs    int
 	failSync int
+	noSpace  bool
 }
 
 func New(seed int64) *FS {
@@ -68,6 +70,13 @@ func (f *FS) InjectSyncError(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncs, f.failSync = 0, n
+}
+
+// SetNoSpace makes every Preallocate fail with ENOSPC, like a full disk, until it is switched off.
+func (f *FS) SetNoSpace(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noSpace = on
 }
 
 func (f *FS) Crashed() bool {
@@ -401,6 +410,9 @@ func (h *file) Preallocate(size int64) error {
 	}
 	if crash, err := h.fs.tick(); err != nil || crash {
 		return ErrCrashed
+	}
+	if h.fs.noSpace {
+		return syscall.ENOSPC
 	}
 	if size > int64(len(h.n.vol)) {
 		h.n.vol = append(h.n.vol, make([]byte, int(size)-len(h.n.vol))...)
