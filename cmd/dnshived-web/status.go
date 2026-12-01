@@ -1076,6 +1076,8 @@ func planeHealthWhatInfo(what string) (soft bool, title string) {
 		return false, "This node's own DHCP gate state doesn't match what it last believed it set — a real, report-only drift signal worth investigating if it doesn't clear."
 	case "trunk_link_down":
 		return false, "This node's own physical trunk interface has lost carrier (cable unplugged, switch port down, ...) — every scope on that trunk has been force-closed immediately as a safety precaution. Clears automatically the moment the physical link comes back; if it doesn't, check the cable/switch port directly."
+	case "trunk_missing":
+		return false, "A trunk named in the cluster configuration has no interface on this node: either its mapping (for example trunk1 to ens19) is missing for this node, or the mapped interface does not exist. No scope on that trunk can be built here until it is fixed. The mapping of each node is shown in the topology view."
 	case "peer_mgmt_down":
 		return false, "Another core node's own mgmt/control-plane path is unreachable, but it's confirmed still alive via its own scope-VLAN address (dual-path reachability) — its management interface itself is likely down (cable, switch port, VM NIC), not the node as a whole. That node's own witness/quorum participation may already be degraded as a result; DHCP for its own scopes may already have failed over to a survivor. Clears automatically once its mgmt path is reachable again."
 	default:
@@ -1095,7 +1097,7 @@ func planeWarningBody(pw string) string {
 
 func isInterfaceWarning(pw string) bool {
 	body := planeWarningBody(pw)
-	return strings.HasPrefix(body, "trunk_link_down ") || strings.HasPrefix(body, "peer_mgmt_down ")
+	return strings.HasPrefix(body, "trunk_link_down ") || strings.HasPrefix(body, "trunk_missing ") || strings.HasPrefix(body, "peer_mgmt_down ")
 }
 
 func unreachableNodeNames(rows []statusRow, mgmtOnlyAddrs map[string]bool) []string {

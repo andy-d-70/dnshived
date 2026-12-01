@@ -44,7 +44,7 @@ func TestCheckTrunkLinkState_HealthyTrunkNoFinding(t *testing.T) {
 	}
 }
 
-func TestCheckTrunkLinkState_UnknownInterfaceSkipped(t *testing.T) {
+func TestCheckTrunkLinkState_UnknownInterfaceReportedNotDown(t *testing.T) {
 	scopes := testScopes("office")
 	sc := scopes["office"]
 	sc.Parent = "definitely-not-a-real-iface-xyz"
@@ -52,8 +52,11 @@ func TestCheckTrunkLinkState_UnknownInterfaceSkipped(t *testing.T) {
 	a := newTestAgent("", scopes)
 
 	found := a.checkTrunkLinkState()
-	if len(found) != 0 {
-		t.Errorf("checkTrunkLinkState() = %v, want no findings for a nonexistent interface (that's the \"interface\" finding's job)", found)
+	if len(found) != 1 || found[0].What != "trunk_missing" {
+		t.Errorf("checkTrunkLinkState() = %v, want one trunk_missing finding", found)
+	}
+	if a.isTrunkLinkDown("definitely-not-a-real-iface-xyz") {
+		t.Error("a nonexistent interface must not count as a link down")
 	}
 }
 

@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -251,6 +253,7 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 		parked[k] = v
 	}
 	inFile := map[string]bool{}
+	moved := map[string]int{}
 	for _, n := range names {
 		if len(want) > 0 && !want[n] {
 			continue
@@ -265,6 +268,10 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 			continue
 		}
 		sc := sanitizeScope(incoming[n])
+		if alias := aliasOf(out.Platform, sc.Parent); alias != "" {
+			moved[sc.Parent+" -> "+alias]++
+			sc.Parent = alias
+		}
 		old, had := parked[n]
 		switch {
 		case !had:
@@ -285,6 +292,9 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 			}
 		}
 	}
+	for _, m := range slices.Sorted(maps.Keys(moved)) {
+		gr.Notes = append(gr.Notes, fmt.Sprintf("interface %s for %d scope(s): this cluster names the interface by its alias", m, moved[m]))
+	}
 	if len(parked) == 0 {
 		parked = nil
 	}
@@ -292,6 +302,34 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 	if note := missingTrunksNote(out.Platform, parked, gr); note != "" {
 		gr.Notes = append(gr.Notes, note)
 	}
+}
+
+// aliasOf is the alias (trunk1, mgmt) that some core maps to the interface named parent, or "" when parent is
+// already one of the platform's names or no alias maps to it. It does not depend on the importing core's role, so
+// every core of a new cluster moves the same scopes.
+func aliasOf(p *config.Platform, parent string) string {
+	if p == nil || parent == "" || parent == p.Mgmt || slices.Contains(p.Workers, parent) {
+		return ""
+	}
+	roles := slices.Sorted(maps.Keys(p.WorkerOverrides))
+	for _, w := range p.Workers {
+		if !config.IsAlias(w) {
+			continue
+		}
+		for _, r := range roles {
+			if p.WorkerOverrides[r][w] == parent {
+				return w
+			}
+		}
+	}
+	if config.IsAlias(p.Mgmt) {
+		for _, r := range slices.Sorted(maps.Keys(p.MgmtOverrides)) {
+			if p.MgmtOverrides[r] == parent {
+				return p.Mgmt
+			}
+		}
+	}
+	return ""
 }
 
 // missingTrunksNote names the trunks the taken scopes sit on that this cluster's platform lacks:

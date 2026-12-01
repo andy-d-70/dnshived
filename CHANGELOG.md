@@ -60,10 +60,12 @@
 
 **Documentation**
 
+- Installation: a new section on interface aliases (`trunk1`, `trunk2`, `mgmt`): what they are, how a core maps them to its own interfaces, and where the mapping is shown.
 - Installation: a new section on preparing the trunk interfaces of a host: not managed by NetworkManager or a DHCP client, and reverse-path filtering off. Without it, a RHEL-family host (where both are the default) does not hear the other cores' beacons on its trunks ("TRUNK PATH: ... hears no beacon").
 
 **New features**
 
+- Interface aliases: a new cluster names its interfaces neutrally, `trunk1`, `trunk2`, ... for the trunks and `mgmt` for the management interface, in the order chosen in the setup wizard. Each core (and each probe host) maps these names to its own interface names (for example `trunk1` is `ens19` on one core and `eth1` on another), so scopes and settings never depend on the operating system's naming. The mapping is found at setup and when a core joins (the same broadcast match as before), shared through the configuration journal, and shown in the topology view (`trunk1 · ens19`). A core that cannot find the interface behind a name reports it ("trunk1 has no interface on this core") instead of skipping it silently. Existing clusters keep their interface names unchanged; the old names work like aliases. Scopes imported into a new cluster from an export file are moved to the matching alias.
 - The status (`/api/v1/status`) now names each core's operating system (`os`, for example `debian-13`) and which optional features it runs (`features`: configuration journal, DNS store, lease store, DNS feed, the cluster's own DHCP server, outage rules).
 - `reach_targets` can be set through the configuration API like every other setting (absent means unchanged).
 - Web interface: the footer shows each core's operating system (`OS debian-13 ×2 · centos-9`) and whether all cores run the same optional features (amber, naming the cores that differ, when they do not); point at a field for the details per core. Both fields are on by default and can be hidden, moved or resized like the others. To make room, each core's entry in the footer no longer shows its load (point at it, or turn on the "Load per core" field).

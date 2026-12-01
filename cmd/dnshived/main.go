@@ -145,6 +145,9 @@ func driftActionText(f agent.PlaneHealth) string {
 	if f.What == "lease_db_conflict" {
 		return "report only, never auto-resolved"
 	}
+	if f.What == "trunk_missing" {
+		return "report only: map the name to this core's interface"
+	}
 	if f.What == "trunk_link_down" {
 		return "every scope on this trunk force-closed until carrier returns"
 	}
