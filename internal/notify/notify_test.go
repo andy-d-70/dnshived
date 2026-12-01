@@ -211,7 +211,7 @@ func TestAlert_OneMessageForManyEvents(t *testing.T) {
 	}
 	am := Alert(ServiceDegraded, "c1", ev, time.UTC, "https://x")
 	subject, body := am.Subject(), am.Text(time.UTC)
-	if !strings.HasPrefix(subject, "[c1] Error: ") || !strings.Contains(body, "https://x") || strings.Count(body, "AGENT:UNSERVED") != 1 || !strings.Contains(body, "25x A scope is not being served") {
+	if !strings.HasPrefix(subject, "[c1] Error: ") || !strings.Contains(body, "https://x") || strings.Count(body, "AGENT:UNSERVED") != 1 || !strings.Contains(body, "25x A scope has no DHCP server") {
 		t.Errorf("%q\n%s", subject, body)
 	}
 }
@@ -290,7 +290,7 @@ func TestAlert_SaysItInPlainWords(t *testing.T) {
 	ev := []Event{{Time: time.Unix(1000, 0), Level: "WARNING", Prefix: "AGENT:DRIFT", Node: "core-2",
 		Message: "scope dante-099: gate_vrrp_coherence DHCP gate is open but VRRP state is BACKUP, not MASTER"}}
 	body := Alert(Warning, "c1", ev, time.UTC, "").Text(time.UTC)
-	for _, want := range []string{"What runs differs from what is configured", "does not hold the scope's address (VRRP state BACKUP, expected MASTER)", "on core-2", "Event      AGENT:DRIFT"} {
+	for _, want := range []string{"A core repaired a difference from the configuration", "does not hold the scope's address (VRRP state BACKUP, expected MASTER)", "on core-2", "Event      AGENT:DRIFT"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q in\n%s", want, body)
 		}
@@ -321,7 +321,7 @@ func TestRoutine_OKAndSummaryHeadline(t *testing.T) {
 	m := BuildSummary(Facts{Cluster: "c", From: now.Add(-24 * time.Hour), To: now, LeasesTotal: -1,
 		Nodes:    []NodeLine{{"core-1", true, "STABLE"}},
 		Routines: []Routine{{Name: "Backups", Verb: "written", Got: 19, Expected: 24}}}, time.UTC)
-	if !strings.Contains(m.Headline, "Warning: backups 19 of 24 written") || len(m.Details) != 0 {
+	if !strings.Contains(m.Headline, "not all as planned: backups 19 of 24 written") || len(m.Details) != 0 {
 		t.Errorf("%q", m.Headline)
 	}
 	m = BuildSummary(Facts{Cluster: "c", From: now.Add(-24 * time.Hour), To: now, LeasesTotal: -1,
@@ -336,10 +336,77 @@ func TestAlert_BackupIsOneStraightLine(t *testing.T) {
 	ev := []Event{{Time: time.Unix(1000, 0), Level: "INFO", Prefix: "AGENT:BACKUP", Node: "core-3",
 		Message: "automated backup written: backup-1.enc, 48.2 KB, on 3 of 3 cores, checked"}}
 	m := Alert(Info, "c1", ev, time.UTC, "")
-	if m.Headline != "Notify: Backup written" || m.Subject() != "[c1] Notify: Backup written" {
+	if m.Headline != "Backup written on core-3. For your information. Nothing to do." || m.Subject() != "[c1] Notify: Backup written" {
 		t.Errorf("%q %q", m.Headline, m.Subject())
 	}
 	if len(m.Details) != 1 || m.Details[0].Title != "Backup written: backup-1.enc, 48.2 KB, on 3 of 3 cores, checked" || len(m.Details[0].Rows) != 0 {
 		t.Errorf("%+v", m.Details)
+	}
+}
+
+func TestLevel_FollowsWhatTheMessageSays(t *testing.T) {
+	now := time.Unix(100000, 0)
+	nodes := []NodeLine{{"core-1", true, "STABLE"}}
+	clear := BuildSummary(Facts{Cluster: "c", From: now.Add(-time.Hour), To: now, LeasesTotal: -1, Nodes: nodes}, time.UTC)
+	warn := BuildSummary(Facts{Cluster: "c", From: now.Add(-time.Hour), To: now, LeasesTotal: -1, Nodes: nodes,
+		Events: []Event{{Time: now, Level: "WARNING", Prefix: "AGENT:DRIFT", Message: "x"}}}, time.UTC)
+	bad := BuildSummary(Facts{Cluster: "c", From: now.Add(-time.Hour), To: now, LeasesTotal: -1, Nodes: nodes,
+		Events: []Event{{Time: now, Level: "WARNING", Prefix: "PROBE:DHCP_FAIL", Message: "x"}}}, time.UTC)
+	if clear.Level != LevelOK || warn.Level != LevelWarn || bad.Level != LevelAlarm {
+		t.Errorf("summary levels: clear %q, warning %q, problem %q", clear.Level, warn.Level, bad.Level)
+	}
+	if a := Alert(Warning, "c", nil, time.UTC, ""); a.Level != LevelWarn {
+		t.Errorf("warning alert level %q", a.Level)
+	}
+	if a := Alert(NodeLost, "c", nil, time.UTC, ""); a.Level != LevelAlarm {
+		t.Errorf("node lost alert level %q", a.Level)
+	}
+}
+
+func TestClassifyEvent_WeighsWhatHappened(t *testing.T) {
+	cases := []struct {
+		level, prefix, msg string
+		want               Impact
+	}{
+		{"WARNING", "PROBE:DHCP_FAIL", "office: no offer", ServiceDegraded},
+		{"WARNING", "PROBE:DNS_FAIL", "x", ServiceDegraded},
+		{"INFO", "PROBE:DHCP_OK", "office", Info},
+		{"WARN", "OUTAGE", "scopes are held: journal behind", ServiceDegraded},
+		{"WARN", "OUTAGE", "this node is held: not agreed", Warning},
+		{"WARNING", "DESIRED:SPLIT", "differs", Warning},
+		{"INFO", "DESIRED:SPLIT", "agrees again", Info},
+		{"WARNING", "AGENT:DECOMMISSION", "scope lab-7 removed from config — infrastructure torn down", Info},
+		{"WARNING", "AGENT:DECOMMISSION", "failed to persist known-scopes.json: disk", Warning},
+		{"ERROR", "DNSMASQ", "office: no address range available", ServiceDegraded},
+	}
+	for _, c := range cases {
+		if got := ClassifyEvent(c.level, c.prefix, c.msg); got != c.want {
+			t.Errorf("%s %s %q: %v, want %v", c.level, c.prefix, c.msg, got, c.want)
+		}
+	}
+	for _, p := range []string{"FSM:EPOCH", "DESIRED:GEN", "FENCING:ADVANCE"} {
+		if !Quiet(p) {
+			t.Errorf("%s is bookkeeping and must stay quiet", p)
+		}
+	}
+	if Quiet("AGENT:DRIFT") {
+		t.Error("drift is not bookkeeping")
+	}
+}
+
+func TestSummary_QuietEventsAreNotCounted(t *testing.T) {
+	now := time.Unix(100000, 0)
+	m := BuildSummary(Facts{Cluster: "c", From: now.Add(-time.Hour), To: now, LeasesTotal: -1, Nodes: []NodeLine{{"core-1", true, "STABLE"}},
+		Events: []Event{{Time: now, Level: "INFO", Prefix: "FSM:EPOCH", Message: "epoch advanced to 9"}}}, time.UTC)
+	if !strings.Contains(m.Text(time.UTC), "Events                 none") {
+		t.Errorf("bookkeeping counted:\n%s", m.Text(time.UTC))
+	}
+}
+
+func TestAlert_FailedBackupSaysSo(t *testing.T) {
+	ev := []Event{{Time: time.Unix(1000, 0), Level: "WARNING", Prefix: "AGENT:BACKUP", Node: "core-1", Message: "automated backup failed: disk full"}}
+	m := Alert(Warning, "c1", ev, time.UTC, "")
+	if m.Title != "A backup failed" || !strings.Contains(m.Text(time.UTC), "automated backup failed: disk full") {
+		t.Errorf("%q\n%s", m.Title, m.Text(time.UTC))
 	}
 }

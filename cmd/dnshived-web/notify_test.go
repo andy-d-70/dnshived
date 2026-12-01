@@ -112,12 +112,12 @@ func TestNotifyTick_NodeLossIsOneMessageAndRecoveryToo(t *testing.T) {
 	r.rows[1].FetchError = "down"
 	r.deps.tick()
 	r.deps.tick()
-	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Node lost") {
+	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Error: core-2 not reachable") {
 		t.Fatalf("one loss goes to both destinations of impact 2, once: %+v", r.sent)
 	}
 	r.rows[2].FetchError = "down"
 	r.deps.tick()
-	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "Cluster at risk") {
+	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "cluster at risk") {
 		t.Fatalf("two lost is impact 1: %q", got)
 	}
 	r.sent = nil
@@ -436,7 +436,7 @@ func TestNotifyTick_SummaryCountsTheRoutineBackups(t *testing.T) {
 
 func TestLossHeadline(t *testing.T) {
 	got := lossHeadline(notify.ClusterAtRisk, "core-3", 1, 2)
-	if !strings.Contains(got, "core-3 not reachable, 1 of 2 cores answer") || !strings.Contains(got, "Fewer than a majority") || strings.Contains(got, "DHCP") {
+	if !strings.Contains(got, "core-3 not reachable") || !strings.Contains(got, "Only 1 of 2 cores answer, no majority") || strings.Contains(got, "DHCP") {
 		t.Errorf("at-risk headline = %q", got)
 	}
 	if strings.Contains(got, "Two or more") {

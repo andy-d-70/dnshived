@@ -275,7 +275,10 @@ func (d notifyDeps) deliverAlarm(s notify.Settings, reason string, dests []notif
 func (d notifyDeps) sendAlerts(s notify.Settings, events []notify.Event) {
 	by := map[notify.Impact][]notify.Event{}
 	for _, e := range events {
-		i := notify.Classify(e.Level, e.Prefix)
+		if notify.Quiet(e.Prefix) {
+			continue
+		}
+		i := notify.ClassifyEvent(e.Level, e.Prefix, e.Message)
 		by[i] = append(by[i], e)
 	}
 	for _, i := range notify.Impacts {
@@ -292,15 +295,18 @@ func lossMessage(i notify.Impact, isLoss bool, cluster, link string, lost []stri
 	at := now.In(loc).Format("2006-01-02 15:04:05 MST")
 	m := notify.Message{Cluster: cluster, At: now, Link: link}
 	if !isLoss {
-		m.Class = notify.ClassNotify
-		m.Title = "all cores reachable again"
-		m.Headline = "Every core answers again."
+		m.Class, m.Level = notify.ClassNotify, notify.LevelOK
+		m.Title = "all cores answer again"
+		m.Headline = fmt.Sprintf("All %d cores answer again.", total)
 		m.Details = []notify.Detail{{Rows: []notify.Fact{{Label: "Since", Value: at}}}}
 		return m
 	}
 	names := strings.Join(lost, ", ")
-	m.Class = notify.ClassOf(i)
-	m.Title = fmt.Sprintf("%s: %s", i, names)
+	m.Class, m.Level = notify.ClassOf(i), notify.LevelOf(i)
+	m.Title = fmt.Sprintf("%s not reachable", names)
+	if i == notify.ClusterAtRisk {
+		m.Title += ", cluster at risk"
+	}
 	m.Headline = lossHeadline(i, names, total-len(lost), total)
 	m.Details = []notify.Detail{{Rows: []notify.Fact{
 		{Label: "Not reachable", Value: names},
@@ -312,11 +318,10 @@ func lossMessage(i notify.Impact, isLoss bool, cluster, link string, lost []stri
 
 // lossHeadline says which cores are gone and how many of the cluster's cores still answer.
 func lossHeadline(i notify.Impact, names string, reachable, total int) string {
-	head := fmt.Sprintf("%s: %s not reachable, %d of %d cores answer.", i, names, reachable, total)
 	if i == notify.ClusterAtRisk {
-		return head + " Fewer than a majority answer."
+		return fmt.Sprintf("%s not reachable. Only %d of %d cores answer, no majority: the cluster cannot make changes and may stop serving.", names, reachable, total)
 	}
-	return head
+	return fmt.Sprintf("%s not reachable. %d of %d cores answer and carry DHCP and DNS.", names, reachable, total)
 }
 
 // clusterCoreCount is the number of cores in the cluster as the answering cores see it (their peers plus
