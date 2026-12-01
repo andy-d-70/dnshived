@@ -6,6 +6,7 @@ package main
 import (
 	"net"
 	"testing"
+	"time"
 )
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
@@ -117,5 +118,36 @@ func TestReadLinkAttr_RefusesPathTricks(t *testing.T) {
 		if _, ok := readLinkAttr(name, "flags"); ok {
 			t.Errorf("readLinkAttr(%q) succeeded, want refused", name)
 		}
+	}
+}
+
+func TestHostAddrs_ReusedUntilAnIPCommandOrExpiry(t *testing.T) {
+	old := takeHostAddrs
+	t.Cleanup(func() { takeHostAddrs = old; addrSnap.drop() })
+	addrSnap.drop()
+	calls := 0
+	takeHostAddrs = func() (map[int][]net.Addr, error) { calls++; return map[int][]net.Addr{}, nil }
+
+	for range 20 {
+		if _, err := hostAddrs(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("20 lookups took %d kernel dumps, want 1", calls)
+	}
+	if err := run("ip", "-V"); err != nil {
+		t.Skipf("ip not usable here: %v", err)
+	}
+	hostAddrs()
+	if calls != 2 {
+		t.Errorf("after an ip command the next lookup must read the kernel again, dumps = %d", calls)
+	}
+	addrSnap.mu.Lock()
+	addrSnap.at = time.Now().Add(-addrSnapTTL - time.Second)
+	addrSnap.mu.Unlock()
+	hostAddrs()
+	if calls != 3 {
+		t.Errorf("an expired listing must be read again, dumps = %d", calls)
 	}
 }
