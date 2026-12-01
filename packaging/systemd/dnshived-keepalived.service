@@ -12,6 +12,8 @@ ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=2s
+# About two open files per scope (VRRP sockets); the default 1024 ran out at about 500 scopes.
+LimitNOFILE=65536
 
 # Root, but only the capabilities VRRP and the VIPs need. No
 # NoNewPrivileges: under SELinux it blocks the transition to keepalived_t.
