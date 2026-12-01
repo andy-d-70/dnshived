@@ -4,6 +4,7 @@
 
 **Bug fixes**
 
+- Probe host with many scopes: every check of a scope interface (whether it exists, its MAC address) read all interfaces of the host, so the probe host's work grew with the square of the number of scopes (130 % CPU at 610 scopes, far behind in its sweep). It now reads just the one interface.
 - DNS relay with many scopes: it looked up each of its interfaces on its own, and each lookup read all interfaces of the host, so starting or reloading it took 83 seconds at 610 scopes. Meanwhile the daemon took the slow start for a failed restart and restarted it again, so the DNS relay never finished starting and DNS was down on every scope. The DNS relay now reads the interfaces once per start or reload, and the daemon waits while the DNS relay is still starting or stopping instead of restarting it.
 - Overview: while the page loaded, the Arrange button showed for a moment at the size of the heading and pushed the whole page down, because its style came at the very end of the page. The style now comes before the heading.
 - Hosts page with many scopes: each core looked up every scope's interface and its addresses one by one (each lookup read all interfaces of the host) and read the whole ARP table once per scope, so the page took 20 to 60 seconds at 866 scopes. A request now reads the interfaces once and the ARP table once. On a core whose interfaces have other names than in the configuration (for example eth1 for ens19), the page also showed no neighbours for that core's scopes; it now uses the core's own names.
