@@ -88,7 +88,7 @@ func TestCheck_Collisions(t *testing.T) {
 		fix  FixKind
 	}{
 		{"vlan on the same parent", scope("ens19", 10, 33, "192.168.33.254/24"), KindVLAN, SevError, FixVLAN},
-		{"vrrp id", scope("ens19", 33, 10, "192.168.33.254/24"), KindVRRPID, SevError, FixVRRPID},
+		{"vrrp id", scope("ens20", 10, 10, "192.168.33.254/24"), KindVRRPID, SevError, FixVRRPID},
 		{"vip subnet overlap", scope("ens19", 33, 33, "192.168.10.1/25"), KindVIPOverlap, SevError, FixNetwork},
 		{"same vip address", scope("ens19", 33, 33, "192.168.10.254/24"), KindVIPOverlap, SevError, FixNetwork},
 		{"unknown parent", scope("ens99", 33, 33, "192.168.33.254/24"), KindParent, SevError, FixParent},
@@ -147,7 +147,7 @@ func TestCheck_CandidatesCollideWithEachOther(t *testing.T) {
 	in := map[string]config.ScopeConfig{
 		"a": scope("ens19", 40, 40, "192.168.40.254/24"),
 		"b": scope("ens19", 40, 41, "192.168.41.254/24"),
-		"c": scope("ens20", 42, 40, "192.168.40.1/24"),
+		"c": scope("ens20", 40, 40, "192.168.40.1/24"),
 	}
 	got := Check(baseCtx(), in)
 	byName := map[string]Result{}
@@ -158,7 +158,7 @@ func TestCheck_CandidatesCollideWithEachOther(t *testing.T) {
 		t.Errorf("a/b vlan clash other = %q", c.Other)
 	}
 	if !has(byName["a"], KindVRRPID) || !has(byName["c"], KindVRRPID) {
-		t.Error("a and c share VRRP ID 40")
+		t.Error("a and c share VRRP ID 40 on VLAN 40")
 	}
 	if !has(byName["a"], KindVIPOverlap) || !has(byName["c"], KindVIPOverlap) || has(byName["b"], KindVIPOverlap) {
 		t.Error("a and c overlap, b does not")
@@ -406,5 +406,31 @@ func TestCheck_ANetworkThatFillsItsBlockOffersOnlySkip(t *testing.T) {
 	c := find(t, r, KindVIPOverlap)
 	if len(c.Fixes) != 1 || c.Fixes[0].Kind != FixSkip {
 		t.Errorf("fixes = %+v: there is no other /16 in 192.168.0.0/16", c.Fixes)
+	}
+}
+
+func TestCheck_VRRPIDMayRepeatOnAnotherVLAN(t *testing.T) {
+	got := Check(baseCtx(), map[string]config.ScopeConfig{"new": scope("ens19", 33, 10, "192.168.33.254/24")})
+	if len(got) != 1 || has(got[0], KindVRRPID) {
+		t.Errorf("VRRP ID 10 on VLAN 33 (office has it on VLAN 10) must not collide: %+v", got)
+	}
+}
+
+func TestFreeVRRP_FallsBackToTheVLANWhenTheClusterIsFull(t *testing.T) {
+	existing := map[string]config.ScopeConfig{}
+	for id := 1; id <= 255; id++ {
+		if id == 60 {
+			continue
+		}
+		existing[fmt.Sprintf("s%d", id)] = scope("ens19", 1000+id, id, fmt.Sprintf("10.%d.%d.254/24", id/250, id%250))
+	}
+	var all []peer
+	for n, sc := range existing {
+		all = append(all, peer{name: n, sc: sc})
+	}
+	u := newUsage(Context{Existing: existing, MgmtVRRPID: 60}, all)
+	id, ok := u.freeVRRP(1, 1001)
+	if !ok || id == 1 || id == 60 {
+		t.Errorf("freeVRRP on VLAN 1001 = %d,%v, want an ID other than 1 (used there) and 60 (management)", id, ok)
 	}
 }

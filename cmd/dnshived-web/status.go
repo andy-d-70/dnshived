@@ -1076,6 +1076,8 @@ func planeHealthWhatInfo(what string) (soft bool, title string) {
 		return false, "This node's own DHCP gate state doesn't match what it last believed it set — a real, report-only drift signal worth investigating if it doesn't clear."
 	case "trunk_link_down":
 		return false, "This node's own physical trunk interface has lost carrier (cable unplugged, switch port down, ...) — every scope on that trunk has been force-closed immediately as a safety precaution. Clears automatically the moment the physical link comes back; if it doesn't, check the cable/switch port directly."
+	case "neighbour_table":
+		return false, "The kernel's ARP table on this node is nearly full or too small for the number of scopes. Each scope needs an entry for every other core and the probe host; when the table is full, VRRP messages between the cores fail and clients may not be reached. Raise net.ipv4.neigh.default.gc_thresh1/2/3 on this host as described in the installation guide."
 	case "trunk_missing":
 		return false, "A trunk named in the cluster configuration has no interface on this node: either its mapping (for example trunk1 to ens19) is missing for this node, or the mapped interface does not exist. No scope on that trunk can be built here until it is fixed. The mapping of each node is shown in the topology view."
 	case "peer_mgmt_down":

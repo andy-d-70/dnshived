@@ -221,7 +221,7 @@ func checkOne(ctx Context, used *usage, all []peer, name string, sc config.Scope
 		add(Collision{Kind: KindVLAN, Severity: SevError, Detail: fmt.Sprintf("vlan_id %d is outside 2-4094", sc.VLANID), Fixes: used.vlanFixes(sc.Parent, sc.VLANID, skip)})
 	}
 	if sc.VRRPID < 1 || sc.VRRPID > 255 {
-		add(Collision{Kind: KindVRRPID, Severity: SevError, Detail: fmt.Sprintf("vrrp_id %d is outside 1-255", sc.VRRPID), Fixes: used.vrrpFixes(sc.VRRPID, skip)})
+		add(Collision{Kind: KindVRRPID, Severity: SevError, Detail: fmt.Sprintf("vrrp_id %d is outside 1-255", sc.VRRPID), Fixes: used.vrrpFixes(sc.VRRPID, sc.VLANID, skip)})
 	}
 	switch sc.PreferredWorker {
 	case config.RoleCore1, config.RoleCore2, config.RoleCore3:
@@ -233,7 +233,7 @@ func checkOne(ctx Context, used *usage, all []peer, name string, sc config.Scope
 		add(Collision{Kind: KindPreferredWorker, Severity: SevError, Detail: fmt.Sprintf("preferred_worker %q is not core-1, core-2 or core-3", sc.PreferredWorker), Fixes: append(fixes, skip)})
 	}
 	if ctx.MgmtVRRPID != 0 && sc.VRRPID == ctx.MgmtVRRPID {
-		add(Collision{Kind: KindVRRPID, Severity: SevError, Other: "management VIP", Detail: fmt.Sprintf("vrrp_id %d is used by the management VIP", sc.VRRPID), Fixes: used.vrrpFixes(sc.VRRPID, skip)})
+		add(Collision{Kind: KindVRRPID, Severity: SevError, Other: "management VIP", Detail: fmt.Sprintf("vrrp_id %d is used by the management VIP", sc.VRRPID), Fixes: used.vrrpFixes(sc.VRRPID, sc.VLANID, skip)})
 	}
 
 	me := parseVIP(sc.VIP)
@@ -251,8 +251,8 @@ func checkOne(ctx Context, used *usage, all []peer, name string, sc config.Scope
 		if sc.Parent != "" && p.sc.Parent == sc.Parent && p.sc.VLANID == sc.VLANID {
 			add(Collision{Kind: KindVLAN, Severity: SevError, Other: p.name, Detail: fmt.Sprintf("vlan_id %d on %q is already used by scope %q", sc.VLANID, sc.Parent, p.name), Fixes: used.vlanFixes(sc.Parent, sc.VLANID, skip)})
 		}
-		if p.sc.VRRPID == sc.VRRPID && sc.VRRPID != 0 {
-			add(Collision{Kind: KindVRRPID, Severity: SevError, Other: p.name, Detail: fmt.Sprintf("vrrp_id %d is already used by scope %q", sc.VRRPID, p.name), Fixes: used.vrrpFixes(sc.VRRPID, skip)})
+		if p.sc.VRRPID == sc.VRRPID && sc.VRRPID != 0 && p.sc.VLANID == sc.VLANID {
+			add(Collision{Kind: KindVRRPID, Severity: SevError, Other: p.name, Detail: fmt.Sprintf("vrrp_id %d is already used by scope %q on the same VLAN", sc.VRRPID, p.name), Fixes: used.vrrpFixes(sc.VRRPID, sc.VLANID, skip)})
 		}
 		vipClash := false
 		if other := parseVIP(p.sc.VIP); me.ok && other.ok && overlaps(me.subnet, other.subnet) {

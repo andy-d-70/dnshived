@@ -2808,6 +2808,7 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 	}
 
 	found = append(found, a.checkTrunkLinkState()...)
+	found = append(found, a.checkNeighbourTable()...)
 	found = append(found, a.checkPeerMgmtHealth()...)
 	found = append(found, a.checkOrphans()...)
 
@@ -2937,6 +2938,44 @@ func (a *Agent) RestoreTrunkReliability(entries map[string]reliability.Entry) {
 // disabled).
 // readCarrierFor is readCarrier; tests replace it.
 var readCarrierFor = readCarrier
+
+// neighbourTableFor reads the IPv4 neighbour (ARP) table's entry count and its hard limit; ok is false when either
+// cannot be read.
+var neighbourTableFor = func() (entries, limit int, ok bool) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/neigh/default/gc_thresh3")
+	if err != nil {
+		return 0, 0, false
+	}
+	limit, err = strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return 0, 0, false
+	}
+	arp, err := os.ReadFile("/proc/net/arp")
+	if err != nil {
+		return 0, 0, false
+	}
+	return max(bytes.Count(arp, []byte{'\n'})-1, 0), limit, true
+}
+
+// neighboursPerScope is what one scope costs in the ARP table: the two other cores and the probe host.
+const neighboursPerScope = 3
+
+// checkNeighbourTable reports an ARP table that is close to its limit, or too small for this many scopes. When it is
+// full the kernel drops new entries: VRRP messages to the other cores fail and clients may not be reached.
+func (a *Agent) checkNeighbourTable() []PlaneHealth {
+	entries, limit, ok := neighbourTableFor()
+	if !ok || limit <= 0 {
+		return nil
+	}
+	scopes := a.scopeCount()
+	need := neighboursPerScope*scopes + 64
+	if entries*10 < limit*9 && need <= limit {
+		return nil
+	}
+	return []PlaneHealth{{Scope: "arp", What: "neighbour_table", Detail: fmt.Sprintf(
+		"ARP table holds %d of at most %d entries (net.ipv4.neigh.default.gc_thresh3); %d scopes need about %d plus the clients: raise the limit (docs/INSTALL.md)",
+		entries, limit, scopes, need)}}
+}
 
 var interfaceExistsFor = func(iface string) bool {
 	_, err := os.Stat(filepath.Join("/sys/class/net", iface))

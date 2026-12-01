@@ -363,6 +363,29 @@ func freeVRRPIDs(used map[int]bool) []string {
 	return free
 }
 
+// wizardVRRPIDs lists the IDs free in the whole cluster first, then those only free on vlan (an ID has to be unique
+// per VLAN; reusing one is accepted once every core runs a version with that rule).
+func wizardVRRPIDs(c config.Cluster, vlan string) []string {
+	out := freeVRRPIDs(usedVRRPIDsSet(c))
+	v, err := strconv.Atoi(vlan)
+	if err != nil {
+		return out
+	}
+	global := usedVRRPIDsSet(c)
+	onVLAN := map[int]bool{}
+	for _, sc := range c.Scopes {
+		if sc.VLANID == v {
+			onVLAN[sc.VRRPID] = true
+		}
+	}
+	for id := 1; id <= 255; id++ {
+		if global[id] && !onVLAN[id] && (c.MgmtVIP == nil || id != c.MgmtVIP.VRRPID) {
+			out = append(out, strconv.Itoa(id))
+		}
+	}
+	return out
+}
+
 func freeVLANIDs(used map[int]bool) []string {
 	free := make([]string, 0, 4094)
 	if !used[0] {
@@ -418,7 +441,6 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			Step: 1, IPPattern: ipPattern, IPCIDRPattern: ipCIDRPattern, GatewayPattern: ipGatewayPattern,
 			VLANIDOptions:      freeVLANIDs(usedVLANIDsSet(c, effectiveParent)),
 			OtherSubnetsAttr:   otherScopeSubnetsAttr(c.Scopes, ""),
-			VRRPIDOptions:      freeVRRPIDs(usedVRRPIDsSet(c)),
 			DHCPTemplates:      buildTemplateRows(store.ByKind(TemplateKindDHCP)),
 			DNSTemplates:       buildTemplateRows(store.ByKind(TemplateKindDNS)),
 			ClientDNSTemplates: buildTemplateRows(store.ByKind(TemplateKindClientDNS)),
@@ -452,6 +474,7 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			if len(data.VLANIDOptions) > 0 {
 				data.VLANID = data.VLANIDOptions[0]
 			}
+			data.VRRPIDOptions = wizardVRRPIDs(c, data.VLANID)
 			if len(data.VRRPIDOptions) > 0 {
 				data.VRRPID = data.VRRPIDOptions[0]
 			}
@@ -467,6 +490,7 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 		posted := wizardFieldsFromForm(r.PostForm)
 		data.Name, data.Color = posted.Name, posted.Color
 		data.Parent, data.VLANID, data.VRRPID = posted.Parent, posted.VLANID, posted.VRRPID
+		data.VRRPIDOptions = wizardVRRPIDs(c, posted.VLANID)
 		data.Subnet = posted.Subnet
 		data.VIP, data.NodeIP = posted.VIP, posted.NodeIP
 		data.Gateway, data.DHCPStart, data.DHCPEnd = posted.Gateway, posted.DHCPStart, posted.DHCPEnd
