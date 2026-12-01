@@ -5,6 +5,7 @@ package desired
 
 import (
 	"dnshived/internal/loglevel"
+	"slices"
 	"sync"
 	"time"
 
@@ -28,6 +29,9 @@ type Engine struct {
 	wasCore2Alive  bool
 	wasCore3Alive  bool
 	rebalanceDelay time.Duration
+
+	// seeded is set once the engine took the cluster's assignment (Seed).
+	seeded bool
 
 	trunkDownSince   map[string]time.Time
 	trunkGracePeriod time.Duration
@@ -274,6 +278,32 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 	}
 
 	return e.current
+}
+
+// Seed gives an engine that has never been authoritative the cluster's current owners, so a restarted core keeps
+// the scopes it served (stickiness within the unserved grace) instead of computing a map from nothing that hands
+// them to their preferred cores. It acts once and never after the engine was authoritative.
+func (e *Engine) Seed(owners map[string]string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.seeded || e.current.Authoritative || len(owners) == 0 {
+		return false
+	}
+	e.seeded = true
+	known := make(map[string]string, len(e.current.Assignments))
+	for _, a := range e.current.Assignments {
+		known[a.Scope] = a.Owner
+	}
+	out := make([]Assignment, 0, len(e.scopes))
+	for _, sd := range e.scopes {
+		owner := owners[sd.Name]
+		if !slices.Contains(coreRoleOrder, owner) {
+			owner = known[sd.Name]
+		}
+		out = append(out, Assignment{Scope: sd.Name, Owner: owner})
+	}
+	e.current.Assignments = out
+	return true
 }
 
 // Snapshot returns a copy of the current desired-state map.

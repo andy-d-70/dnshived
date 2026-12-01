@@ -25,10 +25,12 @@ type Status struct {
 	SubState      string `json:"sub_state"`                 // "running", "dead", "exited", ...
 	UnitFileState string `json:"unit_file_state,omitempty"` // "enabled", "disabled", "static", ...
 	UptimeSec     int64  `json:"uptime_seconds,omitempty"`
-	Version       string `json:"version,omitempty"`
-	Error         string `json:"error,omitempty"`
-	PID           int    `json:"pid,omitempty"`
-	User          string `json:"user,omitempty"`
+	// ActiveSince is when the unit last became active (to about 10 ms), zero when unknown.
+	ActiveSince time.Time `json:"-"`
+	Version     string    `json:"version,omitempty"`
+	Error       string    `json:"error,omitempty"`
+	PID         int       `json:"pid,omitempty"`
+	User        string    `json:"user,omitempty"`
 	// ActiveCount/TotalCount are set only on the single synthetic "dnsmasq"
 	// aggregate entry (cmd/dnshived's /api/v1/daemons handler).
 	ActiveCount int `json:"active_count,omitempty"`
@@ -58,7 +60,7 @@ func Query(unit, versionBin string) Status {
 	if s.ActiveState == "active" {
 		if usec, err := strconv.ParseInt(props["ActiveEnterTimestampMonotonic"], 10, 64); err == nil {
 			if boot, err := readBootUptime(); err == nil {
-				s.UptimeSec = uptimeSeconds(usec, boot)
+				s.UptimeSec, s.ActiveSince = uptimeSeconds(usec, boot), activeSince(usec, boot)
 			}
 		}
 	}
@@ -108,7 +110,7 @@ func QueryMany(units []string) map[string]Status {
 		}
 		if s.ActiveState == "active" && bootErr == nil {
 			if usec, perr := strconv.ParseInt(props["ActiveEnterTimestampMonotonic"], 10, 64); perr == nil {
-				s.UptimeSec = uptimeSeconds(usec, boot)
+				s.UptimeSec, s.ActiveSince = uptimeSeconds(usec, boot), activeSince(usec, boot)
 			}
 		}
 		s.PID, s.User = processIdentity(props["MainPID"])
@@ -145,7 +147,7 @@ func QueryActiveGlob(pattern string) map[string]Status {
 		}
 		if s.ActiveState == "active" && bootErr == nil {
 			if usec, perr := strconv.ParseInt(props["ActiveEnterTimestampMonotonic"], 10, 64); perr == nil {
-				s.UptimeSec = uptimeSeconds(usec, boot)
+				s.UptimeSec, s.ActiveSince = uptimeSeconds(usec, boot), activeSince(usec, boot)
 			}
 		}
 		s.PID, s.User = processIdentity(props["MainPID"])
@@ -166,6 +168,18 @@ func parseShow(out string) map[string]string {
 		props[key] = value
 	}
 	return props
+}
+
+// activeSince is the wall-clock time a unit became active, from its monotonic activation stamp and the boot uptime.
+func activeSince(activeMonotonicUsec int64, bootUptimeSec float64) time.Time {
+	if activeMonotonicUsec <= 0 {
+		return time.Time{}
+	}
+	elapsed := bootUptimeSec - float64(activeMonotonicUsec)/1e6
+	if elapsed < 0 {
+		return time.Time{}
+	}
+	return time.Now().Add(-time.Duration(elapsed * float64(time.Second)))
 }
 
 func uptimeSeconds(activeMonotonicUsec int64, bootUptimeSec float64) int64 {

@@ -1386,3 +1386,24 @@ func TestObserver_ObserveMgmtBeacon_RoleWithoutMemberHasNoPath(t *testing.T) {
 		t.Error("the mgmt path of a role that left stays listed as failed")
 	}
 }
+
+// A core that has just restarted answers before it reaches STABLE; it keeps counting as alive for restartGrace so it
+// keeps its scopes, then a missing quorum claim counts again.
+func TestCoreRoleLiveness_JustRestartedPeerIsNotJudgedYet(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+	fresh := &PeerState{Addr: "peer-core2", Reachable: true, Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: false, Incarnation: 7}}
+	fresh.incarnationSince = time.Now().Unix()
+	o.SetPeerForTest("peer-core2", fresh)
+	old := &PeerState{Addr: "peer-core3", Reachable: true, Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: false, Incarnation: 3}}
+	old.incarnationSince = time.Now().Add(-restartGrace - time.Second).Unix()
+	o.SetPeerForTest("peer-core3", old)
+
+	_, core2, core3 := o.CoreRoleLiveness()
+	if !core2 {
+		t.Error("a just restarted peer without quorum yet must still count as alive")
+	}
+	if core3 {
+		t.Error("a peer without quorum past the restart grace must not count")
+	}
+}

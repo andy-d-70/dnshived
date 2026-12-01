@@ -1645,6 +1645,7 @@ type reconcileLoop struct {
 	hashFor      *config.Cluster
 	hash, hashV2 string
 	lastHoldKey  string
+	seedDone     bool
 }
 
 // configHashes returns cur's two content hashes, recomputed only when the live
@@ -1687,6 +1688,21 @@ func (rl *reconcileLoop) once(reason string) {
 		rl.machine.FloorToken(rl.watermark.Current())
 	}
 
+	if !rl.seedDone {
+		if rl.engine.Snapshot().Authoritative {
+			rl.seedDone = true
+		} else if owners, from, gen, ok := seedSource(rl.observer.PeerDesiredMaps()); ok && rl.engine.Seed(owners) {
+			rl.seedDone = true
+			var mine []string
+			for scope, owner := range owners {
+				if owner == rl.role {
+					mine = append(mine, scope)
+				}
+			}
+			rl.ag.AllowReclaim(mine)
+			loglevel.Infof("[DESIRED:SEED] took the cluster's assignment of %d scope(s) from %s (generation %d) before computing its own; %d of them were this core's", len(owners), from, gen, len(mine))
+		}
+	}
 	core1Alive, core2Alive, core3Alive := rl.observer.CoreRoleLiveness()
 	observedServing := rl.collectObservedServing()
 	desiredMap := rl.engine.Reconcile(st, desired.WorkerLiveness{
@@ -1760,6 +1776,21 @@ func (rl *reconcileLoop) once(reason string) {
 	rl.observer.UpdateServing(newServing)
 	rl.observer.UpdateTrunkHealth(rl.ag.TrunkHealth())
 	rl.observer.UpdateTrunkScore(rl.ag.LocalTrunkScores())
+}
+
+// seedSource picks the cluster's current assignment from the peers: the authoritative announced map with the
+// highest generation (ties: the first role in name order).
+func seedSource(peers []cluster.PeerDesired) (owners map[string]string, from string, gen uint64, ok bool) {
+	sort.Slice(peers, func(i, j int) bool { return peers[i].Role < peers[j].Role })
+	for _, p := range peers {
+		if !p.Authoritative || len(p.Owners) == 0 {
+			continue
+		}
+		if !ok || p.Generation > gen {
+			owners, from, gen, ok = p.Owners, p.Role, p.Generation, true
+		}
+	}
+	return owners, from, gen, ok
 }
 
 func (rl *reconcileLoop) compareDesiredMaps(m desired.Map, owners map[string]string) {
