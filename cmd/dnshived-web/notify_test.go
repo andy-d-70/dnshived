@@ -479,3 +479,75 @@ func TestIsSender_AReplacedCoreThatCameBackDoesNotSend(t *testing.T) {
 		t.Error("a core that is the only one answering still sends")
 	}
 }
+
+func scopeRig(t *testing.T) *notifyRig {
+	t.Helper()
+	s := notifySettings()
+	s.Matrix["5"] = []string{"a"}
+	r := newNotifyRig(t, s, "core-1")
+	for i := range r.rows {
+		r.rows[i].Node.Addr = r.rows[i].Node.Name + ":9443"
+	}
+	for i := range r.rows {
+		for j := range r.rows {
+			if i != j {
+				r.rows[i].Status.PeersVisible = append(r.rows[i].Status.PeersVisible, r.rows[j].Node.Addr)
+			}
+		}
+		r.rows[i].Status.Role = r.rows[i].Node.Name
+		r.rows[i].Status.ConfiguredScopes = []string{"office", "lab", "old"}
+		r.rows[i].Status.DisabledScopes = []string{"old"}
+	}
+	r.rows[0].Status.Serving = []string{"office"}
+	r.rows[1].Status.Serving = []string{"lab"}
+	return r
+}
+
+func TestNotifyTick_UnservedScopeAfterTwoTicksAndBackGreen(t *testing.T) {
+	r := scopeRig(t)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("every scope served, a disabled one does not count: %+v", r.sent)
+	}
+	r.rows[1].Status.Serving = nil
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("one tick without a server is a takeover in progress, not an alarm: %+v", r.sent)
+	}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 1 || r.sent[0].subject != "[c1] Error: lab has no DHCP server" || !strings.Contains(r.sent[0].body, "No core serves lab") {
+		t.Fatalf("still unserved on the next tick is an alarm (impact 3 goes to b): %+v", r.sent)
+	}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 1 {
+		t.Fatalf("the same scope is not reported again: %+v", r.sent)
+	}
+	r.rows[2].Status.Serving = []string{"lab"}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1].subject, "Notify: every scope is served again") || !strings.Contains(r.sent[1].body, "lab") {
+		t.Fatalf("recovery is one green message: %+v", r.sent)
+	}
+}
+
+func TestNotifyTick_ShortGapIsNoAlarm(t *testing.T) {
+	r := scopeRig(t)
+	r.rows[1].Status.Serving = nil
+	r.deps.tick()
+	r.rows[2].Status.Serving = []string{"lab"}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("a scope served again on the next tick sends nothing: %+v", r.sent)
+	}
+}
+
+func TestUnservedScopes_UnknownWithoutCores(t *testing.T) {
+	rows := []statusRow{{Node: NodeConfig{Name: "core-1"}, FetchError: "down", Status: nodeStatus{Role: "core-1", ConfiguredScopes: []string{"x"}}}}
+	if got, known := unservedScopes(rows); known || got != nil {
+		t.Errorf("no core answers: nothing is known (%v %v)", got, known)
+	}
+}

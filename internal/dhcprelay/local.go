@@ -135,6 +135,9 @@ func (r *Relay) openLeaseStore(dir string) error {
 	if err != nil {
 		return err
 	}
+	if rec := st.Recovery(); rec.Repaired() {
+		log.Printf("[RELAY] [LOCAL] WARNING lease store %s: the end of the log was damaged (power loss or crash) and was cut: %s", dir, rec)
+	}
 	r.leaseStore = st
 	return nil
 }

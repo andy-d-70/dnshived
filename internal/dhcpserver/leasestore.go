@@ -30,6 +30,9 @@ func OpenLeaseStore(dir string, fsys vfs.FS, keys dnsstore.Keys) (*LeaseStore, e
 	return &LeaseStore{st: st}, nil
 }
 
+// Recovery says what opening the store had to repair.
+func (s *LeaseStore) Recovery() dnsstore.RecoveryInfo { return s.st.Recovery() }
+
 // Leases returns every lease row. A row that does not decode stops the load: the server must not
 // hand out addresses from a lease table it cannot read completely.
 func (s *LeaseStore) Leases() ([]Lease, error) {

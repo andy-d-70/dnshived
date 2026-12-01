@@ -63,3 +63,14 @@ func TestNoSpace_SegmentRolloverRecoversWhenSpaceReturns(t *testing.T) {
 	}
 	_ = s.Close()
 }
+
+func TestRecoveryInfo_RepairedOnlyWhenSomethingWasCut(t *testing.T) {
+	if (RecoveryInfo{}).Repaired() {
+		t.Error("a clean open reported a repair")
+	}
+	for _, r := range []RecoveryInfo{{TruncatedBytes: 1}, {DroppedSegment: "seg-1.log"}, {SkippedSnapshots: []string{"snap-1.snap"}}} {
+		if !r.Repaired() {
+			t.Errorf("%+v not reported", r)
+		}
+	}
+}
