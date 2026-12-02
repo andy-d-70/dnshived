@@ -650,7 +650,6 @@ func readLinkAttr(name, attr string) (string, bool) {
 	return strings.TrimSpace(string(b)), true
 }
 
-// isLinkUp reports whether name exists and is administratively up.
 func isLinkUp(name string) bool {
 	v, ok := readLinkAttr(name, "flags")
 	if !ok {
@@ -679,7 +678,6 @@ func (s *addrSnapshot) drop() {
 	s.mu.Unlock()
 }
 
-// takeHostAddrs reads every address of the host with one netlink dump; a variable for tests.
 var takeHostAddrs = netsnap.TakeAddrs
 
 func hostAddrs() (map[int][]net.Addr, error) {
@@ -696,7 +694,6 @@ func hostAddrs() (map[int][]net.Addr, error) {
 	return byIx, nil
 }
 
-// linkAddrs returns the addresses of name from the cached listing of all addresses.
 func linkAddrs(name string) ([]net.Addr, error) {
 	v, ok := readLinkAttr(name, "ifindex")
 	if !ok {

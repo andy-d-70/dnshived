@@ -419,7 +419,6 @@ func buildProbeConfig(secrets generatedSecrets, allNodes []clusterNode, probeNod
 	}, nil
 }
 
-// founderRole is the role of the core running the setup wizard.
 func founderRole(cores []clusterNode) string {
 	for _, n := range cores {
 		if n.Self {
