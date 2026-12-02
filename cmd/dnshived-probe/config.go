@@ -181,7 +181,6 @@ func loadProbeConfig(path string) (*ProbeConfig, error) {
 	return &c, nil
 }
 
-// localParent is this host's name for a scope's parent.
 func (c *ProbeConfig) localParent(parent string) string {
 	if v := c.InterfaceMap[parent]; v != "" {
 		return v
