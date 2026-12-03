@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"math/rand"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,7 +77,10 @@ type Driver struct {
 	last     uint64
 	rng      *rand.Rand
 	role     Role
-	failing  map[string]bool
+	failing  map[string]failure
+	// termSeen and elections: when the term last rose, for Problems.
+	termSeen  uint64
+	elections []time.Time
 
 	stop chan struct{}
 	once sync.Once
@@ -84,7 +89,7 @@ type Driver struct {
 
 func NewDriver(n *Node, tr Transport, cfg DriverConfig) *Driver {
 	cfg.defaults()
-	d := &Driver{node: n, tr: tr, cfg: cfg, busy: map[string]bool{}, failing: map[string]bool{}, stop: make(chan struct{}), rng: rand.New(rand.NewSource(cfg.Seed + time.Now().UnixNano()))}
+	d := &Driver{node: n, tr: tr, cfg: cfg, busy: map[string]bool{}, failing: map[string]failure{}, termSeen: n.Term(), stop: make(chan struct{}), rng: rand.New(rand.NewSource(cfg.Seed + time.Now().UnixNano()))}
 	d.resetDeadlineLocked(time.Now())
 	d.last = n.st.CommitIndex()
 	return d
@@ -155,6 +160,7 @@ func (d *Driver) commitMaybeChanged() {
 func (d *Driver) tick() {
 	now := time.Now()
 	role := d.node.Role()
+	d.noteTerm(d.node.Term(), now)
 	d.mu.Lock()
 	if role != d.role {
 		d.cfg.Log("[DNSREPL] role %s -> %s, term %d, leader %q", d.role, role, d.node.Term(), d.node.Leader())
@@ -266,11 +272,33 @@ func (d *Driver) replicateAsync(peer string) {
 	}()
 }
 
+type failure struct {
+	since time.Time
+	text  string
+}
+
+const (
+	problemAfter    = time.Minute
+	electionWindow  = 5 * time.Minute
+	electionProblem = 10
+	taking          = "taking records from "
+)
+
+// ElectingProblem is what Problems reports for a store that cannot keep a leader.
+const ElectingProblem = "keeps electing a new leader"
+
 // report logs when something starts failing and when it works again, not every attempt.
-func (d *Driver) report(what string, err error) {
+func (d *Driver) report(what string, err error, now time.Time) {
 	d.mu.Lock()
-	was := d.failing[what]
-	d.failing[what] = err != nil
+	old, was := d.failing[what]
+	switch {
+	case err == nil:
+		delete(d.failing, what)
+	case was:
+		d.failing[what] = failure{old.since, err.Error()}
+	default:
+		d.failing[what] = failure{now, err.Error()}
+	}
 	d.mu.Unlock()
 	switch {
 	case err != nil && !was:
@@ -278,6 +306,37 @@ func (d *Driver) report(what string, err error) {
 	case err == nil && was:
 		d.cfg.Log("[DNSREPL] %s works again", what)
 	}
+}
+
+func (d *Driver) noteTerm(term uint64, now time.Time) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if term <= d.termSeen {
+		return
+	}
+	d.termSeen = term
+	if len(d.elections) >= electionProblem {
+		d.elections = d.elections[1:]
+	}
+	d.elections = append(d.elections, now)
+}
+
+// Problems is what an operator should hear about this replica: records it has refused for a while, and a leader that
+// keeps changing. Failures to reach a peer are left out; an unreachable peer is reported elsewhere.
+func (d *Driver) Problems(now time.Time) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	var out []string
+	for what, f := range d.failing {
+		if strings.HasPrefix(what, taking) && now.Sub(f.since) >= problemAfter {
+			out = append(out, what+" fails: "+f.text)
+		}
+	}
+	slices.Sort(out)
+	if len(d.elections) >= electionProblem && now.Sub(d.elections[0]) <= electionWindow {
+		out = append(out, ElectingProblem)
+	}
+	return out
 }
 
 // replicateOnce sends one message to a peer and reports whether another one should follow at once.
@@ -291,7 +350,7 @@ func (d *Driver) replicateOnce(peer string) bool {
 		ctx, cancel := d.ctx(d.cfg.RPCTimeout)
 		resp, err := d.tr.Append(ctx, peer, areq)
 		cancel()
-		d.report("replication to "+peer, err)
+		d.report("replication to "+peer, err, time.Now())
 		if err != nil {
 			return false
 		}
@@ -305,7 +364,7 @@ func (d *Driver) replicateOnce(peer string) bool {
 		ctx, cancel := d.ctx(d.cfg.SnapTimeout)
 		resp, err := d.tr.Snapshot(ctx, peer, sreq)
 		cancel()
-		d.report("replication to "+peer, err)
+		d.report("replication to "+peer, err, time.Now())
 		if err != nil {
 			return false
 		}
@@ -328,7 +387,7 @@ func (d *Driver) HandleVote(req VoteReq) (VoteResp, error) {
 
 func (d *Driver) HandleAppend(req AppendReq) (AppendResp, error) {
 	resp, err := d.node.HandleAppend(req)
-	d.report("taking records from "+req.Leader, err)
+	d.report(taking+req.Leader, err, time.Now())
 	if err == nil && resp.Term == req.Term {
 		d.heard()
 	}
@@ -338,7 +397,7 @@ func (d *Driver) HandleAppend(req AppendReq) (AppendResp, error) {
 
 func (d *Driver) HandleSnapshot(req SnapReq) (SnapResp, error) {
 	resp, err := d.node.HandleSnapshot(req)
-	d.report("taking records from "+req.Leader, err)
+	d.report(taking+req.Leader, err, time.Now())
 	if err == nil && resp.Term == req.Term {
 		d.heard()
 	}

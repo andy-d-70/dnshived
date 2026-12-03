@@ -122,6 +122,8 @@ type nodeStatus struct {
 	TopologyTrunks []string `json:"topology_trunks,omitempty"`
 	// TopologyTrunkFilters: why the host's reverse-path filter drops beacons on a trunk.
 	TopologyTrunkFilters map[string]string `json:"trunk_filters,omitempty"`
+	// StoreProblems: what is wrong with this node's replicated stores, per store.
+	StoreProblems map[string][]string `json:"store_problems,omitempty"`
 	// ScopePaths: this node's own live
 	// per-scope beacon state.
 	ScopePaths []nodeScopeBeaconStatus `json:"scope_paths,omitempty"`
@@ -301,11 +303,26 @@ type event struct {
 // systemInfo mirrors GET /api/v1/system's response shape
 // (internal/sysinfo.Info).
 type systemInfo struct {
-	LoadAvg1  float64 `json:"load_avg_1"`
-	LoadAvg5  float64 `json:"load_avg_5"`
-	MemPct    int     `json:"memory_used_pct"`
-	UptimeSec int64   `json:"uptime_seconds"`
-	OS        string  `json:"os,omitempty"`
+	LoadAvg1   float64 `json:"load_avg_1"`
+	LoadAvg5   float64 `json:"load_avg_5"`
+	CPUCount   int     `json:"cpu_count"`
+	MemTotalMB int64   `json:"memory_total_mb"`
+	MemUsedMB  int64   `json:"memory_used_mb"`
+	MemPct     int     `json:"memory_used_pct"`
+	UptimeSec  int64   `json:"uptime_seconds"`
+	OS         string  `json:"os,omitempty"`
+
+	CPUBusyPct     *int     `json:"cpu_busy_pct,omitempty"`
+	CPUStealPct    *int     `json:"cpu_steal_pct,omitempty"`
+	SwapTotalMB    *int64   `json:"swap_total_mb,omitempty"`
+	SwapUsedMB     *int64   `json:"swap_used_mb,omitempty"`
+	DiskPath       string   `json:"disk_path,omitempty"`
+	DiskTotalMB    int64    `json:"disk_total_mb,omitempty"`
+	DiskUsedMB     int64    `json:"disk_used_mb,omitempty"`
+	DiskPct        int      `json:"disk_used_pct,omitempty"`
+	PressureIO     *float64 `json:"pressure_io_avg60,omitempty"`
+	PressureCPU    *float64 `json:"pressure_cpu_avg60,omitempty"`
+	PressureMemory *float64 `json:"pressure_memory_avg60,omitempty"`
 }
 
 // tokenInfo mirrors one entry of GET /api/v1/token/status (arbiter only).

@@ -301,6 +301,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 	}
 	svc.Routes(mux, authMw.RequireAdmin)
 	if drv != nil {
+		watchReplica("DNS store", drv)
 		drv.Start()
 		persistStoppers = append(persistStoppers, drv.Stop)
 	}

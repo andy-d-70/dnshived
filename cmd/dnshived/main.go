@@ -899,6 +899,7 @@ func main() {
 			"topology":          ag.TopoSightings(),
 			"topology_trunks":   ag.TopoBeaconTrunks(),
 			"trunk_filters":     ag.TopoTrunkFilters(),
+			"store_problems":    storeProblems(time.Now()),
 			"scope_paths":       ag.ScopeBeaconSnapshot(),
 			"scopes_hash":       scopesHash,
 			"config_hash":       configHash,

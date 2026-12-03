@@ -187,6 +187,15 @@ change the host's network manager.
   limit, the Overview reports it ("ARP table holds ... of at most ...").
   Check: `sysctl net.ipv4.neigh.default.gc_thresh3` prints `16384`.
 
+- **Disk pressure on the Overview (optional).** The Telemetry card shows
+  Linux's pressure figures ("IO wait"). The RHEL family builds them but
+  usually leaves them off; the card then shows "–". To switch them on, add
+  `psi=1` to the kernel command line and reboot:
+  ```sh
+  sudo grubby --update-kernel=ALL --args=psi=1
+  ```
+  Check: `cat /proc/pressure/io` prints a line starting with `some`.
+
 Check: `nmcli -t -f DEVICE,STATE dev` lists the trunks as `unmanaged`,
 and `cat /proc/sys/net/ipv4/conf/all/rp_filter` and `.../conf/eth1/rp_filter`
 print `0`.

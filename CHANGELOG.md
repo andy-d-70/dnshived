@@ -2,8 +2,16 @@
 
 ## 0.9.8.11 — in development
 
+**New**
+
+- Overview: the "Cluster paths" card is now "Telemetry": CPU, load, memory, swap, disk space and disk pressure of every core, with the paths in one line below. Cores on an older version show "–". Disk pressure needs a kernel with pressure figures (see the installation guide).
+- Overview: a replicated store that keeps electing or a core that falls behind is now reported under Needs attention.
+
 **Bug fixes**
 
+- Overview, Arrange: the ✕ did not hide "Recent events", and "+" put a widget far below the page, so it seemed to disappear.
+- Overview: on reload the cards were briefly drawn slightly larger.
+- Overview, Health checks: "Arbiter quorum" is now "Witness quorum" (there is no arbiter role).
 - Replicated stores (DNS records, configuration journal, DHCP leases): after two quick leader changes a core could stop following. It had written a start-of-term record of its own that nobody else received, and then refused the leader's record for the same position, over and over, calling elections until it fell far enough behind to be sent a whole snapshot (24 minutes in one test). It now replaces its own unconfirmed record, as intended; confirmed records are never replaced. A core that refuses or cannot receive records now says so in the log.
 - A disabled scope was still treated as one to serve: every few seconds each core got a permission (witness token) for it and tried to open it on the DHCP relay, which refused it, so a cluster with many disabled scopes stayed busy, wrote thousands of log lines per minute and showed an "UNSERVED" warning for each disabled scope. A scope that was being served at the moment it was disabled could also stay listed as served. A disabled scope is now never served: it gets no token and no attempt, and a core that served it closes it.
 - Upgrading the package could cut the topology beacons between the cores: the upgrade made the system apply all its kernel settings again, which switched reverse-path filtering back on for the trunk interfaces, and the Overview then showed "TRUNK PATH: ... hears no beacon from any peer" until a scope interface happened to be created again. The same happened after any other `sysctl --system`. The daemon now checks its trunk interfaces every few seconds and has the helper switch the filter off again. If a trunk stays filtered (for example because `net.ipv4.conf.all.rp_filter` is not 0, which dnshived does not change), the warning now names the setting.
