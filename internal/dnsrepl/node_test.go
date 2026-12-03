@@ -71,7 +71,7 @@ func TestNode_FollowerNeverCommitsPastWhatItHasVerified(t *testing.T) {
 	old := recs(t, stale, 1, 0, 4)
 	f, fst := newNode(t, "n2", faultfs.New(2), true)
 	defer fst.Close()
-	if _, err := fst.AppendRecords(0, genesis(t, fst), old); err != nil {
+	if _, err := fst.AppendRecords(termOf(old), 0, genesis(t, fst), old); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := f.HandleAppend(AppendReq{Term: 2, Leader: "n1", Membership: 1, PrevRev: 2, PrevChain: old[1].Chain, LeaderCommit: 3})
@@ -355,4 +355,13 @@ func TestNode_MajorityHookLetsALoneConfiguredCoreDecide(t *testing.T) {
 			}
 		})
 	}
+}
+
+// termOf is the term of a leader that sends these records.
+func termOf(recs []dnsstore.Record) uint64 {
+	var term uint64
+	for _, r := range recs {
+		term = max(term, r.Term)
+	}
+	return term
 }
