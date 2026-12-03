@@ -188,6 +188,12 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 	// engine's own last answer.
 	currentServing := make(CurrentServing)
 	kept := make(map[string]bool, len(e.current.Assignments))
+	disabled := make(map[string]bool)
+	for _, s := range e.scopes {
+		if s.Disabled {
+			disabled[s.Name] = true
+		}
+	}
 	for _, a := range e.current.Assignments {
 		if a.Owner == "" {
 			continue
@@ -208,7 +214,7 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 			currentServing[a.Scope] = a.Owner
 			continue
 		}
-		if _, observedOther := live.Observed[a.Scope]; !observedOther {
+		if _, observedOther := live.Observed[a.Scope]; !observedOther && !disabled[a.Scope] {
 			why := ""
 			if st.disputed && now.Sub(st.since) < e.unservedGrace {
 				why = ", a peer's map at the same generation names another owner"

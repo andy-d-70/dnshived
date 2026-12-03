@@ -114,10 +114,16 @@ type AuthorityInputs struct {
 	// compared with the peers after a start; it only stops a scope from starting.
 	MembershipHold string
 	StartHold      string
+
+	// Disabled is the operator's switch for the scope's DHCP and DNS.
+	Disabled bool
 }
 
 // scopeServeAllowed is the SINGLE safety predicate.
 func scopeServeAllowed(in AuthorityInputs) (bool, string) {
+	if in.Disabled {
+		return false, "disabled by operator"
+	}
 	if in.State != fsm.StateStable {
 		return false, "not STABLE: " + string(in.State)
 	}
@@ -3090,7 +3096,10 @@ func (a *Agent) buildAuthority(scope string, in ReconcileInputs, currentlyServin
 		leaseExpires = l.ExpiresAt
 	}
 
+	sc, _ := a.scopeConfig(scope)
+
 	return AuthorityInputs{
+		Disabled:         sc.DNSMasqDisabled,
 		State:            in.State,
 		OwnsScope:        owns,
 		LeaseValid:       leaseValid,
@@ -4777,6 +4786,9 @@ func (a *Agent) ExplainAuthority(scope string, in ReconcileInputs) AuthorityChec
 			Detail: fmt.Sprintf("token %s vs watermark %s", auth.SelfToken, auth.Watermark)},
 	}
 
+	if auth.Disabled {
+		checks = append(checks, CheckResult{Name: "enabled", Pass: false, Detail: "disabled by operator"})
+	}
 	if auth.MembershipHold != "" {
 		checks = append(checks, CheckResult{Name: "membership", Pass: false, Detail: auth.MembershipHold})
 	}
