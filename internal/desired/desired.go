@@ -24,6 +24,9 @@ type ScopeDefinition struct {
 	// Parent is the scope's own physical worker trunk (e.g. "ens19").
 	Parent string
 
+	// Disabled scopes keep an owner but nobody serves them.
+	Disabled bool
+
 	// RebalanceApprovedAt mirrors config.ScopeConfig's own field of the same
 	// name (converted from Unix seconds to time.Time by ScopesFromConfig).
 	RebalanceApprovedAt time.Time
@@ -188,6 +191,7 @@ func ScopesFromConfig(scopes map[string]config.ScopeConfig) []ScopeDefinition {
 			Name:            name,
 			PreferredWorker: sc.PreferredWorker,
 			Parent:          sc.Parent,
+			Disabled:        sc.DNSMasqDisabled,
 		}
 		if sc.RebalanceApprovedAt > 0 {
 			sd.RebalanceApprovedAt = time.Unix(sc.RebalanceApprovedAt, 0)
