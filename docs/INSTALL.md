@@ -150,15 +150,28 @@ change the host's network manager.
   on that node.
 - **Reverse-path filtering off on trunk parents.** Peer beacons arrive
   on an address-less trunk with a source routed via management, and
-  `rp_filter` 1 or 2 drops them (Overview: "TRUNK PATH: ... hears no
-  beacon"). RHEL-family sets `net.ipv4.conf.*.rp_filter = 1`:
+  `rp_filter` 1 or 2 drops them. Debian 13 and the RHEL family switch it
+  on by default.
+
+  *What dnshived does:* every few seconds the daemon checks its trunk
+  parents and has the helper set `rp_filter` back to `0` on a trunk
+  without an IPv4 address. This repairs it after anything that applies the
+  host's sysctl settings again (a package upgrade, `sysctl --system`); the
+  daemon log says so (`[TOPOBEACON:RPFILTER]`). No sysctl file is needed
+  for this.
+
+  *What you must do:* `net.ipv4.conf.all.rp_filter` must be `0`. The
+  kernel uses the higher of `all` and the interface value, and dnshived
+  does not change host-wide settings:
   ```sh
-  printf 'net.ipv4.conf.eth1.rp_filter = 0\nnet.ipv4.conf.eth2.rp_filter = 0\n' \
+  printf 'net.ipv4.conf.all.rp_filter = 0\n' \
     | sudo tee /etc/sysctl.d/90-dnshived-trunks.conf
   sudo sysctl -p /etc/sysctl.d/90-dnshived-trunks.conf
   ```
-  `net.ipv4.conf.all.rp_filter` must be 0 as well (the kernel uses the
-  higher of `all` and the interface value).
+  A trunk that also has an IPv4 address (an untagged scope on it) is not
+  changed either: set `net.ipv4.conf.<trunk>.rp_filter = 0` in the same
+  file. If a trunk stays filtered, the Overview names the setting
+  ("TRUNK PATH: ... hears no beacon from any peer on ... (...)").
 
 - **ARP table limits (set by the package).** A core keeps an ARP entry
   on every scope network for each other core and the probe host (about 3
@@ -175,7 +188,8 @@ change the host's network manager.
   Check: `sysctl net.ipv4.neigh.default.gc_thresh3` prints `16384`.
 
 Check: `nmcli -t -f DEVICE,STATE dev` lists the trunks as `unmanaged`,
-and `cat /proc/sys/net/ipv4/conf/eth1/rp_filter` prints `0`.
+and `cat /proc/sys/net/ipv4/conf/all/rp_filter` and `.../conf/eth1/rp_filter`
+print `0`.
 
 Reachability targets: a core pings the cluster's `reach_targets` (or the
 default gateway) through an unprivileged ICMP socket. Debian 13 and RHEL

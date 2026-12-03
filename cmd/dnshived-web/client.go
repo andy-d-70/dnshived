@@ -120,6 +120,8 @@ type nodeStatus struct {
 	// TopologyTrunks: trunk interfaces the node beacons on, so a trunk that
 	// hears no peer at all can be flagged (see trunkPathWarnings).
 	TopologyTrunks []string `json:"topology_trunks,omitempty"`
+	// TopologyTrunkFilters: why the host's reverse-path filter drops beacons on a trunk.
+	TopologyTrunkFilters map[string]string `json:"trunk_filters,omitempty"`
 	// ScopePaths: this node's own live
 	// per-scope beacon state.
 	ScopePaths []nodeScopeBeaconStatus `json:"scope_paths,omitempty"`

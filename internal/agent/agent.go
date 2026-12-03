@@ -337,6 +337,7 @@ type Agent struct {
 	// unchanged.
 	mgmtRestartPending bool
 	topoTrunks         []string
+	topoFiltered       map[string]string
 	topoRunner         *topobeacon.Runner
 	topoCtx            context.Context
 	role               string
@@ -962,6 +963,9 @@ func (a *Agent) StartTopoBeacon(ctx context.Context, role string, interval time.
 	a.mu.Unlock()
 	if !a.RefreshTopoBeacon() {
 		loglevel.Infof("[AGENT:SKIP] topology beacon has no interface yet (no scopes, no mgmt interface) — picked up as soon as one is configured")
+	}
+	if interval > 0 {
+		go a.keepTrunkFiltersOff(ctx, interval)
 	}
 	return store
 }

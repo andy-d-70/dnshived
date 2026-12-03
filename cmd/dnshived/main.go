@@ -898,6 +898,7 @@ func main() {
 			"paths":             observer.FallbackStatuses(),
 			"topology":          ag.TopoSightings(),
 			"topology_trunks":   ag.TopoBeaconTrunks(),
+			"trunk_filters":     ag.TopoTrunkFilters(),
 			"scope_paths":       ag.ScopeBeaconSnapshot(),
 			"scopes_hash":       scopesHash,
 			"config_hash":       configHash,
