@@ -75,6 +75,7 @@ type Driver struct {
 	last     uint64
 	rng      *rand.Rand
 	role     Role
+	failing  map[string]bool
 
 	stop chan struct{}
 	once sync.Once
@@ -83,7 +84,7 @@ type Driver struct {
 
 func NewDriver(n *Node, tr Transport, cfg DriverConfig) *Driver {
 	cfg.defaults()
-	d := &Driver{node: n, tr: tr, cfg: cfg, busy: map[string]bool{}, stop: make(chan struct{}), rng: rand.New(rand.NewSource(cfg.Seed + time.Now().UnixNano()))}
+	d := &Driver{node: n, tr: tr, cfg: cfg, busy: map[string]bool{}, failing: map[string]bool{}, stop: make(chan struct{}), rng: rand.New(rand.NewSource(cfg.Seed + time.Now().UnixNano()))}
 	d.resetDeadlineLocked(time.Now())
 	d.last = n.st.CommitIndex()
 	return d
@@ -265,6 +266,20 @@ func (d *Driver) replicateAsync(peer string) {
 	}()
 }
 
+// report logs when something starts failing and when it works again, not every attempt.
+func (d *Driver) report(what string, err error) {
+	d.mu.Lock()
+	was := d.failing[what]
+	d.failing[what] = err != nil
+	d.mu.Unlock()
+	switch {
+	case err != nil && !was:
+		d.cfg.Log("[DNSREPL] %s fails: %v", what, err)
+	case err == nil && was:
+		d.cfg.Log("[DNSREPL] %s works again", what)
+	}
+}
+
 // replicateOnce sends one message to a peer and reports whether another one should follow at once.
 func (d *Driver) replicateOnce(peer string) bool {
 	kind, areq, sreq, err := d.node.Replicate(peer)
@@ -276,6 +291,7 @@ func (d *Driver) replicateOnce(peer string) bool {
 		ctx, cancel := d.ctx(d.cfg.RPCTimeout)
 		resp, err := d.tr.Append(ctx, peer, areq)
 		cancel()
+		d.report("replication to "+peer, err)
 		if err != nil {
 			return false
 		}
@@ -289,6 +305,7 @@ func (d *Driver) replicateOnce(peer string) bool {
 		ctx, cancel := d.ctx(d.cfg.SnapTimeout)
 		resp, err := d.tr.Snapshot(ctx, peer, sreq)
 		cancel()
+		d.report("replication to "+peer, err)
 		if err != nil {
 			return false
 		}
@@ -311,6 +328,7 @@ func (d *Driver) HandleVote(req VoteReq) (VoteResp, error) {
 
 func (d *Driver) HandleAppend(req AppendReq) (AppendResp, error) {
 	resp, err := d.node.HandleAppend(req)
+	d.report("taking records from "+req.Leader, err)
 	if err == nil && resp.Term == req.Term {
 		d.heard()
 	}
@@ -320,6 +338,7 @@ func (d *Driver) HandleAppend(req AppendReq) (AppendResp, error) {
 
 func (d *Driver) HandleSnapshot(req SnapReq) (SnapResp, error) {
 	resp, err := d.node.HandleSnapshot(req)
+	d.report("taking records from "+req.Leader, err)
 	if err == nil && resp.Term == req.Term {
 		d.heard()
 	}

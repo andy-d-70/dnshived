@@ -449,7 +449,7 @@ func (n *Node) HandleAppend(req AppendReq) (AppendResp, error) {
 	if err := n.followLocked(req.Term, req.Leader); err != nil {
 		return AppendResp{Term: n.term}, err
 	}
-	match, err := n.st.AppendRecords(req.PrevRev, req.PrevChain, req.Entries)
+	match, err := n.st.AppendRecords(req.Term, req.PrevRev, req.PrevChain, req.Entries)
 	head, _, _ := n.st.Head()
 	switch {
 	case errors.Is(err, dnsstore.ErrBehind), errors.Is(err, dnsstore.ErrPrevMismatch):

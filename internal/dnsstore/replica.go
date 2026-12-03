@@ -4,7 +4,9 @@
 package dnsstore
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -154,10 +156,15 @@ func (s *Store) truncateAfterLocked(rev uint64) error {
 		return ErrCommittedConflict
 	}
 	idx := s.ringIndex(rev)
-	if idx < 0 || s.ring[idx].seg == "" {
+	// The state a snapshot loaded has no entry in the ring: the cut is then found in the log itself.
+	atBase := idx < 0 && rev == s.base.rev
+	if !atBase && (idx < 0 || s.ring[idx].seg == "") {
 		return ErrCannotTruncate
 	}
-	e := s.ring[idx]
+	e := ringEnt{view: s.base}
+	if !atBase {
+		e = s.ring[idx]
+	}
 	if s.seg != nil {
 		_ = s.seg.f.Close()
 		s.seg = nil
@@ -171,6 +178,16 @@ func (s *Store) truncateAfterLocked(rev uint64) error {
 	}
 	if err := s.fs.SyncDir(s.dir); err != nil {
 		return s.fail(err)
+	}
+	if atBase {
+		var err error
+		if e.seg, e.off, err = s.cutPointLocked(rev + 1); err != nil {
+			return s.fail(err)
+		}
+		if e.seg == "" {
+			s.setHeadLocked(e.view, nil)
+			return nil
+		}
 	}
 	f, err := s.fs.OpenFile(filepath.Join(s.dir, e.seg), os.O_RDWR, 0)
 	if err != nil {
@@ -191,12 +208,51 @@ func (s *Store) truncateAfterLocked(rev uint64) error {
 		}
 	}
 	s.seg = &segment{f: f, info: info, off: e.off, size: size}
-	s.head = e.view
-	s.ring = s.ring[:idx+1]
-	if nk, ok := s.keys.Key(e.view.keyEpoch); ok {
+	var ring []ringEnt
+	if !atBase {
+		ring = s.ring[:idx+1]
+	}
+	s.setHeadLocked(e.view, ring)
+	return nil
+}
+
+func (s *Store) setHeadLocked(v *View, ring []ringEnt) {
+	s.head, s.ring = v, ring
+	if nk, ok := s.keys.Key(v.keyEpoch); ok {
 		s.hasher = newRowHasher(nk)
 	}
-	return nil
+}
+
+// cutPointLocked finds where the record rev starts in the last segment; no segment name means it holds no such record.
+func (s *Store) cutPointLocked(rev uint64) (string, int64, error) {
+	if len(s.segs) == 0 {
+		return "", 0, nil
+	}
+	name := s.segs[len(s.segs)-1].name
+	f, err := s.fs.OpenFile(filepath.Join(s.dir, name), os.O_RDONLY, 0)
+	if err != nil {
+		return "", 0, err
+	}
+	defer f.Close()
+	size, err := f.Size()
+	if err != nil {
+		return "", 0, err
+	}
+	br := bufio.NewReaderSize(io.NewSectionReader(f, headerSize, size-headerSize), 256<<10)
+	off := int64(headerSize)
+	for {
+		rec, n, err := readRecord(br, size-off)
+		if err == errEnd || err == errTorn {
+			return "", 0, nil
+		}
+		if err != nil {
+			return "", 0, err
+		}
+		if rec.rev == rev {
+			return name, off, nil
+		}
+		off += n
+	}
 }
 
 // TruncateAfter cuts back an uncommitted tail; it refuses to touch anything committed.
@@ -257,10 +313,11 @@ func (s *Store) appendOneLocked(r Record) error {
 	return err
 }
 
-// AppendRecords adds records received from a leader after the record (prevRev, prevChain). Records it already holds are
-// skipped; an uncommitted record that differs is cut away with everything after it. It returns the revision the log
+// AppendRecords adds records received from the leader of leaderTerm after the record (prevRev, prevChain). Records it
+// already holds are skipped; an uncommitted record that differs is cut away with everything after it, unless it is from
+// a term above the leader's. It returns the revision the log
 // matches the leader up to. ErrBehind and ErrPrevMismatch tell the leader to back up.
-func (s *Store) AppendRecords(prevRev uint64, prevChain [32]byte, recs []Record) (uint64, error) {
+func (s *Store) AppendRecords(leaderTerm, prevRev uint64, prevChain [32]byte, recs []Record) (uint64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -295,7 +352,8 @@ func (s *Store) AppendRecords(prevRev uint64, prevChain [32]byte, recs []Record)
 			case r.Rev <= s.commit:
 				return 0, ErrCommittedConflict
 			}
-			if have, _, ok := s.chainAtLocked(r.Rev); ok && have > r.Term {
+			// The held record may be from a newer term than r: a node that led briefly and reached nobody.
+			if have, _, ok := s.chainAtLocked(r.Rev); ok && have > leaderTerm {
 				return 0, ErrStaleTerm
 			}
 			if err := s.truncateAfterLocked(r.Rev - 1); err != nil {

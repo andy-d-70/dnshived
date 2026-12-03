@@ -80,32 +80,32 @@ func TestReplica_FollowerAppendRules(t *testing.T) {
 	defer F.Close()
 	recs := leaderRecs(t, L, 1, 0, 5, "x")
 	g := chainAt0(t, F)
-	if m, err := F.AppendRecords(0, g, recs[:3]); err != nil || m != 3 {
+	if m, err := F.AppendRecords(termOf(recs[:3]), 0, g, recs[:3]); err != nil || m != 3 {
 		t.Fatalf("first append: %d %v", m, err)
 	}
-	if m, err := F.AppendRecords(0, g, recs[:3]); err != nil || m != 3 {
+	if m, err := F.AppendRecords(termOf(recs[:3]), 0, g, recs[:3]); err != nil || m != 3 {
 		t.Fatalf("a repeated append must be a no-op: %d %v", m, err)
 	}
 	if rev, _, _ := F.Head(); rev != 3 {
 		t.Fatalf("head %d", rev)
 	}
 	c3 := recs[2].Chain
-	if _, err := F.AppendRecords(3, [32]byte{9}, recs[3:]); !errors.Is(err, ErrPrevMismatch) {
+	if _, err := F.AppendRecords(termOf(recs[3:]), 3, [32]byte{9}, recs[3:]); !errors.Is(err, ErrPrevMismatch) {
 		t.Fatalf("wrong previous chain: %v", err)
 	}
-	if _, err := F.AppendRecords(4, recs[3].Chain, recs[4:]); !errors.Is(err, ErrBehind) {
+	if _, err := F.AppendRecords(termOf(recs[4:]), 4, recs[3].Chain, recs[4:]); !errors.Is(err, ErrBehind) {
 		t.Fatalf("a gap: %v", err)
 	}
 	bad := append([]Record(nil), recs[3:]...)
 	bad[0].Payload = append([]byte(nil), bad[0].Payload...)
 	bad[0].Payload[len(bad[0].Payload)-1] ^= 1
-	if _, err := F.AppendRecords(3, c3, bad); err == nil {
+	if _, err := F.AppendRecords(termOf(bad), 3, c3, bad); err == nil {
 		t.Fatal("a tampered record must be refused")
 	}
 	if rev, _, _ := F.Head(); rev != 3 {
 		t.Fatal("a refused record must not change the log")
 	}
-	if _, err := F.AppendRecords(3, c3, recs[3:]); err != nil {
+	if _, err := F.AppendRecords(termOf(recs[3:]), 3, c3, recs[3:]); err != nil {
 		t.Fatal(err)
 	}
 	_, lt, lc := L.Head()
@@ -122,11 +122,11 @@ func TestReplica_FollowerAppendRules(t *testing.T) {
 	if F.View().Manifest() != L.View().Manifest() {
 		t.Fatal("same log, different state")
 	}
-	if _, err := F.AppendRecords(0, g, []Record{recs[0], recs[1]}); err != nil {
+	if _, err := F.AppendRecords(termOf([]Record{recs[0], recs[1]}), 0, g, []Record{recs[0], recs[1]}); err != nil {
 		t.Fatalf("committed records sent again are skipped: %v", err)
 	}
 	other := leaderRecs(t, openTest(t, faultfs.New(3), true, 4096), 1, 0, 1, "z")
-	if _, err := F.AppendRecords(0, g, other); err == nil {
+	if _, err := F.AppendRecords(termOf(other), 0, g, other); err == nil {
 		t.Fatal("a record of another store must not verify")
 	}
 }
@@ -142,13 +142,13 @@ func TestReplica_ConflictingTentativeTailIsCutBack(t *testing.T) {
 	defer F.Close()
 	ra := leaderRecs(t, A, 1, 0, 6, "a")
 	g := chainAt0(t, F)
-	if _, err := F.AppendRecords(0, g, ra); err != nil {
+	if _, err := F.AppendRecords(termOf(ra), 0, g, ra); err != nil {
 		t.Fatal(err)
 	}
 	if err := F.AdvanceCommit(2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := B.AppendRecords(0, g, ra[:3]); err != nil {
+	if _, err := B.AppendRecords(termOf(ra[:3]), 0, g, ra[:3]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := B.AppendNoop(2); err != nil {
@@ -161,7 +161,7 @@ func TestReplica_ConflictingTentativeTailIsCutBack(t *testing.T) {
 		t.Fatalf("B's own records: %d", len(all))
 	}
 	_ = rb
-	if _, err := F.AppendRecords(3, ra[2].Chain, all); err != nil {
+	if _, err := F.AppendRecords(termOf(all), 3, ra[2].Chain, all); err != nil {
 		t.Fatalf("the conflicting tail must be replaced: %v", err)
 	}
 	_, bt, bc := B.Head()
@@ -181,7 +181,7 @@ func TestReplica_ConflictingTentativeTailIsCutBack(t *testing.T) {
 	if F.View().Manifest() != B.View().Manifest() {
 		t.Fatal("state differs after the cut")
 	}
-	if _, err := F.AppendRecords(3, ra[2].Chain, ra[3:]); !errors.Is(err, ErrCommittedConflict) {
+	if _, err := F.AppendRecords(termOf(ra[3:]), 3, ra[2].Chain, ra[3:]); !errors.Is(err, ErrCommittedConflict) {
 		t.Fatalf("committed records can never be replaced: %v", err)
 	}
 	_ = F.Close()
@@ -190,7 +190,7 @@ func TestReplica_ConflictingTentativeTailIsCutBack(t *testing.T) {
 	if _, _, c := F.Head(); c != bc {
 		t.Fatal("the cut must survive a restart")
 	}
-	if _, err := F.AppendRecords(3, ra[2].Chain, ra[3:]); !errors.Is(err, ErrStaleTerm) {
+	if _, err := F.AppendRecords(termOf(ra[3:]), 3, ra[2].Chain, ra[3:]); !errors.Is(err, ErrStaleTerm) {
 		t.Fatalf("after a restart the commit index is only a lower bound, an older term must still not overwrite a newer one: %v", err)
 	}
 	if _, _, c := F.Head(); c != bc {
@@ -244,7 +244,7 @@ func TestReplica_SnapshotInstall(t *testing.T) {
 	if err := L.AdvanceCommit(30); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := F.AppendRecords(0, chainAt0(t, F), recs[:4]); err != nil {
+	if _, err := F.AppendRecords(termOf(recs[:4]), 0, chainAt0(t, F), recs[:4]); err != nil {
 		t.Fatal(err)
 	}
 	rev, data, err := L.ExportSnapshot()
@@ -272,7 +272,7 @@ func TestReplica_SnapshotInstall(t *testing.T) {
 		t.Fatalf("installing the same snapshot again: %v", err)
 	}
 	more := leaderRecs(t, L, 1, 50, 3, "m")
-	if _, err := F.AppendRecords(30, recs[29].Chain, more); err != nil {
+	if _, err := F.AppendRecords(termOf(more), 30, recs[29].Chain, more); err != nil {
 		t.Fatalf("append after the install: %v", err)
 	}
 	id := F.ID()
@@ -297,7 +297,7 @@ func TestReplica_FollowerCrashEverywhere(t *testing.T) {
 	B := openID(t, bf, true, id, 600)
 	ra := leaderRecs(t, A, 1, 0, 12, "a")
 	g := chainAt0(t, A)
-	if _, err := B.AppendRecords(0, g, ra[:6]); err != nil {
+	if _, err := B.AppendRecords(termOf(ra[:6]), 0, g, ra[:6]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := B.AppendNoop(2); err != nil {
@@ -321,14 +321,14 @@ func TestReplica_FollowerCrashEverywhere(t *testing.T) {
 			return 0
 		}
 		defer s.Close()
-		if _, err := s.AppendRecords(0, g, ra[:10]); err != nil {
+		if _, err := s.AppendRecords(termOf(ra[:10]), 0, g, ra[:10]); err != nil {
 			return 0
 		}
 		if err := s.AdvanceCommit(6); err != nil {
 			return 0
 		}
 		committed = 6
-		if _, err := s.AppendRecords(6, ra[5].Chain, rb); err != nil {
+		if _, err := s.AppendRecords(termOf(rb), 6, ra[5].Chain, rb); err != nil {
 			return committed
 		}
 		return committed
@@ -380,7 +380,7 @@ func TestReplica_SnapshotReplacesADivergentUncommittedTail(t *testing.T) {
 	other := openID(t, faultfs.New(3), true, L.ID(), 600)
 	defer other.Close()
 	stale := leaderRecs(t, other, 1, 100, 25, "stale")
-	if _, err := F.AppendRecords(0, chainAt0(t, F), stale); err != nil {
+	if _, err := F.AppendRecords(termOf(stale), 0, chainAt0(t, F), stale); err != nil {
 		t.Fatal(err)
 	}
 	if err := F.AdvanceCommit(3); err != nil {
@@ -414,7 +414,7 @@ func TestReplica_SnapshotMatchingTheLogIsNotNeeded(t *testing.T) {
 	defer L.Close()
 	defer F.Close()
 	recs := leaderRecs(t, L, 1, 0, 10, "x")
-	if _, err := F.AppendRecords(0, chainAt0(t, F), recs); err != nil {
+	if _, err := F.AppendRecords(termOf(recs), 0, chainAt0(t, F), recs); err != nil {
 		t.Fatal(err)
 	}
 	if err := L.AdvanceCommit(8); err != nil {
@@ -430,4 +430,13 @@ func TestReplica_SnapshotMatchingTheLogIsNotNeeded(t *testing.T) {
 	if hr, _, _ := F.Head(); hr != 10 {
 		t.Fatal("its log must be untouched")
 	}
+}
+
+// termOf is the term of a leader that sends these records.
+func termOf(recs []Record) uint64 {
+	var term uint64
+	for _, r := range recs {
+		term = max(term, r.Term)
+	}
+	return term
 }
