@@ -160,19 +160,33 @@ var scopesTmpl = template.Must(template.New("scopes").Parse(`<!doctype html>
 <div class="listbar">
 <form method="get" action="/scopes">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Filter: name, VLAN, subnet…" aria-label="Filter scopes"></form>
 {{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
+{{if .Parked}}<a class="lchip" href="#parked">Parked {{len .Parked}}{{if .ParkedNew}} &middot; {{.ParkedNew}} new{{end}} &darr;</a>{{end}}
 <span class="grow"></span>
-{{if gt .Total 0}}<form method="post" action="/scopes/rebalance-all" onsubmit="return confirm('Approve a rebalance to each scope\'s own preferred core, cluster-wide? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and each scope only actually moves once its own preferred core is confirmed alive and stable. Continue?')" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now, for every scope at once" title="Moves every scope to its own preferred core. This is not a trivial change: it is staged as a pending change on every node and nothing happens until you review and commit it."><button class="lbtn caution" type="submit" class="btn-quiet">Rebalance all scopes to their preferred core&hellip; (pending change)</button></form>{{end}}
+<span class="listidle" data-sel-idle="scopes" style="display:flex;gap:.4rem;align-items:center">
+{{if gt .Total 0}}<form method="post" action="/scopes/rebalance-all" onsubmit="return confirm('Approve a rebalance to each scope\'s own preferred core, cluster-wide? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and each scope only actually moves once its own preferred core is confirmed alive and stable. Continue?')" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now, for every scope at once" title="Moves every scope to its own preferred core. This is not a trivial change: it is staged as a pending change on every node and nothing happens until you review and commit it."><button class="lbtn caution" type="submit" class="btn-quiet">Rebalance all&hellip;</button></form>{{end}}
 <a class="lbtn" href="/scopes/move-all">Move scopes…</a>
 <a class="lbtn primary" href="/scopes/wizard">+ Add scope</a>
+</span>
+<form class="selform" data-sel="scopes" method="post" action="/scopes/bulk" hidden>
+<span class="sel-count"></span>
+<button class="lbtn" type="submit" name="action" value="enable" data-confirm="Stage enabling %d scopes? After the commit they start serving {{.StartBatch}} at a time." data-ask-above="{{.AskAbove}}" title="DHCP, DNS and probing on; one pending change">Enable</button>
+<button class="lbtn" type="submit" name="action" value="disable" data-confirm="Stage disabling %d scope(s)? DHCP, DNS and probing stop for them after the commit." title="DHCP, DNS and probing off; one pending change">Disable</button>
+{{if .Cores}}<details class="row-menu"><summary class="lbtn" aria-haspopup="menu">Move to &#9662;</summary><div class="row-menu-list" role="menu">{{range .Cores}}<button type="submit" role="menuitem" name="action" value="move:{{.}}" data-confirm="Stage a move of %d scope(s) to {{.}}?">{{.}}</button>{{end}}</div></details>{{end}}
+<button class="lbtn" type="submit" name="action" value="rebalance" data-confirm="Approve a rebalance of %d scope(s) to their preferred core (a pending change)?">Rebalance</button>
+<button class="lbtn caution" type="submit" name="action" value="delete" data-dialog="del-scopes">Delete&hellip;</button>
+<button class="lbtn sel-clear" type="button">Clear</button>
+</form>
 </div>
 ` + probeCellDefineHTML + pagerBarDefineHTML + `
+{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Name}} &middot; <a href="/scopes/bulk/download/{{$.BulkID}}">Download the deleted scopes</a> <span class="dim">(encrypted with the backup password; re-import it to get them back, parked)</span>{{end}}{{if .Skipped}}<details><summary>{{len .Skipped}} not changed</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
 {{template "pagerbar" .PagerTop}}
 <div class="table-wrap">
 <table class="scope-table list-table" border="1" cellpadding="4" cellspacing="0">
-<colgroup>{{if .HasProbeHosts}}<col style="width:8%"><col style="width:10%"><col style="width:8%"><col style="width:6%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9%"><col style="width:22rem"><col style="width:3.5rem">{{else}}<col style="width:14%"><col style="width:9%"><col style="width:12%"><col style="width:7%"><col style="width:15%"><col style="width:12%"><col style="width:10%"><col style="width:17%"><col style="width:3.5rem">{{end}}</colgroup>
-<tr>{{range .Headers}}<th aria-sort="{{.AriaSort}}" style="white-space:nowrap;vertical-align:middle"{{if .Title}} title="{{.Title}}"{{end}}><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
+<colgroup><col class="sel-col">{{if .HasProbeHosts}}<col style="width:8%"><col style="width:10%"><col style="width:8%"><col style="width:6%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9%"><col style="width:22rem"><col style="width:3.5rem">{{else}}<col style="width:14%"><col style="width:9%"><col style="width:12%"><col style="width:7%"><col style="width:15%"><col style="width:12%"><col style="width:10%"><col style="width:17%"><col style="width:3.5rem">{{end}}</colgroup>
+<tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="scopes" aria-label="Select the shown scopes"></th>{{range .Headers}}<th aria-sort="{{.AriaSort}}" style="white-space:nowrap;vertical-align:middle"{{if .Title}} title="{{.Title}}"{{end}}><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
 {{range .Rows}}{{$name := .Name}}
 <tr>
+  <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="scopes" value="{{.Name}}" aria-label="Select {{.Name}}"></td>
   <td style="white-space:nowrap">{{if .Color}}<span class="name-dot" style="background:{{.Color}}" title="color tag — change on the scope's own edit page"></span>{{end}}<a href="/scopes/{{.Name}}">{{.Display}}</a>{{if .PendingDelete}} <span class="crit" title="a pending change stages this scope's removal — still live and served until you commit from Pending changes">marked for deletion</span>{{end}}</td>
   <td style="white-space:nowrap">{{if ne .Worker "—"}}<i class="dot {{.WorkerClass}}"></i>{{.Worker}}{{else}}<span class="dim">—</span>{{end}}<span class="pref-slot">{{if .OffPreferred}}<span class="offpref" title="not on its preferred node: served by {{.Worker}}, preferred is {{.Preferred}}. Use Rebalance to move it back.">&hookrightarrow; {{.Preferred}}</span>{{end}}</span></td>
   <td title="{{.Worker}}'s trunk NIC ({{.ParentInterface}}), VLAN-tagged for this scope">{{.Interface}}</td>
@@ -200,6 +214,13 @@ var scopesTmpl = template.Must(template.New("scopes").Parse(`<!doctype html>
 {{template "pagerbar" .PagerBottom}}
 {{if eq .Total 0}}<p class="dim">{{if or .Q .Show}}(no scope matches the filter){{else}}(no scopes configured){{end}}</p>{{end}}
 ` + parkedSectionHTML + `
+<script type="application/json" id="all-scopes">{{.AllNames}}</script>
+<dialog id="del-scopes" class="sel-dialog"><h3 style="margin:0 0 .4rem">Delete <span class="sel-n"></span> scope(s)?</h3>
+<p style="margin:0">Staged as one pending change; nothing is removed until you commit.</p><ul class="sel-names"></ul>
+<p style="margin:.4rem 0"><b>Backup first</b>, with the stored backup password. No backup, no delete. A file with the deleted scopes is offered for download.</p>
+<p style="margin:.4rem 0">Type <b class="sel-n"></b> to confirm: <input type="text" class="sel-typed" size="5" autocomplete="off" aria-label="number of scopes"></p>
+<div class="sel-actions"><button type="button" class="lbtn sel-cancel">Cancel</button><button type="button" class="lbtn caution sel-go" disabled>Back up and stage deletion</button></div></dialog>
+` + selectionHTML + `
 <p class="dim">Interface is the VLAN sub-interface this scope is actually constructed
 on, on the Worker column's node — parent trunk NIC + VLAN ID
 (<code>parent.vlan_id</code>), the same naming the daemon itself uses.
@@ -226,6 +247,14 @@ type scopesPageData struct {
 	Chips         []listChip
 	FilterHidden  []formField
 	Parked        []parkedRow
+	ParkedNew     int
+	// AllNames are the scopes matching the filter, on every page; Cores can take a moved scope.
+	AllNames []string
+	Cores    []string
+	Bulk     *bulkResult
+	BulkID   string
+	// StartBatch scopes start together; more than AskAbove ask first.
+	StartBatch, AskAbove int
 }
 
 // buildScopeRows builds the Scopes page's row set — extracted as a pure
@@ -305,15 +334,21 @@ func handleScopes(ref *configRef) http.HandlerFunc {
 		iotSet := iotScopeSet(rows)
 		roles := roleByNodeID(rows)
 
+		startBatch := config.DefaultScopeStartBatch
 		configScopes := map[string]config.ScopeConfig{}
 		var parkedScopes map[string]config.ScopeConfig
 		if c, _, err := firstReachableConfig(nodesIncludingSelf(cfg)); err == nil {
 			configScopes = c.Scopes
 			parkedScopes = c.ParkedScopes
+			if c.ScopeStartBatch > 0 {
+				startBatch = c.ScopeStartBatch
+			}
 		}
 
 		pendingDeletes := map[string]bool{}
+		committedParked := parkedScopes
 		if cand, exists, _, err := firstReachableCandidate(nodesIncludingSelf(cfg)); err == nil && exists {
+			parkedScopes = cand.ParkedScopes
 			for name := range configScopes {
 				if _, stillPresent := cand.Scopes[name]; !stillPresent {
 					pendingDeletes[name] = true
@@ -383,8 +418,19 @@ func handleScopes(ref *configRef) http.HandlerFunc {
 		}
 		pagerTop, pagerBottom := newPagerBars("/scopes", keep, per, len(scopes), page, totalPages, start, end)
 
+		allNames := make([]string, len(scopes))
+		for i := range scopes {
+			allNames[i] = scopes[i].Name
+		}
+		parkedRows := buildParkedRows(parkedScopes, committedParked)
+		pagerTop.SelectKey, pagerTop.SelectAll = "scopes", len(allNames)
 		data := scopesPageData{
-			Parked:        buildParkedRows(parkedScopes),
+			StartBatch:    startBatch,
+			AskAbove:      config.ScopeStartAskFactor * startBatch,
+			AllNames:      allNames,
+			Cores:         cores,
+			Parked:        parkedRows,
+			ParkedNew:     countNew(parkedRows),
 			Rows:          scopes[start:end],
 			Total:         len(scopes),
 			Page:          page,
@@ -401,6 +447,12 @@ func handleScopes(ref *configRef) http.HandlerFunc {
 			Show:          show,
 			Chips:         chips,
 			FilterHidden:  hiddenFields(keep, "sort", "dir", "per", "show"),
+		}
+		if id := r.URL.Query().Get("bulk"); id != "" {
+			user, _ := userFromContext(r)
+			if res, ok := bulkResults.get(id, user.Name); ok {
+				data.Bulk, data.BulkID = &res, id
+			}
 		}
 		renderTemplate(w, scopesTmpl, data, "scopes")
 	}
@@ -659,10 +711,16 @@ document.addEventListener('DOMContentLoaded', function(){
 
 func renderScopeDetail(w http.ResponseWriter, r *http.Request, data scopeDetailData) {
 	data.BackHref, data.BackText = backTarget(r, "/scopes", "back to scopes")
+	if id := r.URL.Query().Get("bulk"); id != "" {
+		user, _ := userFromContext(r)
+		if res, ok := bulkResults.get(id, user.Name); ok {
+			data.Bulk = &res
+		}
+	}
 	renderTemplate(w, scopeDetailTmpl, data, "scope-detail")
 }
 
-var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(`<!doctype html>
+var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSectionsHTML + `<!doctype html>
 <title>dnshived-web — scope {{.Scope}}</title>
 ` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
 <h1 class="scope-title">Scope: {{.Scope}}</h1>
@@ -786,61 +844,8 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(`<!doctyp
 {{else}}
 <p>Reason: {{.Check.Reason}}</p>
 {{end}}
-<h2>Leases ({{len .Leases}})</h2>
-{{if .Leases}}
-<table border="1" cellpadding="4" cellspacing="0">
-<tr><th>MAC</th><th>IP</th><th>Hostname</th><th>Expiry</th><th></th></tr>
-{{range .Leases}}
-<tr>
-  <td>{{.MAC}}</td>
-  <td>{{.IP}}</td>
-  <td>{{.HostnameDisplay}}</td>
-  <td{{if .Static}} class="dim"{{end}}>{{.Expiry}}</td>
-  <td>{{if not .Static}}
-  <form method="post" action="/scopes/{{$.Scope}}/reservations" style="display:inline">
-  <input type="hidden" name="mac" value="{{.MAC}}">
-  <input type="text" name="ip" value="{{.IP}}" size="15">
-  <input type="text" name="hostname" value="{{.Hostname}}" size="12" placeholder="hostname">
-  <button type="submit">Make static</button>
-  </form>
-  <form method="post" action="/scopes/{{$.Scope}}/leases/release" style="display:inline" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to re-request an address.')">
-  <input type="hidden" name="mac" value="{{.MAC}}">
-  <input type="hidden" name="ip" value="{{.IP}}">
-  <button type="submit">Release</button>
-  </form>
-  {{end}}</td>
-</tr>
-{{end}}
-</table>
-{{else}}
-<p class="dim">(no active leases on {{.TargetNode}})</p>
-{{end}}
-<h2>Static reservations ({{len .EditScope.Reservations}})</h2>
-{{if .EditScope.Reservations}}
-<table border="1" cellpadding="4" cellspacing="0">
-<tr><th>MAC</th><th>IP</th><th>Hostname</th><th></th></tr>
-{{range .EditScope.Reservations}}
-<tr>
-  <td>{{.MAC}}</td>
-  <td>{{.IP}}</td>
-  <td>{{if .Hostname}}{{.Hostname}}{{else}}—{{end}}</td>
-  <td>
-  <form method="post" action="/scopes/{{$.Scope}}/reservations/change-mac" style="display:inline" title="Gives this reservation another MAC address and keeps its identity, address and names. Staged as a pending change.">
-  <input type="hidden" name="mac" value="{{.MAC}}">
-  <input name="new_mac" placeholder="new MAC" size="17" autocomplete="off" aria-label="new MAC address">
-  <button type="submit">Change MAC</button>
-  </form>
-  <form method="post" action="/scopes/{{$.Scope}}/reservations/delete" style="display:inline" onsubmit="return confirm('Remove reservation {{.MAC}} from {{$.Scope}}? Stages the removal as a pending change on every configured node.')">
-  <input type="hidden" name="mac" value="{{.MAC}}">
-  <button type="submit">Delete</button>
-  </form>
-  </td>
-</tr>
-{{end}}
-</table>
-{{else}}
-<p class="dim">(no static reservations for this scope)</p>
-{{end}}
+{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
+{{template "lease-sections" .}}
 <h2>dnsmasq log (last {{len .DnsmasqLog}} line(s) from {{.TargetNode}})</h2>
 {{if .DnsmasqLog}}
 <pre>{{range .DnsmasqLog}}{{.}}
@@ -935,6 +940,8 @@ type scopeDetailData struct {
 	// Pending is true when this page's Configuration/Edit sections came from
 	// an existing candidate rather than live config.
 	Pending bool
+	// Bulk is the outcome of a bulk action on this scope's leases.
+	Bulk *bulkResult
 }
 
 // leaseRow is one DHCP lease, formatted for display.
@@ -945,6 +952,7 @@ type leaseRow struct {
 	HostnameDisplay string
 	Expiry          string
 	Static          bool
+	ClientID        string
 }
 
 // dnsmasqLogLines is a small, useful-at-a-glance window on real recent
@@ -1120,7 +1128,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.PoolUsagePct = data.PoolUsed * 100 / data.PoolSize
 		}
 		for _, l := range leases {
-			row := leaseRow{MAC: l.MAC, IP: l.IP, Hostname: l.Hostname, HostnameDisplay: l.Hostname, Static: l.NeverExpires}
+			row := leaseRow{MAC: l.MAC, IP: l.IP, Hostname: l.Hostname, HostnameDisplay: l.Hostname, Static: l.NeverExpires, ClientID: l.ClientID}
 			if row.HostnameDisplay == "" {
 				row.HostnameDisplay = "—"
 			}

@@ -72,8 +72,8 @@ func TestConfigDocumentHashes_IgnoreNodeLocalAndMetadataFields(t *testing.T) {
 
 func TestHashedKeys(t *testing.T) {
 	v1, v2 := HashedKeys()
-	if len(v1) != 21 || len(v2) != 30 {
-		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 30", len(v1), len(v2))
+	if len(v1) != 21 || len(v2) != 31 {
+		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 31", len(v1), len(v2))
 	}
 	set := map[string]bool{}
 	for _, k := range v2 {
@@ -106,5 +106,16 @@ func TestReachTargets_HashOnlyWhenSet(t *testing.T) {
 	}
 	if b == v2 {
 		t.Error("the targets are not covered by the v2 hash")
+	}
+}
+
+func TestScopeStartBatch_HashOnlyWhenSet(t *testing.T) {
+	base := hashFixture()
+	v1, v2 := base.ConfigDocumentHashes()
+	c := hashFixture()
+	c.ScopeStartBatch = 25
+	a, b := c.ConfigDocumentHashes()
+	if a != v1 || b == v2 {
+		t.Errorf("setting the batch size: v1 %v->%v v2 %v->%v", v1, a, v2, b)
 	}
 }

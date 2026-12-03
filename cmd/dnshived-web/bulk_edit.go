@@ -27,6 +27,8 @@ type bulkSpec struct {
 type bulkChange struct{ Host, Type, Before, After string }
 
 var bulkActions = map[string]string{
+	"disable":   "Disable (keep, do not answer)",
+	"enable":    "Enable",
 	"ttl":       "Set the TTL",
 	"ttlclear":  "Follow the domain's TTL",
 	"probe-on":  "Include in probe checks",
@@ -120,6 +122,7 @@ func newRecordIndex() *recordIndex {
 
 func normalizedRecord(h config.LocalDomainHost) config.LocalDomainHost {
 	h.TTL = 0
+	h.Disabled = false
 	h.Host = strings.ToLower(domHostLabel(h.Host))
 	h.Type = strings.ToUpper(h.Type)
 	return h
@@ -215,6 +218,21 @@ func applyBulk(in []config.LocalDomain, idx int, sel map[string]bool, spec bulkS
 				note(*h, label(h.ProbeDisabled), label(off))
 			}
 			h.ProbeDisabled = off
+		}
+	case "disable", "enable":
+		off := spec.Action == "disable"
+		label := func(b bool) string {
+			if b {
+				return "disabled"
+			}
+			return "answered"
+		}
+		for _, i := range picked {
+			h := &src.Records[i]
+			if h.Disabled != off {
+				note(*h, label(h.Disabled), label(off))
+			}
+			h.Disabled = off
 		}
 	case "value":
 		for _, i := range picked {

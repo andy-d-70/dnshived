@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -323,5 +324,26 @@ func TestJournalPending_WholeDocumentSavesWithABaseNeverUndoEachOther(t *testing
 	v := readCandidate(t, j)
 	if v.Candidate.LogLevel != "debug" || len(v.Candidate.GlobalDNSRecords) != 1 {
 		t.Fatalf("bob's whole document still held log_level info, but only his item may count: %+v", v.Candidate)
+	}
+}
+
+// The catch-up of a refused staging waits until this core holds what made the leader refuse; it needs to know what.
+func TestForwardedConflictSaysUpToWhereTheLeaderWas(t *testing.T) {
+	cores := threeCores(t)
+	f := follower(cores)
+	entry := func(old, new string) []cfgjournal.Entry {
+		e := cfgjournal.Entry{Doc: cfgJournalDoc, Path: "log_level", New: json.RawMessage(new)}
+		if old != "" {
+			e.Old = json.RawMessage(old)
+		}
+		return []cfgjournal.Entry{e}
+	}
+	if _, err := f.j.propose(cfgjournal.Meta{Author: "ann", TimeMs: 1}, entry("", `"debug"`)); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.j.forward(cfgjournal.Meta{Author: "bob", TimeMs: 2}, entry("", `"warning"`))
+	var ce *cfgjournal.ConflictError
+	if !errors.As(err, &ce) || ce.Rev == 0 {
+		t.Fatalf("err = %v, revision %v: want a conflict that names the leader's revision", err, ce)
 	}
 }

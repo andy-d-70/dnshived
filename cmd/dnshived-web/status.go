@@ -1085,6 +1085,10 @@ func planeHealthWhatInfo(what string) (soft bool, title string) {
 		return false, "This node's own physical trunk interface has lost carrier (cable unplugged, switch port down, ...) — every scope on that trunk has been force-closed immediately as a safety precaution. Clears automatically the moment the physical link comes back; if it doesn't, check the cable/switch port directly."
 	case "neighbour_table":
 		return false, "The kernel's ARP table on this node is nearly full or too small for the number of scopes. Each scope needs an entry for every other core and the probe host; when the table is full, VRRP messages between the cores fail and clients may not be reached. Raise net.ipv4.neigh.default.gc_thresh1/2/3 on this host as described in the installation guide."
+	case "config_refused":
+		return false, "dnsmasq does not accept the configuration dnshived built from the current data, so the previous one is still in use: later changes are not answered yet. The message names the line; correct that entry."
+	case "own_dhcp_unused":
+		return true, "This scope is set to be answered by dnshived's own DHCP server, but something in its data cannot be converted, so dnsmasq answers it. The message says what."
 	case "trunk_missing":
 		return false, "A trunk named in the cluster configuration has no interface on this node: either its mapping (for example trunk1 to ens19) is missing for this node, or the mapped interface does not exist. No scope on that trunk can be built here until it is fixed. The mapping of each node is shown in the topology view."
 	case "peer_mgmt_down":
@@ -1334,9 +1338,9 @@ setting once every node is reachable.</strong></p>
 {{end}}</section>
 
 <section class="card" data-w="paths">
-<h2>Telemetry <span class="info-ico" title="what each core node reports about itself right now, and the paths between the nodes; hover a value for the details">ⓘ</span></h2>
+<h2>Telemetry <span class="info-ico" title="what each core node reports about itself right now, and the paths between the nodes; hover a value for the details">ⓘ</span> <span class="dim" style="font-size:12px;font-weight:400" title="CPU, memory, swap and disk: the percentage in use, not free">% = used</span></h2>
 {{if .Telemetry}}<table class="small fixed-table telemetry"><colgroup><col style="width:19%"><col style="width:12%"><col style="width:17%"><col style="width:12%"><col style="width:13%"><col style="width:12%"><col style="width:15%"></colgroup>
-<tr><th>Node</th><th>CPU</th><th>Load</th><th>Mem</th><th>Swap</th><th title="space used on the fullest filesystem dnshived writes to">Disk</th><th title="disk pressure: share of the last 60 s in which something waited for the disk">IO wait</th></tr>
+<tr><th>Node</th><th title="CPU busy">CPU</th><th title="1-minute load / number of CPUs">Load</th><th title="memory in use, without reclaimable cache">Mem</th><th title="swap space in use">Swap</th><th title="space used on the fullest filesystem dnshived writes to">Disk</th><th title="disk pressure: share of the last 60 s in which something waited for the disk">IO wait</th></tr>
 {{range .Telemetry}}<tr><td title="{{.Title}}"><span class="node-{{.Name}}">{{.Name}}</span></td>{{range .Cells}}<td class="{{.Class}}" title="{{.Title}}">{{.Text}}</td>{{end}}</tr>
 {{end}}</table>{{end}}
 <p><span class="{{.PathsSummaryClass}}" title="each worker trunk's own alternate path to every other core role — continuously monitored, not actively used until a peer's primary (mgmt) path goes down{{if .VLANPaths}}. {{.VLANPaths}} VLAN path(s) run over the trunks{{end}}">{{.PathsSummaryText}}</span>

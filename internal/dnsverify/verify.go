@@ -299,6 +299,9 @@ func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 	}
 	for _, d := range c.LocalDomains {
 		for i := range d.Records {
+			if d.Records[i].Disabled {
+				continue
+			}
 			record(d.ExpandedRecord(i), d.Records[i].TTL)
 		}
 	}

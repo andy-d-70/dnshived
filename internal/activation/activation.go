@@ -35,6 +35,10 @@ const OwnDHCPVersion = "0.9.8.11~dev-9"
 // (older cores require it to be unique in the whole cluster and refuse such a configuration).
 const VLANVRRPVersion = "0.9.8.11~dev-55"
 
+// DNSDisableVersion is the version every core member must run before a DNS record may be disabled (older cores
+// would keep answering it and drop the mark when they rewrite the configuration).
+const DNSDisableVersion = "0.9.8.11~dev-69"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`

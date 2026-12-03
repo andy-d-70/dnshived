@@ -127,6 +127,7 @@ func (c *Cluster) v2Extra() documentV2Extra {
 		BackupIntervalHours: c.BackupIntervalHours, BackupRetentionCount: c.BackupRetentionCount,
 		BackupPassword: c.BackupPassword, BackupReplicateToPeers: c.BackupReplicateToPeers,
 		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes), ReachTargets: c.ReachTargets,
+		ScopeStartBatch: c.ScopeStartBatch,
 	}
 }
 

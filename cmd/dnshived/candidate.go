@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"os"
@@ -62,12 +63,19 @@ func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int
 	candidate := *live
 	upd.applyTo(&candidate)
 	accessUpd.applyTo(&candidate)
+	staged, ok, err := loadCandidateConfig(dataDir)
+	if err != nil {
+		return http.StatusInternalServerError, map[string]string{"error": "load staged changes: " + err.Error()}
+	}
+	if ok {
+		upd.keepStaged(&candidate, staged)
+	}
 
 	result := candidate.ValidateExtended()
 	if !result.OK() {
 		return http.StatusBadRequest, result
 	}
-	if err := checkVRRPReuse(live, &candidate); err != nil {
+	if err := cmp.Or(checkConflicts(live, &candidate), checkFeatureGates(live, &candidate)); err != nil {
 		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 
@@ -126,18 +134,32 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	next := *live
 	upd.applyTo(&next)
 	accessUpd.applyTo(&next)
+	staged, _, exists, err := j.candidateLocked(dataDir)
+	if err != nil {
+		return http.StatusInternalServerError, map[string]string{"error": "load staged changes: " + err.Error()}
+	}
+	if exists {
+		upd.keepStaged(&next, staged)
+	}
 	result := next.ValidateExtended()
 	if !result.OK() {
 		return http.StatusBadRequest, result
 	}
-	if err := checkVRRPReuse(live, &next); err != nil {
+	if upd.OwnOnly {
+		// The shared part, and what it may conflict with, is checked by the core that stages it.
+		if err := j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
+			return http.StatusInternalServerError, map[string]string{"error": "stage this core's own fields: " + err.Error()}
+		}
+		return http.StatusOK, map[string]interface{}{"ok": true, "journal": true}
+	}
+	if err := cmp.Or(checkConflicts(live, &next), checkFeatureGates(live, &next)); err != nil {
 		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 	if len(upd.Base) == 0 {
 		if err := j.stageLocked(dataDir, &next, upd.Author); err != nil {
 			return proposeStatus(err), proposeError(err)
 		}
-		return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings}
+		return http.StatusOK, map[string]interface{}{"ok": true, "journal": true, "warnings": result.Warnings}
 	}
 	base, err := cfgjournal.DecodeTree(upd.Base)
 	if err != nil {
@@ -157,5 +179,25 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	if err := j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "stage this core's own fields: " + err.Error()}
 	}
-	return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings}
+	return http.StatusOK, map[string]interface{}{"ok": true, "journal": true, "warnings": result.Warnings}
+}
+
+// keepStaged gives next the staged value of every field the request leaves out. Without it such a field would fall
+// back to the committed value and silently undo what was staged.
+func (u configUpdate) keepStaged(next, staged *config.Cluster) {
+	if staged == nil {
+		return
+	}
+	if u.ParkedScopes == nil {
+		next.ParkedScopes = staged.ParkedScopes
+	}
+	if u.ReachTargets == nil {
+		next.ReachTargets = staged.ReachTargets
+	}
+	if len(u.Access) == 0 {
+		next.Access = staged.Access
+	}
+	if u.ScopeStartBatch == nil {
+		next.ScopeStartBatch = staged.ScopeStartBatch
+	}
 }

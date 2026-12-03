@@ -377,9 +377,20 @@ func handleImportStage(ref *configRef) http.HandlerFunc {
 			http.Redirect(w, r, "/config/import?t="+url.QueryEscape(r.PostForm.Get("t")), http.StatusSeeOther)
 			return
 		}
-		payload := clusterPushPayloadFrom(out)
-		payload.Scopes = out.Scopes
 		user, _ := userFromContext(r)
-		pushCandidateAndRenderResult(w, cfg, payload, user, "/pending", "to the pending changes")
+		back, backText := "/pending", "to the pending changes"
+		var added []string
+		for _, g := range rep.Groups {
+			if g.Group == configimport.GroupScopes {
+				added = append(append(added, g.Added...), g.Changed...)
+			}
+		}
+		if len(added) > 0 {
+			out.ParkedScopes = noteParked(out.ParkedScopes, added, config.ParkedNote{At: time.Now().Unix(), By: user.Name, From: it.name})
+			back, backText = "/scopes?parked=new#parked", "show the imported scopes"
+		}
+		payload := clusterPushPayloadChange(current, out)
+		payload.Scopes = out.Scopes
+		pushCandidateAndRenderResult(w, cfg, payload, user, back, backText)
 	}
 }

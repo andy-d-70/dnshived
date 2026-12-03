@@ -4,6 +4,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,6 +182,9 @@ func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, chan
 	}
 	entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
 	if err != nil || len(entries) == 0 {
+		return err
+	}
+	if err := j.validateStaged(lt, pd, changes); err != nil {
 		return err
 	}
 	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
@@ -390,8 +394,11 @@ func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, autho
 		return err
 	}
 	entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
-	if err != nil || len(entries) == 0 {
-		return err
+	if err != nil {
+		return j.keepRefused(err, changes, author)
+	}
+	if len(entries) == 0 {
+		return nil
 	}
 	if err := j.validateStaged(lt, pd, changes); err != nil {
 		return err
@@ -461,7 +468,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 						if c, err = j.doc.Candidate(cand); err == nil {
 							if res := c.ValidateExtended(); !res.OK() {
 								err = fmt.Errorf("the committed configuration would not be valid: %v", res.Errors)
-							} else if err = checkVRRPReuse(live, c); err == nil {
+							} else if err = cmp.Or(checkConflicts(live, c), checkFeatureGates(live, c)); err == nil {
 								err = checkCutover(live, c, req.ForceCutover, req.Author)
 							}
 						}
@@ -529,6 +536,11 @@ func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, change
 	if err != nil {
 		return err
 	}
+	// Read before applying: Apply may change the tree it is given.
+	before, err := j.doc.Candidate(mat)
+	if err != nil {
+		return err
+	}
 	recs := make([]cfgjournal.Record, len(changes))
 	for i := range changes {
 		recs[i] = cfgjournal.Record{Entry: changes[i]}
@@ -544,5 +556,5 @@ func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, change
 	if res := c.ValidateExtended(); !res.OK() {
 		return fmt.Errorf("the staged configuration would not be valid: %v", res.Errors)
 	}
-	return checkVRRPReuse(currentConfig.Load(), c)
+	return cmp.Or(checkConflicts(before, c), checkFeatureGates(currentConfig.Load(), c))
 }

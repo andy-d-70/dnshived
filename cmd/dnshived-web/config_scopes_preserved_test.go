@@ -4,7 +4,9 @@
 package main
 
 import (
+	"dnshived/internal/cfgjournal"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,9 +26,14 @@ func fakeCandidateNode(t *testing.T, live config.Cluster) (*httptest.Server, *co
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/config":
 			json.NewEncoder(w).Encode(live)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/candidate":
-			if err := json.NewDecoder(r.Body).Decode(&pushed); err != nil {
+			body, err := io.ReadAll(r.Body)
+			if err == nil {
+				err = json.Unmarshal(body, &pushed)
+			}
+			if err != nil {
 				t.Errorf("decode pushed candidate: %v", err)
 			}
+			checkPushedBase(t, live, body)
 			json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		default:
 			http.NotFound(w, r)
@@ -187,5 +194,55 @@ func TestHandleProbeSettingsPost_PreservesLiveClusterFieldsUnedited(t *testing.T
 	}
 	if pushed.ProbeIntervalMS != 9000 {
 		t.Errorf("edited ProbeIntervalMS not applied: got %d, want 9000", pushed.ProbeIntervalMS)
+	}
+}
+
+// checkPushedBase holds every handler to what the configuration journal relies on: it stages the difference between
+// the base a request names and what it wants. A base that already holds the change stages nothing.
+func checkPushedBase(t *testing.T, live config.Cluster, body []byte) {
+	t.Helper()
+	var p struct {
+		Base json.RawMessage `json:"base"`
+	}
+	var want config.Cluster
+	if json.Unmarshal(body, &p) != nil || len(p.Base) == 0 || json.Unmarshal(body, &want) != nil {
+		return
+	}
+	diff := func(from any, to config.Cluster) []string {
+		tree, err := cfgjournal.Replicated(&to)
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		entries, err := cfgjournal.FromChange("x", from, tree, 0)
+		if err != nil {
+			t.Error(err)
+		}
+		var paths []string
+		for _, e := range entries {
+			paths = append(paths, e.Path)
+		}
+		return paths
+	}
+	base, err := cfgjournal.DecodeTree(p.Base)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	liveTree, err := cfgjournal.Replicated(&live)
+	if err != nil {
+		t.Error(err)
+		return
+	}
+	has := map[string]bool{}
+	for _, path := range diff(base, want) {
+		has[path] = true
+	}
+	for _, path := range diff(liveTree, want) {
+		// Collections the request adds to or removes from must be part of what the journal stages.
+		top, _, _ := strings.Cut(path, "/")
+		if (top == "parked_scopes" || top == "local_domains" || top == "scopes") && !has[path] {
+			t.Errorf("the request changes %s, but its base already holds that: the journal would stage nothing for it", path)
+		}
 	}
 }

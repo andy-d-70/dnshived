@@ -20,6 +20,7 @@ const domDHCPNames = "(DHCP names)"
 var domRecordTypes = []string{"A", "AAAA", "CNAME", "MX", "TXT", "SRV", "PTR", "CAA"}
 
 type domRow struct {
+	Off                    bool
 	Host, Type, Value, TTL string
 	Line                   string
 	Dynamic                bool
@@ -123,7 +124,7 @@ func domainRowsFor(cluster config.Cluster, d config.LocalDomain, virtual bool) (
 	if !virtual {
 		for _, h := range d.Records {
 			static = append(static, domRow{Host: domHostLabel(h.Host), Type: strings.ToUpper(h.Type), Value: domValueText(h),
-				TTL: ttlText(h.TTL), Line: formatDomainHostLine(h), Title: d.Name})
+				TTL: ttlText(h.TTL), Line: formatDomainHostLine(h), Title: d.Name, Off: h.Disabled})
 		}
 	}
 	suffix := "." + strings.ToLower(strings.TrimSuffix(d.Name, "."))
@@ -151,7 +152,7 @@ func domFilter(rows []domRow, q, show string) []domRow {
 	q = strings.ToLower(strings.TrimSpace(q))
 	var out []domRow
 	for _, r := range rows {
-		if show == "static" && r.Dynamic || show == "dhcp" && !r.Dynamic {
+		if show == "static" && r.Dynamic || show == "dhcp" && !r.Dynamic || show == "off" && !r.Off {
 			continue
 		}
 		if q != "" && !strings.Contains(strings.ToLower(r.Host+" "+r.Type+" "+r.Value), q) {
@@ -267,7 +268,7 @@ func buildDomEditor(cluster config.Cluster, pending bool, q url.Values) domEdito
 	all := append(append([]domRow(nil), static...), dynRows...)
 
 	data.Q = listQuery(q)
-	data.Show = listShow(q.Get("show"), "static", "dhcp")
+	data.Show = listShow(q.Get("show"), "static", "dhcp", "off")
 	sortKey := q.Get("sort")
 	desc := q.Get("dir") == "desc"
 	per := pagerPer(q)
@@ -290,11 +291,17 @@ func buildDomEditor(cluster config.Cluster, pending bool, q url.Values) domEdito
 				data.BulkTargets = append(data.BulkTargets, d.Name)
 			}
 		}
-		for _, k := range []string{"ttl", "ttlclear", "probe-on", "probe-off", "value", "move", "copy", "delete"} {
+		for _, k := range []string{"disable", "enable", "ttl", "ttlclear", "probe-on", "probe-off", "value", "move", "copy", "delete"} {
 			data.BulkActions = append(data.BulkActions, bulkOption{k, bulkActions[k]})
 		}
 	}
-	data.Chips = listChips("/config/domains", "", keep, data.Show, []chipDef{{"", "All", len(all)}, {"static", "Static", len(static)}, {"dhcp", "DHCP names", len(dynRows)}})
+	off := 0
+	for _, r := range static {
+		if r.Off {
+			off++
+		}
+	}
+	data.Chips = listChips("/config/domains", "", keep, data.Show, []chipDef{{"", "All", len(all)}, {"static", "Static", len(static)}, {"dhcp", "DHCP names", len(dynRows)}, {"off", "Disabled", off}})
 	rows := domFilter(all, data.Q, data.Show)
 	domSort(rows, sortKey, desc)
 	data.Total = len(rows)
@@ -391,6 +398,7 @@ func domRecordLine(f url.Values) (string, error) {
 
 func sameRecord(a, b config.LocalDomainHost) bool {
 	a.TTL, b.TTL = 0, 0
+	a.Disabled, b.Disabled = false, false
 	a.Host, b.Host = domHostLabel(a.Host), domHostLabel(b.Host)
 	a.Host, b.Host = strings.ToLower(a.Host), strings.ToLower(b.Host)
 	a.Type, b.Type = strings.ToUpper(a.Type), strings.ToUpper(b.Type)
@@ -611,9 +619,10 @@ var domEditorTmpl = template.Must(template.New("domains").Parse(pagerBarDefineHT
 <tr><th>{{if .BulkActions}}<input type="checkbox" id="sel-all" aria-label="Select the shown records">{{end}}</th>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
 {{range .Rows}}<tr>
 <td style="text-align:center">{{if and .Line $.BulkActions}}<input type="checkbox" class="sel" name="line" value="{{.Line}}" form="bulk-form" aria-label="Select {{.Host}} {{.Type}}">{{end}}</td>
-<td class="mono">{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
+<td class="mono">{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
 <td style="width:3rem;text-align:center">{{if .Line}}{{if not $.Linked}}<details class="row-menu"><summary aria-haspopup="menu" title="actions">&#9776;</summary><div class="row-menu-list" role="menu">
 <button type="button" role="menuitem" class="rec-edit" data-line="{{.Line}}">Edit…</button>
+<form method="post" action="/config/domains/{{$.Domain.Name}}/bulk/stage"><input type="hidden" name="action" value="{{if .Off}}enable{{else}}disable{{end}}"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem">{{if .Off}}Enable{{else}}Disable{{end}}</button></form>
 {{if or (eq .Type "A") (eq .Type "AAAA") (eq .Type "CNAME")}}<form method="post" action="/config/domains/{{$.Domain.Name}}/template" onsubmit="var n=prompt('Name of the record set made from {{.Host}} (its records, service records and aliases):','{{.Host}}');if(!n)return false;this.set_name.value=n;return true"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="set_name"><button type="submit" role="menuitem">Make a record set…</button></form>{{end}}
 <form method="post" action="/config/domains/{{$.Domain.Name}}/records/delete" onsubmit="return confirm('Delete this record?')"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem" class="danger">Delete…</button></form>
 </div></details>{{end}}{{end}}</td></tr>

@@ -95,16 +95,15 @@ func main() {
 	go func() {
 		scopeTicker := time.NewTicker(time.Duration(cfg.probeInterval()) * time.Millisecond)
 		sigs := newScopeSigTracker()
+		reprobes := newReprobeQueue(reprobeWorkers, reprobeViewAge,
+			func() (clusterView, error) { return fetchClusterView(cfg) },
+			func(view clusterView, scope string) {
+				reprobeScope(cfg, store, tracker, events, debounce, scope, view)
+			})
 		for range scopeTicker.C {
 			// A scope whose probe config changed (re-enabled, moved) is
 			// probed right away, off the slow sweep's schedule.
-			for _, scope := range refreshScopeSetTracking(cfg, store, tracker, sigs) {
-				go func(scope string) {
-					if _, _, err := probeScopeNow(cfg, store, tracker, events, debounce, scope); err != nil {
-						log.Printf("[PROBE:CONFIG] immediate re-probe of %s: %v", scope, err)
-					}
-				}(scope)
-			}
+			reprobes.add(refreshScopeSetTracking(cfg, store, tracker, sigs))
 		}
 	}()
 

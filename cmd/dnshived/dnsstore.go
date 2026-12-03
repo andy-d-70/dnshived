@@ -63,6 +63,7 @@ func dnsStoreInput() dnsservice.CompileInput {
 	cfg := currentConfig.Load()
 	in := dnsservice.CompileInput{NegTTL: dnsStoreNegTTL, Reserved: map[string]string{}}
 	in.ReservedNames = dnsdata.ReservedNames(cfg)
+	in.Disabled = cfg.SuppressedDNSRecords()
 	var domains []string
 	for _, d := range cfg.LocalDomains {
 		if c, err := dnsanswer.CanonicalName(d.Name); err == nil {

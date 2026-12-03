@@ -4,11 +4,38 @@
 
 **New**
 
+- Enabling many scopes at once: they start serving in batches (`scope_start_batch`, default 10, on Cluster settings; used when more than three batches are enabled by one change).
+- Scope page: reservations (with client ID, extra names, lease time and ID) and then dynamic leases, both with filter, sort, paging and selection: ping, export, delete reservations (backup first), make static, release (pings first and asks). The per-row fields and buttons moved into the row menu. Ping needs every core on this version.
+- Probes list: select several scopes and switch probing on or off as one pending change, or probe them now (a few at a time).
+- Parked scopes: search, sort, paging and selection (enable, remove); an "Added" column (when, by whom, from which file); the latest import is marked and has its own filter; staged parked scopes are listed too. Importing a file of the same cluster keeps the per-node addresses.
+- Scopes list: select several scopes (kept across pages and filters) and enable, disable, move, rebalance or delete them as one pending change. Deleting several scopes takes a backup first with the stored backup password (no backup, no delete) and offers an encrypted file of the deleted scopes that the import reads.
+- DNS: a domain record can be disabled. It stays in the domain but is not answered; it still counts for duplicate and CNAME checks. Possible only once every core runs this version; downgrading answers such records again. In the text format a disabled record ends in "|off".
+- DHCP client names: a client can no longer take a reservation's extra DNS name, and of two clients with the same name the earlier lease keeps it. The refused name is logged.
+- Overview, Telemetry: the card says that the percentages are the share in use.
+
 - Overview: the "Cluster paths" card is now "Telemetry": CPU, load, memory, swap, disk space and disk pressure of every core, with the paths in one line below. Cores on an older version show "–". Disk pressure needs a kernel with pressure figures (see the installation guide).
 - Overview: a replicated store that keeps electing or a core that falls behind is now reported under Needs attention.
 
 **Bug fixes**
 
+- With many scopes, served scopes could stop during a large change because renewing their permissions took longer than a permission lasts. The daemon now uses more connections to each core, no longer renews scopes it has just closed, and reports a renewal round that takes too long.
+- With a probe host, changing many scopes at once could bring the cores to a halt: the probe re-checked every changed scope at the same time and fetched the whole scope list for each. It now re-checks a few at a time on one shared fetch, and a core answers concurrent requests for that list from one copy.
+- On a busy host a slow answer from systemd was read as "every service is stopped", so services were restarted instead of reloaded. The last known state is used until systemd answers again.
+- Disabling many served scopes left them served until the whole reconcile pass had finished; their DHCP gates are now closed first.
+- The daemon used far more memory than its data: the data store kept up to 512 earlier states, after bulk changes each nearly a full copy, which could end in an out-of-memory kill. It now keeps a state only where its log can still be cut back to.
+- Taking over or enabling hundreds of scopes at once could stop scopes that were already served: one pass opened all of them, so lease renewal and token renewal came too late. A pass now starts new opens for 3 seconds and leaves the rest to the next one; a slow pass is logged.
+- With many scopes, staging, commit, discard and backups could be reported as failed although they went through (5 second limit). The result page now says when the outcome is unknown, and a commit no one answered is no longer shown as done.
+- With the configuration journal, importing a file or restoring a backup reported success and staged nothing.
+- With backup replication on, three cores each made a backup under the same name and overwrote each other's; one core now makes it.
+- Scopes waiting for their start batch were warned about as served by no core, which also sent notifications.
+- Of two clients with one name, cores could choose differently when one lacked the lease time.
+- DNS data that dnsmasq cannot start with was accepted (two CNAMEs for a name, or a CNAME loop), so the next restart could have taken DNS down. A change that adds such data, a CNAME beside other records, an address reserved twice, or a reserved address outside its network or on the VIP is now refused. Data already like this still loads and is listed as a warning.
+- A new central DNS or DHCP configuration is tested with dnsmasq before it replaces the running one; a refused one is reported and the previous one stays.
+- A scope set to dnshived's own DHCP server whose data it cannot take was handed to dnsmasq without a word; it is now reported.
+- Saving Cluster settings dropped staged parked scopes and a staged access list, and was refused after a staged enable of a parked scope. Fields a request leaves out now keep their staged value.
+- With the configuration journal, staging could be refused with "someone else changed ... in the meantime" although nobody had: every core wrote the same change at once. One core now stages it. Update every core.
+- A refused change is now kept in the journal's conflict log; editing something another operator removed says so; the result page no longer claims nothing was staged when it was.
+- A DHCP client could take the name of a domain record by sending the full name, and a name with spaces or line breaks was written into the DNS hosts file as it came.
 - Overview, Arrange: the ✕ did not hide "Recent events", and "+" put a widget far below the page, so it seemed to disappear.
 - Overview: on reload the cards were briefly drawn slightly larger.
 - Overview, Health checks: "Arbiter quorum" is now "Witness quorum" (there is no arbiter role).
