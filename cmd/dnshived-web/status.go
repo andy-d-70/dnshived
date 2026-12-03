@@ -658,7 +658,7 @@ func coherenceWarningTitle(w string) string {
 	case strings.HasPrefix(w, "JOURNAL:"):
 		return "This core's configuration stopped following the configuration journal at a conflict. It takes a copy from a core that follows the journal without errors and keeps its own differing values in the conflict log. It waits when no core offers a usable copy, and it stops for a person when the copy would change many items. Then an administrator declares one core's configuration the cluster's state (POST /api/v1/cfgjournal/rebase on that core, a backup is taken first); the other cores follow it."
 	case strings.HasPrefix(w, "TRUNK PATH:"):
-		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. Most common cause on Debian 13: reverse-path filtering (net.ipv4.conf.<trunk>.rp_filter, default 2) drops beacons on a trunk with no IPv4 address; dnshived sets it to 0 when it brings the trunk up, but a non-zero net.ipv4.conf.all.rp_filter still overrides that (the daemon log names it). Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
+		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. A common cause is reverse-path filtering (rp_filter) on a trunk without an IPv4 address; dnshived checks this every few seconds and switches it off again. If the filter cannot be switched off, the warning names the setting: net.ipv4.conf.all.rp_filter must be 0 and is the administrator's to set. Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
 	case strings.HasPrefix(w, "OUTAGE HOLD:"):
 		return "After a start a node compares its configuration with its peers before it starts scopes, and a node that was declared removed (the operator ran force-standalone on another node) stops serving. A hold from a start clears by itself once the peers agree or the catch-up has run; a membership hold needs the node to be re-adopted from Cluster Config. A node that serves an unverified configuration found no peer within 30 seconds."
 	case strings.HasPrefix(w, "OUTAGE RULES:"):
@@ -1012,7 +1012,11 @@ func trunkPathWarnings(rows []statusRow) []string {
 		}
 		for _, trunk := range row.Status.TopologyTrunks {
 			if !heard[trunk] {
-				warnings = append(warnings, fmt.Sprintf("TRUNK PATH: %s hears no beacon from any peer on %s", row.Status.Role, trunk))
+				w := fmt.Sprintf("TRUNK PATH: %s hears no beacon from any peer on %s", row.Status.Role, trunk)
+				if why := row.Status.TopologyTrunkFilters[trunk]; why != "" {
+					w += " (" + why + ")"
+				}
+				warnings = append(warnings, w)
 			}
 		}
 	}

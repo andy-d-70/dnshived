@@ -1285,6 +1285,13 @@ func TestTrunkPathWarnings(t *testing.T) {
 		t.Error("TRUNK PATH warning has no tooltip")
 	}
 
+	rows[0].Status.TopologyTrunkFilters = map[string]string{"ens20": "rp_filter=2 on the interface"}
+	got = trunkPathWarnings(rows)
+	want = []string{"TRUNK PATH: core-1 hears no beacon from any peer on ens20 (rp_filter=2 on the interface)"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("trunkPathWarnings with a filtered trunk = %v, want %v", got, want)
+	}
+
 	alone := []statusRow{core("core-1", "STABLE", []string{"ens19"}), {FetchError: "unreachable"}}
 	if got := trunkPathWarnings(alone); got != nil {
 		t.Errorf("with no other reachable core, trunkPathWarnings = %v, want nil", got)
