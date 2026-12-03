@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +43,8 @@ type CompileInput struct {
 	ReservedNames []dnsdata.ReservedName
 	NegTTL        uint32
 	MaxNames      int
+	// Disabled are configured records that must not be answered, even if the store still holds them.
+	Disabled []config.DNSRecord
 }
 
 type Options struct {
@@ -182,6 +185,9 @@ func fingerprint(rev uint64, in CompileInput, leases []dnsdata.LeaseName) [32]by
 	for _, z := range in.Zones {
 		fmt.Fprintf(h, "z:%s:%v|", z.Name, z.Forward)
 	}
+	for _, r := range in.Disabled {
+		fmt.Fprintf(h, "d:%s:%s:%s:%s|", r.Name, r.Type, r.Value, r.Target)
+	}
 	for _, r := range in.ReservedNames {
 		fmt.Fprintf(h, "r:%s:%s:%s|", r.Name, r.IP, r.Scope)
 	}
@@ -219,6 +225,7 @@ func (s *Service) Rebuild(force bool) error {
 	}
 	set := dnsdata.ReadSettings(view)
 	spec, rep := dnsdata.Compile(view, dnsdata.CompileConfig{Zones: in.Zones, DefaultTTL: set.DefaultTTL, NegTTL: in.NegTTL, Authoritative: set.Authoritative})
+	off := dnsdata.Suppress(spec, in.Disabled)
 	dnsdata.MergeReserved(spec, in.ReservedNames, set.DefaultTTL)
 	var authored map[string]struct{}
 	authoredCount := len(spec.RRs)
@@ -228,7 +235,17 @@ func (s *Service) Rebuild(force bool) error {
 			authored[rr.Owner] = struct{}{}
 		}
 	}
-	cols := dnsdata.MergeLeases(spec, leases, set.DefaultTTL)
+	// A disabled name stays taken: a DHCP client must not get it meanwhile.
+	for name := range off {
+		if authored != nil {
+			authored[name] = struct{}{}
+		}
+	}
+	free := slices.DeleteFunc(slices.Clone(leases), func(l dnsdata.LeaseName) bool {
+		c, err := dnsanswer.CanonicalName(l.Name)
+		return err == nil && off[c]
+	})
+	cols := dnsdata.MergeLeases(spec, free, set.DefaultTTL)
 	tb, err := spec.Build()
 	if err != nil {
 		s.fail(old, fp, view.Rev(), err)

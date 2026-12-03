@@ -16,7 +16,9 @@ const (
 	MaxTentative = ringCap / 2
 )
 
-// ringEnt remembers a recent record: its place in the log and the view after it, so a tentative tail can be cut back.
+// ringEnt remembers a recent record: its place in the log and, while it is not below the commit point, the view after
+// it, so a tentative tail can be cut back. Each view can be a nearly complete copy of the data, so older ones are
+// dropped.
 type ringEnt struct {
 	rev   uint64
 	term  uint64
@@ -30,7 +32,26 @@ func (s *Store) pushRing(e ringEnt) {
 	s.ring = append(s.ring, e)
 	if n := len(s.ring); n > ringCap {
 		copy(s.ring, s.ring[n-ringCap:])
+		clear(s.ring[ringCap:])
 		s.ring = s.ring[:ringCap]
+	}
+}
+
+// releaseBelow drops the views of records before rev; the dropped ones are always the front of the ring.
+func (s *Store) releaseBelow(rev uint64) {
+	if len(s.ring) == 0 || rev <= s.ring[0].rev {
+		return
+	}
+	for i := int(min(rev-s.ring[0].rev, uint64(len(s.ring)))) - 1; i >= 0 && s.ring[i].view != nil; i-- {
+		s.ring[i].view = nil
+	}
+}
+
+// releaseViewsLocked drops what lies below the commit point: the log is never cut there.
+func (s *Store) releaseViewsLocked() {
+	s.releaseBelow(s.commit)
+	if b := s.base; b != nil && b.rev < s.commit {
+		s.base = &View{rev: b.rev, term: b.term, chain: b.chain, keyEpoch: b.keyEpoch}
 	}
 }
 
@@ -46,6 +67,9 @@ func (s *Store) ringIndex(rev uint64) int {
 }
 
 func (s *Store) viewAtLocked(rev uint64) (*View, bool) {
+	if rev < s.commit {
+		return nil, false
+	}
 	if s.base != nil && rev == s.base.rev {
 		return s.base, true
 	}
@@ -99,6 +123,7 @@ func (s *Store) AdvanceCommit(rev uint64) error {
 	}
 	s.commit = rev
 	s.cur.Store(v)
+	s.releaseViewsLocked()
 	s.maybeSnapshotLocked()
 	return nil
 }
@@ -210,6 +235,7 @@ func (s *Store) truncateAfterLocked(rev uint64) error {
 	s.seg = &segment{f: f, info: info, off: e.off, size: size}
 	var ring []ringEnt
 	if !atBase {
+		clear(s.ring[idx+1:])
 		ring = s.ring[:idx+1]
 	}
 	s.setHeadLocked(e.view, ring)

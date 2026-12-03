@@ -45,6 +45,8 @@ type Engine struct {
 	// choice instead of each holding on to its own memory.
 	ownerUnserved map[string]ownerUnservedState
 	unservedGrace time.Duration
+	// expectedUnserved: see SetExpectedUnserved.
+	expectedUnserved func(scope string) bool
 
 	// OnGenerationChange fires (async) when generation advances, so the
 	// observer's announced generation can be updated.
@@ -104,6 +106,14 @@ func (e *Engine) DisputeUnservedOwners(scopes []string) {
 			e.ownerUnserved[s] = st
 		}
 	}
+}
+
+// SetExpectedUnserved names the scopes that are not served on purpose; their reassignment is not reported. f must
+// not call back into the engine.
+func (e *Engine) SetExpectedUnserved(f func(scope string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.expectedUnserved = f
 }
 
 func (e *Engine) SetUnservedGrace(d time.Duration) {
@@ -214,7 +224,7 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 			currentServing[a.Scope] = a.Owner
 			continue
 		}
-		if _, observedOther := live.Observed[a.Scope]; !observedOther && !disabled[a.Scope] {
+		if _, observedOther := live.Observed[a.Scope]; !observedOther && !disabled[a.Scope] && (e.expectedUnserved == nil || !e.expectedUnserved(a.Scope)) {
 			why := ""
 			if st.disputed && now.Sub(st.since) < e.unservedGrace {
 				why = ", a peer's map at the same generation names another owner"

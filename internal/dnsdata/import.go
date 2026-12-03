@@ -6,6 +6,8 @@ package dnsdata
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/netip"
+	"slices"
 	"sort"
 	"strings"
 
@@ -121,4 +123,46 @@ func ImportOps(recs []config.DNSRecord) ([]dnsstore.Op, ImportReport) {
 		rep.Records++
 	}
 	return ops, rep
+}
+
+// Suppress takes the given configuration records out of the answers, whatever the store holds, with the reverse
+// records that point at their names. It returns the names that lost an answer.
+func Suppress(spec *dnsanswer.Spec, disabled []config.DNSRecord) map[string]bool {
+	if len(disabled) == 0 {
+		return nil
+	}
+	key := func(owner string, typ uint16, rd []byte) string {
+		return owner + "\x00" + fmt.Sprint(typ) + "\x00" + string(rd)
+	}
+	off := map[string]bool{}
+	ops, _ := ImportOps(disabled)
+	for _, op := range ops {
+		r, err := DecodeRecord(op.Body)
+		if err != nil {
+			continue
+		}
+		rd, err := recordData(&r)
+		if err != nil {
+			continue
+		}
+		off[key(r.Owner, r.Type, rd)] = true
+		if r.Type == dnsanswer.TypeA || r.Type == dnsanswer.TypeAAAA {
+			ip, err := netip.ParseAddr(r.Value)
+			if err != nil {
+				continue
+			}
+			if ptr, err := dnsanswer.ToWire(r.Owner); err == nil {
+				off[key(dnsanswer.ReverseName(ip.Unmap()), dnsanswer.TypePTR, ptr)] = true
+			}
+		}
+	}
+	names := map[string]bool{}
+	spec.RRs = slices.DeleteFunc(spec.RRs, func(rr dnsanswer.RR) bool {
+		if !off[key(rr.Owner, rr.Type, rr.RData)] {
+			return false
+		}
+		names[rr.Owner] = true
+		return true
+	})
+	return names
 }

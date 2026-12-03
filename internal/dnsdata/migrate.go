@@ -164,6 +164,9 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 		var order []string
 		for i := range d.ld.Records {
 			r := &d.ld.Records[i]
+			if r.Disabled {
+				continue
+			}
 			isA, isAAAA := strings.EqualFold(r.Type, "A"), strings.EqualFold(r.Type, "AAAA")
 			if !isA && !isAAAA {
 				continue
@@ -287,6 +290,10 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 	var hosts []*hostGroup
 	for _, d := range doms {
 		for i := range d.ld.Records {
+			if d.ld.Records[i].Disabled {
+				rep.Skipped = append(rep.Skipped, fmt.Sprintf("%s: disabled, the store cannot hold disabled records yet", d.ld.ExpandedRecord(i).Name))
+				continue
+			}
 			var g *hostGroup
 			if d.grp != nil {
 				g = d.grp[i]

@@ -41,7 +41,9 @@ type configPushPayload struct {
 	Author string `json:"author,omitempty"`
 	// Base is the cluster-wide part of the document this change was made on; a daemon with the configuration journal
 	// stages only the items that differ between Base and this payload. Commits do not carry it.
-	Base         json.RawMessage                `json:"base,omitempty"`
+	Base json.RawMessage `json:"base,omitempty"`
+	// OwnOnly asks a core to save only its own secret and identity fields of this change.
+	OwnOnly      bool                           `json:"own_only,omitempty"`
 	PSK          string                         `json:"psk"`
 	TrustedHosts []string                       `json:"trusted_hosts"`
 	TLSCert      string                         `json:"tls_cert"`
@@ -66,6 +68,7 @@ type configPushPayload struct {
 	CoreDNSQueryLogging   bool                  `json:"core_dns_query_logging"`
 	DNSRelayCacheSize     int                   `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                   `json:"dnsrelay_cache_max_bytes"`
+	ScopeStartBatch       int                   `json:"scope_start_batch"`
 	SanityCheckDisabled   bool                  `json:"sanity_check_disabled"`
 
 	// Access is the access list; left out, the daemon keeps what it has.
@@ -442,6 +445,7 @@ func handleConfigPost(ref *configRef) http.HandlerFunc {
 		payload.BackupRetentionCount = current.BackupRetentionCount
 		payload.BackupPassword = current.BackupPassword
 		payload.BackupReplicateToPeers = current.BackupReplicateToPeers
+		keepUnshownClusterFields(&payload, current)
 
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config", "back to editor")
@@ -601,6 +605,8 @@ type configCheckResponse struct {
 	Warnings []string `json:"warnings"`
 	// RestartNeeded is the daemon's own answer.
 	RestartNeeded bool `json:"restart_needed"`
+	// Journal: the node staged into the shared pending list of the configuration journal.
+	Journal bool `json:"journal"`
 	// Error and Code are set when the daemon refuses a push outright (no quorum, stale base).
 	Error string `json:"error"`
 	Code  string `json:"code"`
@@ -1160,6 +1166,16 @@ func pushConfigViaCoordinator(w http.ResponseWriter, cfg *WebConfig, payload con
 
 // parseClusterConfigForm builds a configPushPayload from the CLUSTER
 // settings form's posted values.
+// keepUnshownClusterFields fills what the cluster settings page does not show with the staged values, and says
+// what the change was based on.
+func keepUnshownClusterFields(payload *configPushPayload, current config.Cluster) {
+	keep := clusterPushPayloadFrom(current)
+	payload.Access, payload.ParkedScopes, payload.Base = keep.Access, keep.ParkedScopes, keep.Base
+	if payload.ReachTargets == nil {
+		payload.ReachTargets = keep.ReachTargets
+	}
+}
+
 func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayload, error) {
 	f := r.PostForm
 	var platform *config.Platform
@@ -1183,6 +1199,7 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 
 	dnsRelayCacheSize, _ := strconv.Atoi(strings.TrimSpace(f.Get("dnsrelay_cache_size")))
 	dnsRelayCacheMaxBytes, _ := strconv.Atoi(strings.TrimSpace(f.Get("dnsrelay_cache_max_bytes")))
+	scopeStartBatch, _ := strconv.Atoi(strings.TrimSpace(f.Get("scope_start_batch")))
 
 	return configPushPayload{
 		PSK:                   f.Get("psk"),
@@ -1198,6 +1215,7 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 		CoreDNSQueryLogging:   f.Get("core_dns_query_logging") != "",
 		DNSRelayCacheSize:     dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: dnsRelayCacheMaxBytes,
+		ScopeStartBatch:       scopeStartBatch,
 		SanityCheckDisabled:   f.Get("sanity_check_disabled") != "",
 	}, nil
 }
@@ -1291,6 +1309,14 @@ func clusterPushPayloadFrom(c config.Cluster) configPushPayload {
 	return p
 }
 
+// clusterPushPayloadChange asks for next, a changed copy of read. The base must be what was read: with the changed
+// copy as its own base the journal sees no difference and stages nothing.
+func clusterPushPayloadChange(read, next config.Cluster) configPushPayload {
+	p := clusterPushPayloadNoBase(next)
+	p.Base = replicatedBase(read)
+	return p
+}
+
 // replicatedBase is the cluster-wide part of c as the configuration journal compares it; nil if it cannot be built.
 func replicatedBase(c config.Cluster) json.RawMessage {
 	t, err := cfgjournal.Replicated(&c)
@@ -1351,6 +1377,7 @@ func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 		CoreDNSQueryLogging:   c.CoreDNSQueryLogging,
 		DNSRelayCacheSize:     c.DNSRelayCacheSize,
 		DNSRelayCacheMaxBytes: c.DNSRelayCacheMaxBytes,
+		ScopeStartBatch:       c.ScopeStartBatch,
 		SanityCheckDisabled:   c.SanityCheckDisabled,
 		BackupEnabled:         c.BackupEnabled, BackupIntervalHours: c.BackupIntervalHours,
 		BackupRetentionCount: c.BackupRetentionCount, BackupPassword: c.BackupPassword,

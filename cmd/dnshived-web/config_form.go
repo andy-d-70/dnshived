@@ -92,6 +92,11 @@ two must differ. Changing either needs a daemon restart.</p>
 <tr><td>sanity_check_disabled<br><small class="dim">the "Configuration sane" reconciliation check (Overview) — verifies the live, running system against what's actually configured/intended, self-heals what it safely can (e.g. a relay socket left bound to a stale interface after a rename). On by default while this project actively hunts down drift causes; check this box to turn it off once satisfied — leave unchecked otherwise.</small></td><td><input type="checkbox" name="sanity_check_disabled" value="1" {{if .Cluster.SanityCheckDisabled}}checked{{end}}></td></tr>
 </table>
 
+<h2 id="scope-start">Starting many scopes</h2>
+<table border="1" cellpadding="4">
+<tr><td>scope_start_batch<br><small class="dim">when one change enables more than three times this many scopes, they start serving this many at a time</small></td><td><input type="number" min="0" max="1000" name="scope_start_batch" value="{{if .Cluster.ScopeStartBatch}}{{.Cluster.ScopeStartBatch}}{{end}}" size="10" placeholder="10"></td></tr>
+</table>
+
 <h2 id="dnsrelay-cache">DNS relay cache</h2>
 <p class="dim">Response cache sizing for the standalone dnshived-dnsrelay
 binary — previously only settable by hand-editing dnsrelay.json on each

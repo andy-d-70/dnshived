@@ -198,6 +198,7 @@ func (s *Store) open(o Options) error {
 		cv, s.commit = s.base, s.base.rev
 	}
 	s.cur.Store(cv)
+	s.releaseViewsLocked()
 	return nil
 }
 
@@ -413,6 +414,7 @@ func (s *Store) replay(base *View) (*View, error) {
 			off += n
 			s.maxCommit = max(s.maxCommit, rec.commit)
 			s.pushRing(ringEnt{rev: rec.rev, term: rec.term, chain: rec.chain, view: nv, seg: si.name, off: off})
+			s.releaseBelow(s.maxCommit)
 		}
 		head := uint64(0)
 		if v != nil {
@@ -569,6 +571,7 @@ func (s *Store) appendLocked(typ byte, term uint64, payload []byte, ops []Op, ep
 	if selfCommit {
 		s.commit = rec.rev
 		s.cur.Store(nv)
+		s.releaseViewsLocked()
 		s.maybeSnapshotLocked()
 	}
 	return nv, nil

@@ -481,7 +481,7 @@ func (j *cfgJournalRuntime) forwardReq(m cfgjournal.Meta, entries []cfgjournal.E
 	case resp.StatusCode == http.StatusOK:
 		return cfgjournal.Result{Rev: ans.Rev, Noop: ans.Noop}, nil
 	case ans.Code == "conflict":
-		return cfgjournal.Result{}, &cfgjournal.ConflictError{Path: ans.Path}
+		return cfgjournal.Result{}, &cfgjournal.ConflictError{Path: ans.Path, Rev: ans.Rev}
 	}
 	return cfgjournal.Result{}, fmt.Errorf("%s refused the change: %s", leader, ans.Error)
 }
@@ -527,7 +527,11 @@ func (j *cfgJournalRuntime) handlePropose(allow func(*http.Request) bool) http.H
 		}
 		cfgWriteMu.Unlock()
 		if err != nil {
-			writeJSON(w, proposeStatus(err), proposeError(err))
+			ans := proposeError(err)
+			if ans.Code == "conflict" {
+				ans.Rev = j.store.View().Rev() // what the asking core has to hold before it tries again
+			}
+			writeJSON(w, proposeStatus(err), ans)
 			return
 		}
 		writeJSON(w, http.StatusOK, proposeAnswer{Rev: res.Rev, Noop: res.Noop})

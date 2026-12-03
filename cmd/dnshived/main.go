@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -380,6 +381,11 @@ func main() {
 
 	engine := desired.New(self.Generation, scopeDefs, 60*time.Second, 0)
 	engine.SetTrunkGraceRange(10*time.Second, 55*time.Second)
+	// A scope waiting for its start batch is unserved on purpose: do not report its owner as dropped.
+	engine.SetExpectedUnserved(func(scope string) bool {
+		a := accessAgent.Load()
+		return a != nil && a.StartExpected(scope)
+	})
 	leaseMgr := lease.NewManager(cfg.Role, lease.DefaultTTL)
 
 	watermark, err := fencing.NewWatermark(dataDir(cfg))
@@ -413,6 +419,7 @@ func main() {
 	ag.SetCoreDNSQueryLogging(cfg.CoreDNSQueryLogging)
 	ag.SetDNSRelayCacheSize(cfg.DNSRelayCacheSize)
 	ag.SetDNSRelayCacheMaxBytes(cfg.DNSRelayCacheMaxBytes)
+	ag.SetScopeStartBatch(cfg.ScopeStartBatch)
 	accessAgent.Store(ag)
 	applyAccessToAgent(ag, cfg)
 	ag.SetSanityCheckDisabled(cfg.SanityCheckDisabled)
@@ -912,7 +919,7 @@ func main() {
 			"configured_scopes": configuredScopes,
 			"iot_scopes":        iotScopes,
 			"disabled_scopes":   disabledScopes,
-			"plane_warnings":    planeWarnings.strings(),
+			"plane_warnings":    append(planeWarnings.strings(), ag.RefusedConfigs()...),
 			"mgmt_vip_state":    ag.CachedMgmtVIPState(),
 			"holds_mgmt_vip":    ag.CachedMgmtVIPState() == "MASTER",
 			"decommissioning":   decommissioning.Load(),
@@ -1109,6 +1116,7 @@ func main() {
 	mux.HandleFunc("GET /api/v1/dhcp/cutover/{scope}", cutoverHandler(ag, observer, cutoverRelay))
 	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
 	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
+	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }
 	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
 
 	mux.HandleFunc("GET /api/v1/leases/{scope}", func(w http.ResponseWriter, r *http.Request) {
@@ -1158,6 +1166,8 @@ func main() {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"released": true})
 	}))
+
+	mux.HandleFunc("POST /api/v1/leases/{scope}/ping", authMw.RequireAdmin(leasePingHandler()))
 
 	// System stats — load average, memory, uptime from /proc.
 	mux.HandleFunc("/api/v1/system", func(w http.ResponseWriter, r *http.Request) {
@@ -1256,37 +1266,8 @@ func main() {
 	mux.HandleFunc("GET /api/v1/config", authMw.RequireAdmin(configGetHandler(func() string { return *cfgPath }, &configResponses)))
 	mux.HandleFunc("GET /api/v1/config/stamp", authMw.RequireAdmin(configStampHandler(func() string { return *cfgPath }, func() string { return dataDir(currentConfig.Load()) })))
 
-	mux.HandleFunc("GET /api/v1/probe-config", authMw.RequireProbeOrReadonly(func(w http.ResponseWriter, r *http.Request) {
-		current, err := loadConfigShared(*cfgPath)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()})
-			return
-		}
-		scopes := make(map[string]interface{}, len(current.Scopes))
-		for name, sc := range current.Scopes {
-			scopes[name] = map[string]interface{}{
-				"parent":           sc.Parent,
-				"vlan_id":          sc.VLANID,
-				"vip":              sc.VIP,
-				"node_ip":          sc.NodeIP,
-				"gateway":          sc.Gateway,
-				"dhcp_range":       sc.DHCPRange,
-				"preferred_worker": sc.PreferredWorker,
-				"dns_records":      sc.DNSRecords,
-				"probe_disabled":   sc.ProbeDisabled,
-			}
-		}
-		clusterHasUpstream := current.ScopeDefaults != nil && len(current.ScopeDefaults.Upstream) > 0
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"node_id":              self.NodeID,
-			"role":                 self.Role,
-			"scopes":               scopes,
-			"incarnation":          self.Incarnation,
-			"default_dns_checks":   current.EffectiveDefaultDNSChecks(),
-			"cluster_has_upstream": clusterHasUpstream,
-			"cluster_nodes":        liveCoreNodes(current, observer.Snapshot()),
-		})
-	}))
+	mux.HandleFunc("GET /api/v1/probe-config", authMw.RequireProbeOrReadonly(probeConfigHandler(func() string { return *cfgPath }, self,
+		func(c *config.Cluster) []probeConfigNode { return liveCoreNodes(c, observer.Snapshot()) })))
 
 	// POST /api/v1/config — the web UI's write path.
 	mux.HandleFunc("POST /api/v1/config", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -2273,7 +2254,11 @@ type configUpdate struct {
 	CoreDNSQueryLogging   bool                          `json:"core_dns_query_logging"`
 	DNSRelayCacheSize     int                           `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                           `json:"dnsrelay_cache_max_bytes"`
-	SanityCheckDisabled   bool                          `json:"sanity_check_disabled"`
+	// OwnOnly: another core stages the shared part of this change; save only this core's own fields.
+	OwnOnly bool `json:"own_only,omitempty"`
+	// ScopeStartBatch left out (an older web interface) keeps the stored value.
+	ScopeStartBatch     *int `json:"scope_start_batch,omitempty"`
+	SanityCheckDisabled bool `json:"sanity_check_disabled"`
 
 	// Access is the access list: absent leaves it unchanged, null clears it.
 	Access json.RawMessage `json:"access"`
@@ -2342,6 +2327,9 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 	c.CoreDNSQueryLogging = u.CoreDNSQueryLogging
 	c.DNSRelayCacheSize = u.DNSRelayCacheSize
 	c.DNSRelayCacheMaxBytes = u.DNSRelayCacheMaxBytes
+	if u.ScopeStartBatch != nil {
+		c.ScopeStartBatch = *u.ScopeStartBatch
+	}
 	c.SanityCheckDisabled = u.SanityCheckDisabled
 	c.BackupEnabled = u.BackupEnabled
 	c.BackupIntervalHours = u.BackupIntervalHours
@@ -2380,7 +2368,7 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	if !result.OK() {
 		return http.StatusBadRequest, result
 	}
-	if err := checkVRRPReuse(currentConfig.Load(), current); err != nil && !upd.ConfigCatchUp {
+	if err := cmp.Or(checkConflicts(currentConfig.Load(), current), checkFeatureGates(currentConfig.Load(), current)); err != nil && !upd.ConfigCatchUp {
 		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 
@@ -2444,6 +2432,7 @@ func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Age
 		ag.SetCoreDNSQueryLogging(current.CoreDNSQueryLogging)
 		ag.SetDNSRelayCacheSize(current.DNSRelayCacheSize)
 		ag.SetDNSRelayCacheMaxBytes(current.DNSRelayCacheMaxBytes)
+		ag.SetScopeStartBatch(current.ScopeStartBatch)
 		ag.SetSanityCheckDisabled(current.SanityCheckDisabled)
 		if err := loglevel.Set(current.LogLevel); err != nil {
 			loglevel.Warnf("[CONFIG:WARN] %v", err)

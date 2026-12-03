@@ -123,6 +123,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	if live.DNSRelayCacheSize != candidate.DNSRelayCacheSize {
 		out = append(out, clusterDiffEntry{"dnsrelay_cache_size", fmt.Sprintf("%d → %d", live.DNSRelayCacheSize, candidate.DNSRelayCacheSize)})
 	}
+	if live.ScopeStartBatch != candidate.ScopeStartBatch {
+		out = append(out, clusterDiffEntry{"scope_start_batch", fmt.Sprintf("%d → %d", live.ScopeStartBatch, candidate.ScopeStartBatch)})
+	}
 	if live.DNSRelayCacheMaxBytes != candidate.DNSRelayCacheMaxBytes {
 		out = append(out, clusterDiffEntry{"dnsrelay_cache_max_bytes", fmt.Sprintf("%d → %d", live.DNSRelayCacheMaxBytes, candidate.DNSRelayCacheMaxBytes)})
 	}
@@ -134,6 +137,15 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 			forked := ""
 			if d.ForkedFrom != "" {
 				forked = ", forked from " + d.ForkedFrom
+			}
+			off := 0
+			for _, r := range d.Records {
+				if r.Disabled {
+					off++
+				}
+			}
+			if off > 0 {
+				forked = fmt.Sprintf(", %d disabled%s", off, forked)
 			}
 			return fmt.Sprintf("%s (ttl=%d, %d record(s)%s)", d.Name, d.TTL, len(d.Records), forked)
 		}
@@ -988,25 +1000,19 @@ func journalOn(state json.RawMessage) bool { return len(state) > 0 && string(sta
 // since it was staged) stops the commit and is shown on the Pending page.
 func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfg *WebConfig, user webauth.User, mine bool, afterOK func()) {
 	body, _ := json.Marshal(map[string]any{"author": user.Name, "mine": mine})
-	for _, n := range nodesIncludingSelf(cfg) {
-		status, resp, err := postNodeJSON(n, "/api/v1/pending/commit", body)
-		if err != nil {
-			continue
-		}
-		if status != http.StatusOK {
-			var ans struct {
-				Error string `json:"error"`
-			}
-			_ = json.Unmarshal(resp, &ans)
-			if ans.Error == "" {
-				ans.Error = strings.TrimSpace(string(resp))
-			}
-			renderTemplate(w, pendingTmpl, pendingPageData{Error: "Commit refused by " + n.Name + ": " + ans.Error}, "pending")
-			return
-		}
+	out := commitOnCores(nodesIncludingSelf(cfg), func(n NodeConfig) (int, []byte, error) {
+		return postNodeJSONWith(bigDocHTTPClient, n, "/api/v1/pending/commit", body)
+	})
+	for _, n := range out.Done {
 		pushAudit(n, user.Name, "pending.commit", "committed staged changes through the configuration journal")
 	}
-	afterOK()
+	if len(out.Done) > 0 {
+		afterOK()
+	}
+	if out.Problem != "" {
+		renderTemplate(w, pendingTmpl, pendingPageData{Error: out.Problem}, "pending")
+		return
+	}
 	backLink, _ := returnTarget(r)
 	http.Redirect(w, r, backLink, http.StatusSeeOther)
 }

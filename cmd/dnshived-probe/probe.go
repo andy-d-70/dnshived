@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -518,8 +519,28 @@ func probeScopeNow(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracke
 	if !known {
 		return ScopeProbeResult{}, false, fmt.Errorf("unknown scope %q", scope)
 	}
-	tokens := fetchTokens(cfg)
+	result, published = probeScopeIn(cfg, store, tracker, events, debounce, scope, clusterView{byNodeID, defaultChecks, fetchTokens(cfg)})
+	return result, published, nil
+}
 
+// reprobeScope is probeScopeIn for a changed scope; one the view no longer has is gone.
+func reprobeScope(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracker, events *eventlog.Ring, debounce *ownershipDebounce, scope string, view clusterView) {
+	if !slices.Contains(mergedScopeNames(view.byNodeID), scope) {
+		return
+	}
+	probeScopeIn(cfg, store, tracker, events, debounce, scope, view)
+}
+
+func fetchClusterView(cfg *ProbeConfig) (clusterView, error) {
+	byNodeID, defaultChecks, err := fetchAllScopes(cfg)
+	if err != nil {
+		return clusterView{}, err
+	}
+	return clusterView{byNodeID, defaultChecks, fetchTokens(cfg)}, nil
+}
+
+func probeScopeIn(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracker, events *eventlog.Ring, debounce *ownershipDebounce, scope string, view clusterView) (result ScopeProbeResult, published bool) {
+	byNodeID, defaultChecks, tokens := view.byNodeID, view.defaultChecks, view.tokens
 	probeStart := time.Now()
 	result = probeOneScope(cfg, scope, byNodeID, defaultChecks, tokens, true)
 	elapsed := time.Since(probeStart)
@@ -541,7 +562,7 @@ func probeScopeNow(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracke
 	}
 	recordScopeLeg("dhcp", scope, target, dhcpView, dhcpFlags)
 	recordScopeLeg("dns", scope, target, dnsView, []string{"manual"})
-	return result, published, nil
+	return result, published
 }
 
 // queueWaitMS reports how much of elapsed sat beyond expectedFloor (the

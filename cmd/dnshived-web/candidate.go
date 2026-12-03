@@ -216,7 +216,7 @@ func pushCandidate(node NodeConfig, payload []byte) (status int, respBody []byte
 	if node.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+node.AdminToken)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := bigDocHTTPClient.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -235,7 +235,7 @@ func discardCandidate(node NodeConfig) error {
 	if node.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+node.AdminToken)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := bigDocHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -275,54 +275,17 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 	nodes := nodesIncludingSelf(cfg)
 	payload.Author = user.Name
 
-	type candidateSaveResult struct {
-		Node          NodeConfig
-		Unreachable   bool
-		CheckOK       bool
-		CheckErrors   []string
-		CheckWarnings []string
-		RawBody       string
+	results := stageEverywhere(nodes, payload, pushCandidate)
+	for _, res := range results {
+		if res.Unreachable || res.NotSent || res.RawBody != "" {
+			continue
+		}
+		summary := "staged a pending config change via dnshived-web"
+		if !res.CheckOK {
+			summary += " — REJECTED by config check"
+		}
+		pushAudit(res.Node, user.Name, "candidate.save", summary)
 	}
-
-	results := make([]candidateSaveResult, len(nodes))
-	var wg sync.WaitGroup
-	for i, n := range nodes {
-		wg.Add(1)
-		go func(i int, n NodeConfig) {
-			defer wg.Done()
-			res := candidateSaveResult{Node: n}
-			body, err := json.Marshal(payloadForNode(payload, n))
-			if err != nil {
-				res.Unreachable = true
-				res.RawBody = err.Error()
-				results[i] = res
-				return
-			}
-			status, respBody, err := pushCandidate(n, body)
-			if err != nil {
-				res.Unreachable = true
-				res.RawBody = err.Error()
-				results[i] = res
-				return
-			}
-			var check configCheckResponse
-			if jsonErr := json.Unmarshal(respBody, &check); jsonErr != nil {
-				res.RawBody = string(respBody)
-				results[i] = res
-				return
-			}
-			res.CheckErrors, res.CheckWarnings = append(check.Errors, check.refusal()...), check.Warnings
-			res.CheckOK = status == http.StatusOK && check.OK
-			results[i] = res
-
-			summary := "staged a pending config change via dnshived-web"
-			if !res.CheckOK {
-				summary += " — REJECTED by config check"
-			}
-			pushAudit(n, user.Name, "candidate.save", summary)
-		}(i, n)
-	}
-	wg.Wait()
 
 	allOK := true
 	for _, res := range results {
@@ -338,15 +301,34 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 		fmt.Fprintf(w, "<h1 class=\"ok\">Staged on all %d node(s) — nothing applied yet</h1>\n"+
 			"<p>Review and commit (or discard) from <a href=\"/pending\">Pending changes</a>.</p>\n", len(nodes))
 	} else {
-		fmt.Fprint(w, "<h1 class=\"crit\">Partial or full failure staging this change</h1>\n"+
-			"<p>Nothing was applied to the live cluster either way — a rejected/unreachable stage attempt "+
-			"never reaches Commit. Check the per-node results below, fix the problem, and re-submit.</p>\n")
+		staged, unknown := 0, 0
+		for _, res := range results {
+			if res.CheckOK {
+				staged++
+			}
+			if res.Unknown {
+				unknown++
+			}
+		}
+		if staged == 0 && unknown > 0 {
+			fmt.Fprint(w, "<h1 class=\"crit\">No answer in time</h1>\n<p>The change may or may not be staged. "+
+				"Check <a href=\"/pending\">Pending changes</a> before you submit it again.</p>\n")
+		} else if staged == 0 {
+			fmt.Fprint(w, "<h1 class=\"crit\">Not staged</h1>\n<p>The change was refused or no core could be reached. Nothing was changed. "+
+				"See the reasons below, correct the entry and submit it again.</p>\n")
+		} else {
+			fmt.Fprintf(w, "<h1 class=\"crit\">Staged on %d of %d node(s) only</h1>\n"+
+				"<p>Nothing is applied until you commit. Check <a href=\"/pending\">Pending changes</a> before you submit again: "+
+				"the change may already be listed there.</p>\n", staged, len(nodes))
+		}
 	}
 	fmt.Fprintf(w, "<p><a href=\"%s\">%s</a> &nbsp;|&nbsp; <a href=\"/pending\">go to pending changes &rarr;</a></p>\n", backLink, backText)
 	fmt.Fprint(w, `<table border="1" cellpadding="4"><tr><th>Node</th><th>Result</th></tr>`+"\n")
 	for _, res := range results {
 		cell := `<span class="ok">staged</span>`
 		switch {
+		case res.NotSent:
+			cell = `<span class="dim">not sent: refused before</span>`
 		case res.Unreachable:
 			cell = fmt.Sprintf(`<span class="crit">unreachable: %s</span>`, template.HTMLEscapeString(res.RawBody))
 		case len(res.CheckErrors) > 0:
@@ -378,6 +360,11 @@ const pendingBannerHTML = `{{if .Pending}}<p class="warn">Editing a PENDING chan
 
 // postNodeJSON sends a JSON body to node with its admin token and returns the answer.
 func postNodeJSON(node NodeConfig, path string, body []byte) (status int, respBody []byte, err error) {
+	return postNodeJSONWith(httpClient, node, path, body)
+}
+
+// postNodeJSONWith is postNodeJSON with a client chosen for how long the call may take.
+func postNodeJSONWith(client *http.Client, node NodeConfig, path string, body []byte) (status int, respBody []byte, err error) {
 	req, err := http.NewRequest(http.MethodPost, node.baseURL()+path, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -386,7 +373,7 @@ func postNodeJSON(node NodeConfig, path string, body []byte) (status int, respBo
 	if node.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+node.AdminToken)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

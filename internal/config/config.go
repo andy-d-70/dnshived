@@ -171,10 +171,28 @@ func (p *Platform) ResolveMgmt(role string) string {
 
 // ScopeConfig defines a single scope (maps to a VLAN + VIP + DHCP
 // service).
+const (
+	// DefaultScopeStartBatch is the default of ScopeStartBatch.
+	DefaultScopeStartBatch = 10
+	// ScopeStartAskFactor times the batch size is the number of scopes that still start together.
+	ScopeStartAskFactor = 3
+	maxScopeStartBatch  = 1000
+)
+
+// ParkedNote records when, by whom and from which file a parked scope was added.
+type ParkedNote struct {
+	At   int64  `json:"at"`
+	By   string `json:"by,omitempty"`
+	From string `json:"from,omitempty"`
+}
+
 type ScopeConfig struct {
 	// Extra holds keys this version has no field for; they are written back
 	// unchanged (see extra.go).
 	Extra map[string]json.RawMessage `json:"-"`
+
+	// ParkedNote says where a parked scope came from; it is dropped when the scope is enabled.
+	ParkedNote *ParkedNote `json:"parked_note,omitempty"`
 
 	Parent string `json:"parent"`            // worker interface (e.g. "ens19")
 	VLANID int    `json:"vlan_id"`           // 802.1Q VLAN tag
@@ -386,6 +404,8 @@ type LocalDomainHost struct {
 	TTL int `json:"ttl,omitempty"`
 
 	ProbeDisabled bool `json:"probe_disabled,omitempty"`
+	// Disabled keeps the record in the domain without answering it. It still counts for duplicate and CNAME checks.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // fqdn joins a LocalDomainHost's own bare Host label with the owning
@@ -468,12 +488,24 @@ func PropagateForkedDomains(domains []LocalDomain, changedName string) []LocalDo
 	return out
 }
 
-// ExpandedLocalDomainRecords applies LocalDomain.ExpandedRecords across
-// every configured domain, in order.
+// ExpandedLocalDomainRecords is every record to be answered: the enabled records of every domain, in order.
 func ExpandedLocalDomainRecords(domains []LocalDomain) []DNSRecord {
+	return localDomainRecords(domains, false)
+}
+
+// DisabledLocalDomainRecords is every record that is configured but must not be answered.
+func DisabledLocalDomainRecords(domains []LocalDomain) []DNSRecord {
+	return localDomainRecords(domains, true)
+}
+
+func localDomainRecords(domains []LocalDomain, disabled bool) []DNSRecord {
 	var records []DNSRecord
 	for _, d := range domains {
-		records = append(records, d.ExpandedRecords()...)
+		for i := range d.Records {
+			if d.Records[i].Disabled == disabled {
+				records = append(records, d.ExpandedRecord(i))
+			}
+		}
 	}
 	return records
 }
@@ -840,6 +872,9 @@ type Cluster struct {
 	DNSRelayCacheSize     int `json:"dnsrelay_cache_size,omitempty"`
 	DNSRelayCacheMaxBytes int `json:"dnsrelay_cache_max_bytes,omitempty"`
 
+	// ScopeStartBatch is how many scopes start together after one change enables many; 0 is the default.
+	ScopeStartBatch int `json:"scope_start_batch,omitempty"`
+
 	SanityCheckDisabled bool `json:"sanity_check_disabled,omitempty"`
 
 	DefaultDNSChecks []DNSCheck `json:"default_dns_checks,omitempty"`
@@ -1002,6 +1037,9 @@ type documentV2Extra struct {
 
 	// ParkedScopes is left out while there are none, so a cluster without any keeps its hash.
 	ParkedScopes map[string]ScopeConfig `json:"parked_scopes,omitempty"`
+
+	// ScopeStartBatch is left out while it is the default.
+	ScopeStartBatch int `json:"scope_start_batch,omitempty"`
 
 	// ReachTargets is left out while there are none, so a cluster without a list keeps its hash.
 	ReachTargets []string `json:"reach_targets,omitempty"`
@@ -1518,6 +1556,10 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 		// Don't return early — collect more findings.
 	}
 
+	for _, x := range c.DataConflicts() {
+		r.Warnings = append(r.Warnings, x.Message)
+	}
+
 	// TLS validation.
 	if c.TLSCert != "" || c.TLSKey != "" {
 		if c.TLSCert == "" {
@@ -1660,6 +1702,9 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 
 	if c.DNSRelayCacheSize < 0 {
 		r.Errors = append(r.Errors, fmt.Sprintf("dnsrelay_cache_size %d must not be negative", c.DNSRelayCacheSize))
+	}
+	if c.ScopeStartBatch < 0 || c.ScopeStartBatch > maxScopeStartBatch {
+		r.Errors = append(r.Errors, fmt.Sprintf("scope_start_batch %d must be 0 (default) to %d", c.ScopeStartBatch, maxScopeStartBatch))
 	}
 	if c.DNSRelayCacheMaxBytes < 0 {
 		r.Errors = append(r.Errors, fmt.Sprintf("dnsrelay_cache_max_bytes %d must not be negative", c.DNSRelayCacheMaxBytes))
