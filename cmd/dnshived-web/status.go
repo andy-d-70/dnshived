@@ -657,6 +657,8 @@ func coherenceWarningTitle(w string) string {
 		return "This node's own peer list (cluster.json peers) disagrees with the cluster's current core nodes. A stale entry usually means a decommission never reached this node; a missing one means it was never told about a node that joined. Either way the nodes are no longer working from the same membership: quorum sizing, peer probing and trusted_hosts can all differ between them. A core repairs a stale entry by itself once the old address is unreachable for two minutes and the other cores and the new core confirm the new one; anything else needs the node's peer list fixed."
 	case strings.HasPrefix(w, "JOURNAL:"):
 		return "This core's configuration stopped following the configuration journal at a conflict. It takes a copy from a core that follows the journal without errors and keeps its own differing values in the conflict log. It waits when no core offers a usable copy, and it stops for a person when the copy would change many items. Then an administrator declares one core's configuration the cluster's state (POST /api/v1/cfgjournal/rebase on that core, a backup is taken first); the other cores follow it."
+	case strings.HasPrefix(w, "STORE:"):
+		return "A replicated store (DNS records, configuration journal or DHCP leases) is not following: either a core has refused the leader's records for over a minute, or the leader changed ten times or more within five minutes. Writes still need a majority of cores; the core's daemon log shows the reason."
 	case strings.HasPrefix(w, "TRUNK PATH:"):
 		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. A common cause is reverse-path filtering (rp_filter) on a trunk without an IPv4 address; dnshived checks this every few seconds and switches it off again. If the filter cannot be switched off, the warning names the setting: net.ipv4.conf.all.rp_filter must be 0 and is the administrator's to set. Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
 	case strings.HasPrefix(w, "OUTAGE HOLD:"):
@@ -812,6 +814,7 @@ func checkCoherence(rows []statusRow, tokens map[string]tokenInfo, observerName 
 	warnings = append(warnings, membershipWarnings(rows)...)
 	warnings = append(warnings, journalResyncWarnings(rows)...)
 	warnings = append(warnings, trunkPathWarnings(rows)...)
+	warnings = append(warnings, storeWarnings(rows)...)
 	warnings = append(warnings, configRevisionWarnings(rows)...)
 	warnings = append(warnings, outageRulesWarnings(rows)...)
 
@@ -1331,10 +1334,13 @@ setting once every node is reachable.</strong></p>
 {{end}}</section>
 
 <section class="card" data-w="paths">
-<h2>Cluster paths <span class="info-ico" title="each worker trunk's own alternate path to every other core role — continuously monitored, not actively used until a peer's primary (mgmt) path goes down">ⓘ</span></h2>
-<p class="{{.PathsSummaryClass}} card-big">{{.PathsSummaryText}}</p>
-{{if .VLANPaths}}<p class="dim">{{.VLANPaths}} VLAN path(s) run over the trunks.</p>{{end}}
-{{if .PathRows}}<p><a href="#" onclick="document.getElementById('paths-modal').showModal();return false;">Details →</a></p>{{end}}
+<h2>Telemetry <span class="info-ico" title="what each core node reports about itself right now, and the paths between the nodes; hover a value for the details">ⓘ</span></h2>
+{{if .Telemetry}}<table class="small fixed-table telemetry"><colgroup><col style="width:19%"><col style="width:12%"><col style="width:17%"><col style="width:12%"><col style="width:13%"><col style="width:12%"><col style="width:15%"></colgroup>
+<tr><th>Node</th><th>CPU</th><th>Load</th><th>Mem</th><th>Swap</th><th title="space used on the fullest filesystem dnshived writes to">Disk</th><th title="disk pressure: share of the last 60 s in which something waited for the disk">IO wait</th></tr>
+{{range .Telemetry}}<tr><td title="{{.Title}}"><span class="node-{{.Name}}">{{.Name}}</span></td>{{range .Cells}}<td class="{{.Class}}" title="{{.Title}}">{{.Text}}</td>{{end}}</tr>
+{{end}}</table>{{end}}
+<p><span class="{{.PathsSummaryClass}}" title="each worker trunk's own alternate path to every other core role — continuously monitored, not actively used until a peer's primary (mgmt) path goes down{{if .VLANPaths}}. {{.VLANPaths}} VLAN path(s) run over the trunks{{end}}">{{.PathsSummaryText}}</span>
+{{if .PathRows}} <a href="#" onclick="document.getElementById('paths-modal').showModal();return false;">Details →</a>{{end}}</p>
 </section>
 
 <section class="card" data-w="health">
@@ -1344,7 +1350,7 @@ setting once every node is reachable.</strong></p>
 <li class="{{.ConfigSaneClass}}" title="{{if .ConfigSaneTitle}}{{.ConfigSaneTitle}}{{else}}every node's own live-observed state (interfaces, sockets, ...) checked against what is configured; separate from State, which is FSM/quorum health only{{end}}"><b>Config sane</b> {{.ConfigSaneText}}</li>
 <li class="{{.InterfaceHealthClass}}" title="physical trunk carrier state (link up/down) per node; a link-down trunk force-closes DHCP for every scope on it"><b>Interfaces</b> {{.InterfaceHealthText}}</li>
 <li class="{{.TrunksClass}}" title="{{if .TrunksTitle}}{{.TrunksTitle}}{{else}}every configured trunk on every stable core: verified once that node has heard a topology beacon from another core on it, assumed while nothing has been heard{{end}}"><b>Trunks</b> {{.TrunksText}}</li>
-<li class="{{.ArbiterQuorumClass}}" title="every core node also runs its own arbiter instance; a witness grant needs 2 of these 3 to agree, so this is who is arbiter now, not a single node"><b>Arbiter quorum</b> {{.ArbiterQuorumText}}</li>
+<li class="{{.ArbiterQuorumClass}}" title="every core hands out witness tokens; a scope is served only with grants from 2 of the 3 cores, shown here are the cores that answer"><b>Witness quorum</b> {{.ArbiterQuorumText}}</li>
 <li class="{{if eq .Witness "healthy"}}ok{{else}}warn{{end}}" title="the time-limited token that authorizes a node to keep a scope's DHCP gate open — renewed continuously while healthy; a node that stops renewing (crash, network loss) has its gate close automatically once its current token expires, which is what actually prevents two nodes serving the same scope at once. Shown: witness state, then how many tokens are active"><b>Witness</b> {{.Witness}} · {{.ActiveTokens}} active</li>
 <li class="{{.DaemonSummaryClass}}" title="systemd unit health (dnshived itself, dnsmasq, keepalived, relays, ...) on every node; independent of State: a unit can be unhealthy while the cluster's own quorum logic stays fine, and vice versa"><b>Daemons</b> {{.DaemonSummary}} <a href="/daemons">details →</a></li>
 </ul>
@@ -1358,6 +1364,7 @@ setting once every node is reachable.</strong></p>
 {{else}}<p class="dim">(no events yet)</p>{{end}}
 </section>
 </div>
+` + overviewRasterScriptHTML + `
 
 <script>
 (function(){
@@ -1441,7 +1448,7 @@ setting once every node is reachable.</strong></p>
 {{end}}
 </dialog>
 {{end}}
-` + overviewRasterScriptHTML))
+`))
 
 // attnItem is one line of the Needs attention card.
 type attnItem struct{ Text, Title string }
@@ -1532,6 +1539,7 @@ func (d overviewData) ProbeMore() int {
 }
 
 type overviewData struct {
+	Telemetry            []telemetryRow
 	Rows                 []statusRow
 	Mismatch             bool
 	ConfigMismatch       bool
@@ -1999,6 +2007,7 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 			ProbeHostRows:        probeHostRows,
 			MissingRoles:         missingRoles,
 			PathRows:             pathRows,
+			Telemetry:            telemetryRows(rows),
 			PathsSummaryText:     pathsSummaryText,
 			PathsSummaryClass:    pathsSummaryClass,
 			TopoGraphSVG:         topoGraphSVG,

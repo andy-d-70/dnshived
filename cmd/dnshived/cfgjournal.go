@@ -210,6 +210,7 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
 	mux.HandleFunc("POST "+cfgJournalRebasePath, j.handleRebase(authMw, observer))
 	cfgJournal.Store(j)
+	watchReplica("config journal", drv)
 	drv.Start()
 	go j.applyLoop()
 	persistStoppers = append(persistStoppers, drv.Stop)

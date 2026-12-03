@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"dnshived/internal/dnsstore/vfs/faultfs"
 )
@@ -145,5 +146,42 @@ func TestDriver_LogsOnceWhenItRefusesAnAppend(t *testing.T) {
 	}
 	if len(lines) != 2 || !strings.Contains(lines[0], "n1") || !strings.Contains(lines[1], "again") {
 		t.Fatalf("log lines = %q, want one refusal and one recovery", lines)
+	}
+}
+
+func TestDriver_ProblemsReportsALastingRefusalAndManyElections(t *testing.T) {
+	n, st := newNode(t, "n2", faultfs.New(1), true)
+	defer st.Close()
+	d := NewDriver(n, &flakyTransport{}, DriverConfig{})
+	start := time.Unix(10_000, 0)
+	d.report("taking records from n1", errors.New("boom"), start)
+	d.report("replication to n3", errors.New("down"), start)
+	if got := d.Problems(start.Add(59 * time.Second)); len(got) != 0 {
+		t.Fatalf("a short failure is not a problem: %q", got)
+	}
+	got := d.Problems(start.Add(time.Minute))
+	if len(got) != 1 || !strings.Contains(got[0], "n1") || !strings.Contains(got[0], "boom") {
+		t.Fatalf("problems = %q, want only the lasting refusal", got)
+	}
+	d.report("taking records from n1", nil, start.Add(2*time.Minute))
+	if got := d.Problems(start.Add(3 * time.Minute)); len(got) != 0 {
+		t.Fatalf("recovered: %q", got)
+	}
+
+	for term := uint64(1); term <= 9; term++ {
+		d.noteTerm(term, start.Add(time.Duration(term)*time.Second))
+	}
+	if got := d.Problems(start.Add(time.Minute)); len(got) != 0 {
+		t.Fatalf("a few elections are normal: %q", got)
+	}
+	d.noteTerm(10, start.Add(10*time.Second))
+	d.noteTerm(10, start.Add(11*time.Second))
+	d.noteTerm(11, start.Add(12*time.Second))
+	got = d.Problems(start.Add(time.Minute))
+	if len(got) != 1 || got[0] != ElectingProblem {
+		t.Fatalf("problems = %q, want %q", got, ElectingProblem)
+	}
+	if got := d.Problems(start.Add(10 * time.Minute)); len(got) != 0 {
+		t.Fatalf("old elections must age out: %q", got)
 	}
 }

@@ -187,6 +187,7 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 	l.drv.RoutesAt(mux, leaseReplPrefix, token, allow)
 	mux.HandleFunc("POST "+leaseProposePath, l.handlePropose(allow))
 	leaseStore.Store(l)
+	watchReplica("lease store", l.drv)
 	l.drv.Start()
 	ctx, cancel := context.WithCancel(context.Background())
 	var loops sync.WaitGroup
