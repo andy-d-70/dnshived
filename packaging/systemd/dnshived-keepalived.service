@@ -6,6 +6,8 @@ Wants=network-online.target
 # priority decides the MASTER per scope. Never enabled at boot.
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 ExecStart=/usr/sbin/keepalived -n --dont-respawn -f /var/lib/dnshived/keepalived.conf --pid /run/dnshived/keepalived.pid --vrrp_pid /run/dnshived/keepalived-vrrp.pid
 ExecReload=/bin/kill -HUP $MAINPID
