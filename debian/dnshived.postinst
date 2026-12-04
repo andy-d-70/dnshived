@@ -43,6 +43,16 @@ for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do
 done
 [ "$neigh_applied" = yes ] || sysctl -q -p /usr/lib/sysctl.d/90-dnshived-neigh.conf >/dev/null 2>&1 || true
 
+# Services that are not restarted here get the unit's out-of-memory score on their running processes.
+for u in dnshived-keepalived.service dnshived-keepalived-mgmt.service dnshived-dnsrelay.service \
+        dnshived-dnsmasq@core-dhcp.service dnshived-dnsmasq@core-dns.service; do
+    cg=$(systemctl show -p ControlGroup --value "$u" 2>/dev/null) || continue
+    [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/cgroup.procs" ] || continue
+    for p in $(cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null); do
+        echo -900 2>/dev/null >"/proc/$p/oom_score_adj" || true
+    done
+done
+
 # Raise the open-file limit of a keepalived that is already running (its unit now allows more); no restart.
 if command -v prlimit >/dev/null 2>&1; then
     for p in $(systemctl show -p ControlGroup --value dnshived-keepalived.service 2>/dev/null | xargs -r -I{} cat /sys/fs/cgroup{}/cgroup.procs 2>/dev/null); do

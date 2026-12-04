@@ -4,6 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 ExecStart=/usr/local/bin/dnshived-relay --config /etc/dnshived/relay.json
 ExecReload=/bin/kill -HUP $MAINPID

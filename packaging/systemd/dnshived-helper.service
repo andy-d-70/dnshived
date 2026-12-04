@@ -4,6 +4,8 @@ Before=dnshived.service
 After=network.target
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 Group=dnshived
 # Runs as root (nftables, systemctl, ip link), the only dnshived

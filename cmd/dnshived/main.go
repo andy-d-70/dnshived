@@ -305,6 +305,7 @@ func main() {
 	}
 
 	cliguard.CheckUser("dnshived", cliguard.Daemon, serviceUser)
+	applyMemoryLimit()
 
 	daemonLock, err = acquireInstanceLock(filepath.Join(dataDir(cfg), "daemon.lock"))
 	if errors.Is(err, errInstanceRunning) {

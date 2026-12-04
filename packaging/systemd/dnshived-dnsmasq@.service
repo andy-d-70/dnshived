@@ -9,6 +9,8 @@ StartLimitIntervalSec=300
 StartLimitBurst=10
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 # No pid file: systemd tracks the process, and /run is not writable for
 # dnshived.

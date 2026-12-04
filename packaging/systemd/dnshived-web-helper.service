@@ -4,6 +4,8 @@ Before=dnshived-web.service
 After=network.target
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 # Same /run/dnshived mode as dnshived-helper.service sets (root:dnshived
 # 1775); "+" runs the setup outside the capability limits below.

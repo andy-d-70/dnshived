@@ -4,6 +4,7 @@
 
 **New**
 
+- Memory: the daemon and the web interface set a soft memory limit from the host's RAM (40% and 15%; a `GOMEMLIMIT` in the unit's environment takes priority), and the kernel's out-of-memory killer is told never to pick the web interface and to avoid keepalived, the relays, dnsmasq and the helpers.
 - Enabling many scopes at once: they start serving in batches (`scope_start_batch`, default 10, on Cluster settings; used when more than three batches are enabled by one change).
 - Scope page: reservations (with client ID, extra names, lease time and ID) and then dynamic leases, both with filter, sort, paging and selection: ping, export, delete reservations (backup first), make static, release (pings first and asks). The per-row fields and buttons moved into the row menu. Ping needs every core on this version.
 - Probes list: select several scopes and switch probing on or off as one pending change, or probe them now (a few at a time).
@@ -18,6 +19,7 @@
 
 **Bug fixes**
 
+- The daemon could hold several times the memory it needed because the kernel merged freed memory back into huge pages. The daemon and the web interface now switch transparent huge pages off for their own process (no host setting changes).
 - With many scopes, served scopes could stop during a large change because renewing their permissions took longer than a permission lasts. The daemon now uses more connections to each core, no longer renews scopes it has just closed, and reports a renewal round that takes too long.
 - With a probe host, changing many scopes at once could bring the cores to a halt: the probe re-checked every changed scope at the same time and fetched the whole scope list for each. It now re-checks a few at a time on one shared fetch, and a core answers concurrent requests for that list from one copy.
 - On a busy host a slow answer from systemd was read as "every service is stopped", so services were restarted instead of reloaded. The last known state is used until systemd answers again.

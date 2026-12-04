@@ -486,6 +486,17 @@ Checks schema, required fields, VLAN/VRRP/VIP collisions, TLS files,
 PSK, token roles and log level, and reports all problems at once.
 
 
+## Memory
+
+The daemon and the web interface each set a soft memory limit when they start, from the host's RAM: 40% for the
+daemon, 15% for the web interface. Near the limit Go collects garbage harder; nothing is stopped. Set
+`GOMEMLIMIT` in a unit drop-in (`systemctl edit dnshived`) to choose another value. Both also switch transparent
+huge pages off for their own process, which changes nothing on the host.
+
+If a node runs out of memory, the kernel never picks the web interface and avoids keepalived, the relays, dnsmasq
+and the helpers, so the daemon is the likely one to be killed. It is restarted after a second; its DHCP gates are
+closed until it has recovered. No hard memory limit is set.
+
 ## Sizing
 
 Measured on three cores with 2 vCPUs each, two of them with 1 GB of RAM and one with 2 GB, and 102 scopes

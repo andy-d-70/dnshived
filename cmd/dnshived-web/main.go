@@ -18,12 +18,16 @@ import (
 	"dnshived/internal/cliguard"
 	"dnshived/internal/instlock"
 	"dnshived/internal/labprofile"
+	"dnshived/internal/memlimit"
 	"dnshived/internal/passpolicy"
 	"dnshived/internal/tlspin"
 	"dnshived/internal/webauth"
 )
 
 var version = "0.9.7-dev"
+
+// webMemoryShare is the percentage of the host's RAM the web interface's soft memory limit is set to.
+const webMemoryShare = 15
 
 func main() {
 	cfgPath := flag.String("config", "/etc/dnshived/web.json", "dnshived-web config path")
@@ -69,6 +73,12 @@ func main() {
 	if *resetUser != "" {
 		runResetUser(*cfgPath, *usersFileFlag, *resetUser, *resetRole, *resetPassword, *resetEmail)
 		os.Exit(0)
+	}
+
+	if msg, err := memlimit.Apply(webMemoryShare); err != nil {
+		log.Printf("[INIT] memory: %s: %v", msg, err)
+	} else {
+		log.Printf("[INIT] memory: %s", msg)
 	}
 
 	cfg, err := loadWebConfig(*cfgPath)
