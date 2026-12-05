@@ -114,6 +114,13 @@ a cluster or join an existing one. No manual config editing needed.
 dnshived-top -addr <node-ip>:9443 -tls-cert <copy-of-cert.pem> -token-file <path>
 ```
 
+## Standards
+
+dnshived strictly respects the RFC standards for DHCP, DNS and the other protocols it speaks: strict in what it
+sends, tolerant in what it accepts. Every change that touches the wire is checked against them. Behaviour that
+differs from an RFC is a bug, unless it is a deliberate decision written down in this section. None is listed
+today; if you find a difference, please report it.
+
 ## Documentation
 
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — design constraints, authority model, "why"
