@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 )
 
@@ -77,7 +78,7 @@ func (j *cfgJournalRuntime) fixOwnAddressingLocked(now time.Time) {
 		return
 	}
 	j.ownAddrTried = now
-	cur, err := config.Load(j.path)
+	cur, err := datastore.Load(j.path)
 	if err != nil {
 		return
 	}

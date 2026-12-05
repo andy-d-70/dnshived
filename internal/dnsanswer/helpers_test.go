@@ -193,7 +193,7 @@ func table(t testing.TB, zones []Zone, rrs ...RR) *Table {
 func ask(t testing.TB, tb *Table, name string, qtype uint16) (respOut, Status) {
 	t.Helper()
 	out, st := tb.Respond(mkQuery(name, qtype, false, 0), make([]byte, 0, 4096), false)
-	if st == Forward {
+	if st != Answered {
 		return respOut{}, st
 	}
 	return parseResp(t, out), st

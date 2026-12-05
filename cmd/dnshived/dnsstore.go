@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,6 +37,9 @@ import (
 const dnsStoreEnableFile = "/etc/dnshived/dns-store.enable"
 
 const dnsStoreNegTTL = 60
+
+// dnsCutoverRefusal: this release keeps the files as the source of all data. Switching the authority off still works.
+const dnsCutoverRefusal = "this version keeps the DNS records in the configuration files; making the DNS database authoritative comes with the data migration in a later version"
 
 var dnsStoreSvc atomic.Pointer[dnsservice.Service]
 
@@ -145,19 +147,6 @@ func dnsStoreLeases(ag *agent.Agent) []dnsdata.LeaseName {
 	return out
 }
 
-// dnsStoreIdentity derives, from the cluster PSK, the store key, the store id and the replication token, so every
-// core builds the same chain without a key exchange. A dedicated replicated store key replaces this later.
-func dnsStoreIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token string) {
-	derive := func(label string) []byte {
-		m := hmac.New(sha256.New, []byte(psk))
-		m.Write([]byte(label))
-		return m.Sum(nil)
-	}
-	keys = dnsstore.StaticKeys{Cur: 1, Epochs: map[uint32][]byte{1: derive("dnshived-dnsstore-key-v1")}}
-	copy(id[:], derive("dnshived-dnsstore-id-v1"))
-	return keys, id, hex.EncodeToString(derive("dnshived-dnsrepl-token-v1"))
-}
-
 var allCoreRoles = []string{config.RoleCore1, config.RoleCore2, config.RoleCore3}
 
 // dnsVoters are the roles that vote in the replicated stores (journal, lease store, DNS store): always all three core
@@ -202,7 +191,12 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 	var token string
 	var err error
 	if replicated {
-		keys, storeID, token = dnsStoreIdentity(cfg.PSK)
+		dk, err := databaseKeys(cfg)
+		if err != nil {
+			loglevel.Warnf("[DNSSTORE:ERROR] database keys: %v", err)
+			return
+		}
+		keys, storeID, token = dk.DNS.Keys(), dk.DNS.StoreID(), dk.DNS.Token
 	} else if keys, err = dnsservice.LoadOrCreateKey(filepath.Join(dir, "dnsstore.key")); err != nil {
 		loglevel.Warnf("[DNSSTORE:ERROR] key: %v", err)
 		return
@@ -221,6 +215,8 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 		Leases:    func() []dnsdata.LeaseName { return dnsStoreLeases(ag) },
 		Log:       func(f string, a ...any) { loglevel.Infof(f, a...) },
 		Chown:     ownership.Dnshived,
+
+		CutoverRefusal: dnsCutoverRefusal,
 
 		ImportSource: func() []config.DNSRecord { return dnsdata.ConfigRecords(currentConfig.Load()) },
 		OnServing: func(ok bool) {

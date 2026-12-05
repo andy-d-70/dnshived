@@ -46,10 +46,7 @@ func RenderInitial(address string, upstream []string) (string, error) {
 	return buf.String(), nil
 }
 
-func Render(cluster config.Cluster, address string, dataDir string) (string, error) {
-	if address == "" {
-		address = DefaultAddress
-	}
+func Records(cluster config.Cluster) []config.DNSRecord {
 	names := make([]string, 0, len(cluster.Scopes))
 	for name := range cluster.Scopes {
 		names = append(names, name)
@@ -67,7 +64,14 @@ func Render(cluster config.Cluster, address string, dataDir string) (string, err
 		}
 	}
 	records = append(records, cluster.GlobalDNSRecords...)
-	records = append(records, config.ExpandedLocalDomainRecords(cluster.LocalDomains)...)
+	return append(records, config.ExpandedLocalDomainRecords(cluster.LocalDomains)...)
+}
+
+func Render(cluster config.Cluster, address string, dataDir string) (string, error) {
+	if address == "" {
+		address = DefaultAddress
+	}
+	records := Records(cluster)
 
 	lines, err := dnsmasqrender.RenderDNSRecords(records)
 	if err != nil {

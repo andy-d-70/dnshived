@@ -5,13 +5,12 @@ package main
 
 import (
 	"cmp"
-	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
 
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 )
 
 // candidateFileName is the on-disk name of the staged, not-yet-applied
@@ -24,20 +23,13 @@ func candidatePath(dataDir string) string {
 
 // loadCandidateConfig reads the staged candidate, if one exists.
 func loadCandidateConfig(dataDir string) (*config.Cluster, bool, error) {
-	c, err := config.Load(candidatePath(dataDir))
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	return c, true, nil
+	return datastore.LoadPending(dataDir)
 }
 
 // discardCandidateConfig removes the staged candidate entirely — the
 // "revert all pending changes" action.
 func discardCandidateConfig(dataDir string) error {
-	if err := os.Remove(candidatePath(dataDir)); err != nil && !os.IsNotExist(err) {
+	if err := datastore.DiscardPending(dataDir); err != nil {
 		return err
 	}
 	return removeCandidateAuthors(dataDir)
@@ -51,7 +43,7 @@ func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int
 	}
 	candidateMu.Lock()
 	defer candidateMu.Unlock()
-	live, err := config.Load(cfgPath)
+	live, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load live config: " + err.Error()}
 	}
@@ -81,7 +73,7 @@ func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int
 
 	old, _, _ := loadCandidateConfig(dataDir)
 	recordCandidateAuthors(dataDir, live, old, &candidate, upd.Author)
-	if err := config.Save(candidatePath(dataDir), &candidate); err != nil {
+	if err := datastore.SavePending(dataDir, &candidate); err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "save candidate: " + err.Error()}
 	}
 	return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings}
@@ -99,7 +91,7 @@ func discardCandidateScope(dataDir, cfgPath, scope string) error {
 	if !exists {
 		return nil
 	}
-	live, err := config.Load(cfgPath)
+	live, err := datastore.Load(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -111,7 +103,7 @@ func discardCandidateScope(dataDir, cfgPath, scope string) error {
 	} else {
 		delete(candidate.Scopes, scope)
 	}
-	if err := config.Save(candidatePath(dataDir), candidate); err != nil {
+	if err := datastore.SavePending(dataDir, candidate); err != nil {
 		return err
 	}
 	pruneCandidateAuthors(dataDir, live, candidate)
@@ -123,7 +115,7 @@ func discardCandidateScope(dataDir, cfgPath, scope string) error {
 func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string, upd configUpdate) (int, interface{}) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	live, err := config.Load(cfgPath)
+	live, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load live config: " + err.Error()}
 	}

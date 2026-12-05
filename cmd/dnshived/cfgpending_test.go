@@ -347,3 +347,34 @@ func TestForwardedConflictSaysUpToWhereTheLeaderWas(t *testing.T) {
 		t.Fatalf("err = %v, revision %v: want a conflict that names the leader's revision", err, ce)
 	}
 }
+
+// The web polls the candidate all the time: with nothing staged the live configuration is not read.
+func TestJournalPending_IdlePollDoesNotReadTheLiveConfiguration(t *testing.T) {
+	path := writeBaseConfig(t)
+	j := singleCoreJournal(t, path)
+	if v := readCandidate(t, j); v.Exists {
+		t.Fatalf("nothing staged: %+v", v)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v := readCandidate(t, j); v.Exists {
+		t.Fatalf("nothing staged, live unreadable: %+v", v)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	live, _ := config.Load(path)
+	next := *live
+	next.LogLevel = "debug"
+	if st, body := applyCandidateUpdate(j.dataDir, path, updFrom(next, "ann")); st != http.StatusOK {
+		t.Fatalf("stage: %d %v", st, body)
+	}
+	if v := readCandidate(t, j); !v.Exists || v.Candidate.LogLevel != "debug" {
+		t.Fatalf("staged: %+v", v)
+	}
+}

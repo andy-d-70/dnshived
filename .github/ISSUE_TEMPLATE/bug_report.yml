@@ -1,0 +1,37 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Security problems do not belong here - use "Report a vulnerability" on the Security tab.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `dnshived --version`
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and cluster size
+      placeholder: Debian 13, three cores and one probe host
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "`journalctl -u dnshived` around the time. Remove tokens, keys and addresses you do not want to share."
+      render: text

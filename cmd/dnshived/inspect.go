@@ -76,7 +76,11 @@ const maxBootstrapReply = 1 << 20
 
 func bootstrapStatusFromCandidate(addr string) (bootstrapStatusResponse, error) {
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: noRedirect}
-	resp, err := client.Get("http://" + addr + "/api/v1/bootstrap/status")
+	url, err := contactURL(addr, "/api/v1/bootstrap/status")
+	if err != nil {
+		return bootstrapStatusResponse{}, err
+	}
+	resp, err := client.Get(url)
 	if err != nil {
 		return bootstrapStatusResponse{}, err
 	}
@@ -102,7 +106,11 @@ func triggerCandidateInterfaceBurst(addr, candIface string, burstDuration time.D
 		Interface: candIface, DurationMS: int(burstDuration.Milliseconds()),
 	})
 	client := &http.Client{Timeout: inspectHTTPTimeout(), CheckRedirect: noRedirect}
-	resp, err := client.Post("http://"+addr+"/api/v1/bootstrap/probe-interface", "application/json", bytes.NewReader(body))
+	url, err := contactURL(addr, "/api/v1/bootstrap/probe-interface")
+	if err != nil {
+		return err
+	}
+	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}

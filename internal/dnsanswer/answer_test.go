@@ -105,8 +105,10 @@ func TestRespond_ForwardRules(t *testing.T) {
 	if st != Answered || len(r.an) != 1 {
 		t.Fatal("a free-standing record outside any zone must be answered")
 	}
-	if r, _ = ask(t, tb, "loose.other.lan", TypeAAAA); r.rcode != 0 || len(r.an) != 0 {
-		t.Fatalf("free-standing nodata: %+v", r)
+	for _, n := range []string{"loose.other.lan", "pinned.remote.lan"} {
+		if _, st := ask(t, tb, n, TypeAAAA); st != ForwardHeld {
+			t.Errorf("%s: a type not held outside a served zone is asked upstream, got %v", n, st)
+		}
 	}
 	if _, st := ask(t, tb, "other.other.lan", TypeA); st != Forward {
 		t.Fatal("a missing name next to a free-standing record is not ours")

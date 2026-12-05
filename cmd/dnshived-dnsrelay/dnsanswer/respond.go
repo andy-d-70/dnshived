@@ -10,6 +10,9 @@ type Status int
 const (
 	Forward Status = iota
 	Answered
+	// ForwardHeld: the name is held outside any served zone but not the asked type, so the upstream is asked, and
+	// its "no such name" must be passed on as "no data".
+	ForwardHeld
 )
 
 const (
@@ -361,10 +364,11 @@ func (t *Table) Respond(q []byte, dst []byte, tcp bool) ([]byte, Status) {
 			if !res.apex.ok() {
 				res.apex = t.zoneApex(qw)
 			}
-			if res.apex.ok() {
-				out = t.writeSOA(out, res.apex)
-				ns = 1
+			if !res.apex.ok() {
+				return dst[:0], ForwardHeld
 			}
+			out = t.writeSOA(out, res.apex)
+			ns = 1
 		}
 	case rNoData, rNXDomain:
 		if res.kind == rNXDomain {

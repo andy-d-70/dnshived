@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 )
 
@@ -53,7 +53,7 @@ func excludedChanged(live, c *config.Cluster) bool {
 // candidateLocked is the candidate the web shows: live + staged items + staged secrets, with the author of each
 // staged path. exists is false when nothing is staged. The caller holds cfgWriteMu.
 func (j *cfgJournalRuntime) candidateLocked(dataDir string) (cand *config.Cluster, authors map[string]string, exists bool, err error) {
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return nil, nil, false, err
 	}
@@ -94,6 +94,16 @@ func (j *cfgJournalRuntime) candidateLocked(dataDir string) (cand *config.Cluste
 	return cand, authors, len(pd) > 0 || (legacyExists && excludedChanged(live, legacy)), nil
 }
 
+// nothingStagedLocked answers the common poll without reading the live configuration.
+func (j *cfgJournalRuntime) nothingStagedLocked(dataDir string) (bool, error) {
+	pd, err := j.pendingLocked()
+	if err != nil || len(pd) > 0 {
+		return false, err
+	}
+	_, fileStaged, err := loadCandidateConfig(dataDir)
+	return !fileStaged, err
+}
+
 // withExcluded returns c with the secret and identity fields taken from src.
 func withExcluded(c, src *config.Cluster) (*config.Cluster, error) {
 	cm, err := toMap(c)
@@ -132,7 +142,7 @@ func toMap(c *config.Cluster) (map[string]json.RawMessage, error) {
 // (changes against the current candidate), its secret and identity fields go to the per-core candidate file. The
 // caller holds cfgWriteMu.
 func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, author string) error {
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -168,9 +178,9 @@ func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, au
 	if excludedChanged(live, next) {
 		old, _, _ := loadCandidateConfig(dataDir)
 		recordCandidateAuthors(dataDir, live, old, next, author)
-		return config.Save(candidatePath(dataDir), next)
+		return datastore.SavePending(dataDir, next)
 	}
-	if err := os.Remove(candidatePath(dataDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := datastore.DiscardPending(dataDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return removeCandidateAuthors(dataDir)
@@ -199,7 +209,7 @@ func (j *cfgJournalRuntime) restageLocked(before, want any, author string, confl
 	for j.store.View().Rev() < conflict.Rev && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -275,7 +285,7 @@ func (j *cfgJournalRuntime) discardLocked(dataDir string, pick func(path string,
 // pruneCommittedLocked drops staged items the live configuration already holds, after a commit. The caller holds
 // cfgWriteMu.
 func (j *cfgJournalRuntime) pruneCommittedLocked() error {
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -305,8 +315,15 @@ func scopePick(scope string) func(string, cfgjournal.Staged) bool {
 
 func (j *cfgJournalRuntime) handleCandidateGet(dataDir func() string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		var cand *config.Cluster
+		var authors map[string]string
+		var exists bool
 		cfgWriteMu.Lock()
-		cand, authors, exists, err := j.candidateLocked(dataDir())
+		dir := dataDir()
+		idle, err := j.nothingStagedLocked(dir)
+		if err == nil && !idle {
+			cand, authors, exists, err = j.candidateLocked(dir)
+		}
 		cfgWriteMu.Unlock()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "load candidate: " + err.Error()})
@@ -381,7 +398,7 @@ func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, autho
 	if len(changes) == 0 {
 		return nil
 	}
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -410,7 +427,7 @@ func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, autho
 // stageOwnLocked keeps the staged secret and identity fields in this core's candidate file; when they equal the live
 // configuration the file is removed. The caller holds cfgWriteMu.
 func (j *cfgJournalRuntime) stageOwnLocked(dataDir string, own *config.Cluster, author string) error {
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -419,14 +436,14 @@ func (j *cfgJournalRuntime) stageOwnLocked(dataDir string, own *config.Cluster, 
 		return err
 	}
 	if !excludedChanged(live, next) {
-		if err := os.Remove(candidatePath(dataDir)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := datastore.DiscardPending(dataDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		return removeCandidateAuthors(dataDir)
 	}
 	old, _, _ := loadCandidateConfig(dataDir)
 	recordCandidateAuthors(dataDir, live, old, next, author)
-	return config.Save(candidatePath(dataDir), next)
+	return datastore.SavePending(dataDir, next)
 }
 
 type commitRequest struct {
@@ -456,7 +473,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 		if err == nil {
 			if entries := pd.Commit(cfgJournalDoc, pick); len(entries) > 0 {
 				var cand any
-				live, lerr := config.Load(j.path)
+				live, lerr := datastore.Load(j.path)
 				if lerr == nil {
 					lt, _ := cfgjournal.Replicated(live)
 					recs := make([]cfgjournal.Record, len(entries))
@@ -512,7 +529,7 @@ func (j *cfgJournalRuntime) commitOwnLocked(dataDir string, req commitRequest) e
 			}
 		}
 	}
-	live, err := config.Load(j.path)
+	live, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -523,7 +540,7 @@ func (j *cfgJournalRuntime) commitOwnLocked(dataDir string, req commitRequest) e
 	if res := next.ValidateExtended(); !res.OK() {
 		return fmt.Errorf("not valid: %v", res.Errors)
 	}
-	if err := config.Save(j.path, next); err != nil {
+	if err := datastore.Save(j.path, next); err != nil {
 		return err
 	}
 	currentConfig.Store(next)

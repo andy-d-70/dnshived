@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"encoding/json"
 	"fmt"
@@ -414,7 +415,7 @@ func candidateRoleInterfaces(cfg *config.Cluster, trunks []string, canonicalOf, 
 func resetRoleAddressingInConfig(cfgPath, role, newAddr string, ri *roleInterfaces) (config.Cluster, error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return config.Cluster{}, fmt.Errorf("load current config: %w", err)
 	}
@@ -426,14 +427,14 @@ func resetRoleAddressingInConfig(cfgPath, role, newAddr string, ri *roleInterfac
 		if err := j.saveThroughJournal(current, &updated, "node-operation"); err != nil {
 			return config.Cluster{}, fmt.Errorf("save through the configuration journal: %w", err)
 		}
-		saved, err := config.Load(cfgPath)
+		saved, err := datastore.Load(cfgPath)
 		if err != nil {
 			return config.Cluster{}, fmt.Errorf("reload after the journal save: %w", err)
 		}
 		currentConfig.Store(saved)
 		return *saved, nil
 	}
-	if err := config.Save(cfgPath, &updated); err != nil {
+	if err := datastore.Save(cfgPath, &updated); err != nil {
 		return config.Cluster{}, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(&updated)
@@ -646,7 +647,7 @@ func updateTrustedHostsHandler(cfgPath string, observer *cluster.Observer, arbit
 func updateTrustedHostsKeepingPeers(cfgPath string, hosts []string) (saved, kept []string, err error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load current config: %w", err)
 	}
@@ -673,7 +674,7 @@ func memberHosts(c *config.Cluster) []string {
 
 func applyLiveTrustedHosts(cfgPath string, hosts []string, observer *cluster.Observer, arbiterMgr *arbiter.Manager, leaseSyncHandler *leasesync.Handler) {
 	hostsToApply := hosts
-	if freshCfg, err := config.Load(cfgPath); err == nil {
+	if freshCfg, err := datastore.Load(cfgPath); err == nil {
 		base := append(append([]string(nil), hosts...), "127.0.0.1")
 		hostsToApply = fallbackAddrsTrustedHosts(base, computeFallbackTargets(freshCfg, observer))
 	}
@@ -689,7 +690,7 @@ func applyLiveTrustedHosts(cfgPath string, hosts []string, observer *cluster.Obs
 func updateTrustedHostsInConfig(cfgPath string, hosts []string) error {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("load current config: %w", err)
 	}
@@ -703,7 +704,7 @@ func saveTrustedHostsLocked(cfgPath string, current *config.Cluster, hosts []str
 	if result := current.ValidateExtended(); !result.OK() {
 		return fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)
@@ -715,7 +716,7 @@ func saveTrustedHostsLocked(cfgPath string, current *config.Cluster, hosts []str
 func removePeerInConfig(cfgPath, addr string) (updated bool, err error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return false, fmt.Errorf("load current config: %w", err)
 	}
@@ -735,7 +736,7 @@ func removePeerInConfig(cfgPath, addr string) (updated bool, err error) {
 	if result := current.ValidateExtended(); !result.OK() {
 		return false, fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return false, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)
@@ -810,7 +811,7 @@ func forwardRemovePeer(cfg *config.Cluster, req removePeerRequest) {
 func removeTrustedHostInConfig(cfgPath, host string) (hosts []string, changed bool, err error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("load current config: %w", err)
 	}
@@ -1132,6 +1133,13 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 			CoreTLSCertPEM: readFileBestEffort(cfg.TLSCert),
 			CoreTLSKeyPEM:  readFileBestEffort(cfg.TLSKey),
 		}
+		if isCoreRole(cfg.Role) && cfg.PSK != "" {
+			if keys, err := databaseKeys(cfg); err != nil {
+				loglevel.Warnf("[API:NODES] database keys for %s: %v (it derives them from the cluster key)", req.Addr, err)
+			} else if payload.DatabaseKeys, err = json.Marshal(keys); err != nil {
+				loglevel.Warnf("[API:NODES] database keys for %s: %v", req.Addr, err)
+			}
+		}
 		if j := cfgJournal.Load(); j != nil {
 			if st, err := j.doc.AdoptionStamp(&replacement); err != nil {
 				loglevel.Warnf("[API:NODES] journal position for %s: %v (it starts from the beginning)", req.Addr, err)
@@ -1149,7 +1157,7 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 		selfTrustedErr := updateTrustedHostsInConfig(cfgPath, newTrustedHosts)
 		if selfTrustedErr == nil {
 			hostsToApply := newTrustedHosts
-			if freshCfg, err := config.Load(cfgPath); err == nil {
+			if freshCfg, err := datastore.Load(cfgPath); err == nil {
 				base := append(append([]string(nil), newTrustedHosts...), "127.0.0.1")
 				hostsToApply = fallbackAddrsTrustedHosts(base, computeFallbackTargets(freshCfg, observer))
 			}
@@ -1247,7 +1255,7 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 func updatePeerInConfig(cfgPath, oldAddr, newAddr string) (updated bool, err error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return false, fmt.Errorf("load current config: %w", err)
 	}
@@ -1285,7 +1293,7 @@ func updatePeerInConfig(cfgPath, oldAddr, newAddr string) (updated bool, err err
 	if !result.OK() {
 		return false, fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return false, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)

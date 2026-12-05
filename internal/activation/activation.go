@@ -39,6 +39,10 @@ const VLANVRRPVersion = "0.9.8.11~dev-55"
 // would keep answering it and drop the mark when they rewrite the configuration).
 const DNSDisableVersion = "0.9.8.11~dev-69"
 
+// DatabaseKeyVersion is the version every core member must run before the cluster key may be changed (older cores
+// take the keys of the replicated stores from it).
+const DatabaseKeyVersion = "0.9.8.11~dev-77"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`

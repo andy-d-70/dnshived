@@ -1089,7 +1089,7 @@ func main() {
 	if *useTLS || *tlsSkipVerify {
 		scheme = "https"
 		if *tlsSkipVerify {
-			tlsCfg := &tls.Config{InsecureSkipVerify: true}
+			tlsCfg := &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
 			if tr, ok := client.Transport.(*http.Transport); ok {
 				tr.TLSClientConfig = tlsCfg
 				dhcpProbeClient.Transport = tr.Clone()

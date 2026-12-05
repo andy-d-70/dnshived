@@ -4,6 +4,17 @@
 
 **New**
 
+- Faster "nothing pending" answers: the daemon no longer reads and rebuilds the whole configuration for them (about 150 ms with 866 scopes), nor holds up changes while doing so.
+- Faster status answers on clusters with many scopes: the list of VLAN paths is sorted efficiently (866 scopes: 23 ms to 2 ms per answer).
+- DNS: the relay has an answer for those who still doubt: `dig @<address> chaos txt is.it.dns`.
+- Project: contribution guide, code of conduct, security reporting policy, issue and pull request templates, weekly dependency updates (Dependabot), CodeQL code scanning, read-only CI permissions; the README states that dnshived follows the RFC standards.
+- Hardening from the first code scan: the result page after saving or staging a change escapes the back link and node names; adding or checking a node accepts only a host (name or address) with a port; the setup page's session cookie is marked secure when served over TLS.
+- Dependency updates: golang.org/x/sys 0.50.0 (the DNS relay now needs Go 1.26 to build).
+- Groundwork for serving DNS without dnsmasq (off unless switched on for testing): the relay's answer table can be built from the configuration files and is compared answer by answer with dnsmasq. A name held with other record types is asked upstream as dnsmasq does, but an upstream "no such name" is passed on as "no data" (RFC 8020).
+- DNS database switch turned off on a node: the relay no longer keeps answering from the last database table.
+- Data access: the daemon reads and writes the configuration and pending changes through one component, which a later version switches to the database. The files and their content are unchanged.
+- TLS 1.3 is the minimum: the web interface, the daemon API, the setup page, the probe and all connections between nodes no longer accept TLS 1.2 or older. A browser, script or monitoring tool needs TLS 1.3. Sending mail is unchanged (TLS 1.2 or newer).
+- The deployment script creates ECDSA P-256 certificates (as the daemon does) instead of RSA 2048. Existing certificates stay.
 - Memory: the daemon and the web interface set a soft memory limit from the host's RAM (40% and 15%; a `GOMEMLIMIT` in the unit's environment takes priority), and the kernel's out-of-memory killer is told never to pick the web interface and to avoid keepalived, the relays, dnsmasq and the helpers.
 - Enabling many scopes at once: they start serving in batches (`scope_start_batch`, default 10, on Cluster settings; used when more than three batches are enabled by one change).
 - Scope page: reservations (with client ID, extra names, lease time and ID) and then dynamic leases, both with filter, sort, paging and selection: ping, export, delete reservations (backup first), make static, release (pings first and asks). The per-row fields and buttons moved into the row menu. Ping needs every core on this version.
@@ -17,8 +28,14 @@
 - Overview: the "Cluster paths" card is now "Telemetry": CPU, load, memory, swap, disk space and disk pressure of every core, with the paths in one line below. Cores on an older version show "–". Disk pressure needs a kernel with pressure figures (see the installation guide).
 - Overview: a replicated store that keeps electing or a core that falls behind is now reported under Needs attention.
 
+- Migration check: `GET /api/v1/migration/check` (admin) says whether a cluster could move its data into the database without danger. Every core writes its configuration into a scratch database, reads it back and compares it, and the cores are compared with each other. Nothing is changed and nothing is migrated; this version keeps your data in the files.
+- The DNS database cannot be made authoritative in this version. Switching it off still works.
+- A core holds (serves nothing) when another core says the cluster keeps its data in a storage it does not know, so that a later migration cannot be undermined by an older core.
+
 **Bug fixes**
 
+- Setting up or adding a core could leave a damaged configuration, certificate or web file after a crash or power cut. These files are now replaced in one step, and the configuration is written only after what it needs is in place.
+- Changing the cluster key would have left the replicated stores and the audit log store unreadable, because their keys were taken from it. Each core now keeps them in a file of its own (`db-keys.json` in the data directory), created from the current cluster key, so existing stores open unchanged. The cluster key can be changed only once every core runs this version. A new cluster key does not change these store keys, nor the tokens the cores replicate the stores with.
 - The daemon could hold several times the memory it needed because the kernel merged freed memory back into huge pages. The daemon and the web interface now switch transparent huge pages off for their own process (no host setting changes).
 - With many scopes, served scopes could stop during a large change because renewing their permissions took longer than a permission lasts. The daemon now uses more connections to each core, no longer renews scopes it has just closed, and reports a renewal round that takes too long.
 - With a probe host, changing many scopes at once could bring the cores to a halt: the probe re-checked every changed scope at the same time and fetched the whole scope list for each. It now re-checks a few at a time on one shared fetch, and a core answers concurrent requests for that list from one copy.

@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/reachtargets"
 )
@@ -39,7 +39,7 @@ func handleSetReachTargets(cfgPath string) http.HandlerFunc {
 		}
 		cfgWriteMu.Lock()
 		defer cfgWriteMu.Unlock()
-		cur, err := config.Load(cfgPath)
+		cur, err := datastore.Load(cfgPath)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -53,7 +53,7 @@ func handleSetReachTargets(cfgPath string) http.HandlerFunc {
 			writeJSON(w, proposeStatus(err), map[string]string{"error": err.Error()})
 			return
 		}
-		if saved, err := config.Load(cfgPath); err == nil {
+		if saved, err := datastore.Load(cfgPath); err == nil {
 			currentConfig.Store(saved)
 			if m := reachMon.Load(); m != nil {
 				m.SetTargets(saved.ReachTargets)

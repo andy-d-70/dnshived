@@ -48,6 +48,9 @@ type CompileInput struct {
 }
 
 type Options struct {
+	// CutoverRefusal, when set, is why the table cannot be made authoritative here.
+	CutoverRefusal string
+
 	Dir       string
 	TablePath string
 	TableMode os.FileMode

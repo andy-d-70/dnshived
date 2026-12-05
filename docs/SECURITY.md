@@ -37,7 +37,14 @@ API (9443) and the web UI (8443). To use your own, set
 }
 ```
 
-Client tools support `-tls` and `-tls-skip-verify`.
+Client tools support `-tls` and `-tls-skip-verify`. The latter does not check
+who answers, so a token sent with it can be read by anyone in between.
+
+TLS 1.3 is the minimum everywhere dnshived listens (web UI, core API, setup
+page, probe) and for all connections between nodes; browsers, scripts and
+monitoring tools need it. Only mail to your own mail server also accepts
+TLS 1.2. Generated certificates are ECDSA P-256. All cores share one
+certificate and key, which the nodes pin.
 
 Every probe serves its API over HTTPS (9445) with its own self-signed
 certificate, which the web UI pins by its SHA-256 fingerprint. When a probe

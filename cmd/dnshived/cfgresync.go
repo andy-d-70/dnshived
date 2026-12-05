@@ -21,6 +21,7 @@ import (
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 )
 
@@ -138,7 +139,7 @@ func (j *cfgJournalRuntime) resyncLocked(d journalDoc) bool {
 	if !resyncs.due(d.name, time.Now()) {
 		return false
 	}
-	own, err := config.Load(j.path)
+	own, err := datastore.Load(j.path)
 	if err != nil {
 		resyncs.set(d.name, resyncState{State: "waiting", At: time.Now(), Why: "read the own configuration: " + err.Error()})
 		return false
@@ -195,7 +196,7 @@ func (j *cfgJournalRuntime) keepOldCopy(d journalDoc) (string, error) {
 	var err error
 	if d.name == cfgJournalDoc {
 		var c *config.Cluster
-		if c, err = config.Load(j.path); err == nil {
+		if c, err = datastore.Load(j.path); err == nil {
 			raw, err = json.MarshalIndent(c, "", "  ")
 		}
 	} else {

@@ -12,6 +12,7 @@ import (
 	"dnshived/internal/arbiter"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/leasesync"
 	"dnshived/internal/loglevel"
 )
@@ -141,7 +142,7 @@ func choosePeerHeal(cfg *config.Cluster, selfRole string, stale []string, states
 func healPeerInConfig(cfgPath, oldAddr, newAddr string) (hosts []string, err error) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return nil, fmt.Errorf("load current config: %w", err)
 	}
@@ -163,7 +164,7 @@ func healPeerInConfig(cfgPath, oldAddr, newAddr string) (hosts []string, err err
 	if added := slices.DeleteFunc(current.ValidateExtended().Errors, func(e string) bool { return slices.Contains(before, e) }); len(added) > 0 {
 		return nil, fmt.Errorf("updated config failed validation: %v", added)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return nil, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)

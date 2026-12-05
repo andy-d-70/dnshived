@@ -6,8 +6,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +19,7 @@ import (
 	"dnshived/internal/auditlog"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/dbkeys"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/tlspin"
 )
@@ -57,12 +56,8 @@ type auditRepl struct {
 }
 
 func auditIdentity(psk string) (key []byte, token string) {
-	derive := func(label string) []byte {
-		m := hmac.New(sha256.New, []byte(psk))
-		m.Write([]byte(label))
-		return m.Sum(nil)
-	}
-	return derive("dnshived-auditlog-key-v1"), hex.EncodeToString(derive("dnshived-auditlog-token-v1"))
+	s := dbkeys.Derive("", psk).Audit
+	return s.Key, s.Token
 }
 
 // startAuditStore keeps the audit log in the replicated store on a core with a cluster key; other nodes keep only
@@ -72,7 +67,12 @@ func startAuditStore(mux *http.ServeMux, logger *auditlog.Logger, observer *clus
 	if cfg.PSK == "" || !isCoreRole(cfg.Role) {
 		return
 	}
-	key, token := auditIdentity(cfg.PSK)
+	dk, err := databaseKeys(cfg)
+	if err != nil {
+		loglevel.Warnf("[AUDIT:ERROR] database keys: %v; the audit log stays in the local file only", err)
+		return
+	}
+	key, token := dk.Audit.Key, dk.Audit.Token
 	dir := filepath.Join(dataDir(cfg), "auditstore")
 	st, err := auditlog.Open(dir, auditlog.Options{Key: key})
 	if err != nil {

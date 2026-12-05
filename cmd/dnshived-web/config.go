@@ -685,6 +685,7 @@ const saveDoneMarkerHTML = `<span id="save-done" hidden></span>
 // pushConfigAndRenderResult is the shared concurrent push-to-every-node +
 // per-node audit entry + result-page rendering logic.
 func pushConfigAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, onFullSuccess func()) {
+	backLink = template.HTMLEscapeString(backLink)
 	payload.Base = nil
 	payload = withNextRevision(nodesIncludingSelf(cfg), payload)
 	if cfg.CoordinatorNode != nil {
@@ -898,7 +899,7 @@ func pushConfigDirectFanout(w http.ResponseWriter, cfg *WebConfig, payload confi
 			}
 		}
 
-		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td><td>%s</td></tr>\n", res.Node.Name, checkCell, reloadCell)
+		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td><td>%s</td></tr>\n", template.HTMLEscapeString(res.Node.Name), checkCell, reloadCell)
 	}
 	fmt.Fprintf(w, "</table>\n<p><a href=\"%s\">%s</a></p>\n", backLink, backText)
 }

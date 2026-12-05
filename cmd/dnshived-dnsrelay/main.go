@@ -2194,6 +2194,11 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		sendUDPReply(conn, client, makeRefused(packet))
 		return
 	}
+	if resp, ok := haikuReply(packet, qname, qtype, qclass); ok {
+		localAnsweredTotal.Add(1)
+		sendUDPReply(conn, client, resp)
+		return
+	}
 
 	qnameLower := strings.ToLower(qname)
 	decision := matchRewrite(acl, qnameLower, qtype)
@@ -2208,13 +2213,16 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		return
 	}
 
+	held := false
 	if t := localTable.Load(); t != nil && !decision.rewritten {
 		var stack [1500]byte
-		if resp, st := t.Respond(packet, stack[:0], false); st == dnsanswer.Answered {
+		resp, st := t.Respond(packet, stack[:0], false)
+		if st == dnsanswer.Answered {
 			localAnsweredTotal.Add(1)
 			sendUDPReply(conn, client, resp)
 			return
 		}
+		held = st == dnsanswer.ForwardHeld
 	}
 
 	forwardQName := qname
@@ -2250,6 +2258,9 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 				}
 				resp = translated
 				rewriteForwardedTotal.Add(1)
+			}
+			if held {
+				asNoData(resp)
 			}
 			sendUDPReply(conn, client, resp)
 			return
@@ -2341,6 +2352,9 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			rewriteForwardedTotal.Add(1)
 		}
 
+		if held {
+			asNoData(resp)
+		}
 		sendUDPReply(conn, client, resp)
 		forwardedTotal.Add(1)
 		return
@@ -2469,6 +2483,11 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			writeTCPResponse(conn, makeRefused(query))
 			continue
 		}
+		if resp, ok := haikuReply(query, qname, qtype, qclass); ok {
+			localAnsweredTotal.Add(1)
+			writeTCPResponse(conn, resp)
+			continue
+		}
 
 		qnameLower := strings.ToLower(qname)
 		decision := matchRewrite(acl, qnameLower, qtype)
@@ -2483,12 +2502,15 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			continue
 		}
 
+		held := false
 		if t := localTable.Load(); t != nil && !decision.rewritten {
-			if resp, st := t.Respond(query, nil, true); st == dnsanswer.Answered {
+			resp, st := t.Respond(query, nil, true)
+			if st == dnsanswer.Answered {
 				localAnsweredTotal.Add(1)
 				writeTCPResponse(conn, resp)
 				continue
 			}
+			held = st == dnsanswer.ForwardHeld
 		}
 
 		forwardQName := qname
@@ -2536,6 +2558,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 					}
 					resp = translated
 					rewriteForwardedTotal.Add(1)
+				}
+				if held {
+					asNoData(resp)
 				}
 				writeTCPResponse(conn, resp)
 				continue
@@ -2610,9 +2635,19 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			resp = translated
 			rewriteForwardedTotal.Add(1)
 		}
+		if held {
+			asNoData(resp)
+		}
 		writeTCPResponse(conn, resp)
 		forwardedTotal.Add(1)
 		releaseOutstanding()
+	}
+}
+
+// asNoData turns an upstream "no such name" for a name held here into "no data": the name exists (RFC 8020).
+func asNoData(resp []byte) {
+	if len(resp) >= 12 && resp[3]&0x0f == 3 && resp[6] == 0 && resp[7] == 0 {
+		resp[3] &^= 0x0f
 	}
 }
 

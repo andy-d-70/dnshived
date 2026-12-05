@@ -11,6 +11,7 @@ import (
 
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 )
 
@@ -135,7 +136,7 @@ func (j *cfgJournalRuntime) syncPlatformRolesLocked(now time.Time) {
 	if _, changed := withPeerRoles(cur.Platform, cur.Role, doc); len(changed) == 0 {
 		return
 	}
-	if cur, err = config.Load(j.path); err != nil || cur.Platform == nil {
+	if cur, err = datastore.Load(j.path); err != nil || cur.Platform == nil {
 		return
 	}
 	next, changed := withPeerRoles(cur.Platform, cur.Role, doc)
@@ -148,7 +149,7 @@ func (j *cfgJournalRuntime) syncPlatformRolesLocked(now time.Time) {
 	}
 	cp := *cur
 	cp.Platform = next
-	if err := config.Save(j.path, &cp); err != nil {
+	if err := datastore.Save(j.path, &cp); err != nil {
 		loglevel.Warnf("[CFGJOURNAL:PLATFORM] taking the interface names of %v: %v", changed, err)
 		return
 	}

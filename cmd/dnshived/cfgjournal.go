@@ -6,10 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +25,8 @@ import (
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
+	"dnshived/internal/dbkeys"
 	"dnshived/internal/desired"
 	"dnshived/internal/dnsrepl"
 	"dnshived/internal/dnsstore"
@@ -136,14 +135,8 @@ func cfgJournalEnabled() bool {
 }
 
 func cfgJournalIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token string) {
-	derive := func(label string) []byte {
-		m := hmac.New(sha256.New, []byte(psk))
-		m.Write([]byte(label))
-		return m.Sum(nil)
-	}
-	keys = dnsstore.StaticKeys{Cur: 1, Epochs: map[uint32][]byte{1: derive("dnshived-cfgjournal-key-v1")}}
-	copy(id[:], derive("dnshived-cfgjournal-id-v1"))
-	return keys, id, hex.EncodeToString(derive("dnshived-cfgrepl-token-v1"))
+	s := dbkeys.Derive("", psk).Journal
+	return s.Keys(), s.StoreID(), s.Token
 }
 
 // startConfigJournal switches the configuration change journal on when its switch file exists: every change of the
@@ -158,7 +151,12 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 		loglevel.Warnf("[CFGJOURNAL:ERROR] the configuration journal needs a cluster key and a core role; it stays off")
 		return
 	}
-	keys, storeID, token := cfgJournalIdentity(cfg.PSK)
+	dk, err := databaseKeys(cfg)
+	if err != nil {
+		loglevel.Warnf("[CFGJOURNAL:ERROR] database keys: %v", err)
+		return
+	}
+	keys, storeID, token := dk.Journal.Keys(), dk.Journal.StoreID(), dk.Journal.Token
 	dir := filepath.Join(dataDir(cfg), "cfgjournal")
 	st, err := dnsstore.Open(dir, dnsstore.Options{Keys: keys, Create: true, StoreID: storeID})
 	if err != nil {
@@ -287,7 +285,7 @@ func (j *cfgJournalRuntime) refreshLocked() (uint64, error) {
 	if rev <= j.liveRev {
 		return rev, nil
 	}
-	cur, err := config.Load(j.path)
+	cur, err := datastore.Load(j.path)
 	if err != nil {
 		return rev, err
 	}
@@ -582,7 +580,7 @@ func (j *cfgJournalRuntime) saveThroughJournal(before, after *config.Cluster, au
 			loglevel.Warnf("[CFGJOURNAL:ERROR] committed, but the committed items are still listed as pending: %v", err)
 		}
 	}
-	cur, err := config.Load(j.path)
+	cur, err := datastore.Load(j.path)
 	if err != nil {
 		return err
 	}
@@ -595,5 +593,5 @@ func (j *cfgJournalRuntime) saveThroughJournal(before, after *config.Cluster, au
 	if bytes.Equal(a, b) {
 		return nil
 	}
-	return config.Save(j.path, next)
+	return datastore.Save(j.path, next)
 }
