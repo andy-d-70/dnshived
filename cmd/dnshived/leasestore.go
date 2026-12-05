@@ -6,10 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +23,7 @@ import (
 
 	"dnshived/internal/agent"
 	"dnshived/internal/cluster"
+	"dnshived/internal/dbkeys"
 	"dnshived/internal/dhcprelay"
 	"dnshived/internal/dhcpserver"
 	"dnshived/internal/dnsrepl"
@@ -92,14 +90,8 @@ func leaseStoreEnabled() bool {
 }
 
 func leaseStoreIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token string) {
-	derive := func(label string) []byte {
-		m := hmac.New(sha256.New, []byte(psk))
-		m.Write([]byte(label))
-		return m.Sum(nil)
-	}
-	keys = dnsstore.StaticKeys{Cur: 1, Epochs: map[uint32][]byte{1: derive("dnshived-leasestore-key-v1")}}
-	copy(id[:], derive("dnshived-leasestore-id-v1"))
-	return keys, id, hex.EncodeToString(derive("dnshived-leaserepl-token-v1"))
+	s := dbkeys.Derive("", psk).Leases
+	return s.Keys(), s.StoreID(), s.Token
 }
 
 func leaseStoreStatus() map[string]any {
@@ -133,7 +125,12 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 		loglevel.Warnf("[LEASESTORE:ERROR] the lease store needs a cluster key and a core role; it stays off")
 		return
 	}
-	keys, storeID, token := leaseStoreIdentity(cfg.PSK)
+	dk, err := databaseKeys(cfg)
+	if err != nil {
+		loglevel.Warnf("[LEASESTORE:ERROR] database keys: %v", err)
+		return
+	}
+	keys, storeID, token := dk.Leases.Keys(), dk.Leases.StoreID(), dk.Leases.Token
 	dir := filepath.Join(dataDir(cfg), "leasestore")
 	st, err := dnsstore.Open(dir, dnsstore.Options{Keys: keys, Create: true, StoreID: storeID})
 	if err != nil {

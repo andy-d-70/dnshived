@@ -14,6 +14,7 @@ import (
 
 	"dnshived/internal/auditlog"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/ownership"
 )
 
@@ -57,7 +58,7 @@ func runForceStandalone(cfgPath string, in io.Reader, out io.Writer) error {
 	if geteuid() != 0 {
 		return errors.New("run this command as root (sudo dnshived --force-standalone)")
 	}
-	cfg, err := config.Load(cfgPath)
+	cfg, err := datastore.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", cfgPath, err)
 	}
@@ -68,7 +69,7 @@ func runForceStandalone(cfgPath string, in io.Reader, out io.Writer) error {
 		return errors.New("not confirmed, nothing changed")
 	}
 	next := standaloneConfig(cfg)
-	if err := config.Save(cfgPath, next); err != nil {
+	if err := datastore.Save(cfgPath, next); err != nil {
 		return fmt.Errorf("save %s: %w", cfgPath, err)
 	}
 	if err := chownConfig(cfgPath); err != nil {

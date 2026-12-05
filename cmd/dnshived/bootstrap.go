@@ -213,6 +213,7 @@ func bootstrapLoginHandler(otp string, sess *bootstrapSession) http.HandlerFunc 
 					Value:    token,
 					Path:     "/",
 					HttpOnly: true,
+					Secure:   r.TLS != nil,
 					SameSite: http.SameSiteStrictMode,
 				})
 				http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -295,7 +296,7 @@ func runBootstrapMode(cfgPath, addr, tlsAddr, dataDir, otpPath string) {
 	if err != nil {
 		log.Fatalf("[BOOTSTRAP:INIT] parse generated certificate: %v", err)
 	}
-	tlsSrv := &http.Server{Addr: tlsAddr, Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	tlsSrv := &http.Server{Addr: tlsAddr, Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}}
 	var plain http.Handler = mux
 	if ln, err := net.Listen("tcp", tlsAddr); err != nil {
 		loglevel.Warnf("[BOOTSTRAP:INIT] https listener on %s: %v — the setup pages stay on plain HTTP", tlsAddr, err)

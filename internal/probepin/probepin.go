@@ -31,7 +31,7 @@ func Fingerprint(der []byte) string {
 // Chain and name checks are skipped: the probe's certificate is self-signed, and the pin is the check.
 func Config(fp string) *tls.Config {
 	return &tls.Config{
-		MinVersion:         tls.VersionTLS12,
+		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
 		ClientSessionCache: tls.NewLRUClientSessionCache(16),
 		VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {

@@ -272,6 +272,8 @@ func discardCandidateScope(node NodeConfig, scope string) error {
 // pushCandidateAndRenderResult is pushConfigAndRenderResult's staged-save
 // counterpart.
 func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string) {
+	// The link can carry a name from the request path; backText is our own markup.
+	backLink = template.HTMLEscapeString(backLink)
 	nodes := nodesIncludingSelf(cfg)
 	payload.Author = user.Name
 
@@ -351,7 +353,7 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 			b.WriteString("</ul>")
 			cell = b.String()
 		}
-		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td></tr>\n", res.Node.Name, cell)
+		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td></tr>\n", template.HTMLEscapeString(res.Node.Name), cell)
 	}
 	fmt.Fprintf(w, "</table>\n<p><a href=\"%s\">%s</a> &nbsp;|&nbsp; <a href=\"/pending\">go to pending changes &rarr;</a></p>\n", backLink, backText)
 }

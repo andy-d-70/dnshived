@@ -470,6 +470,10 @@ func (s *Service) Routes(mux *http.ServeMux, admin func(http.HandlerFunc) http.H
 			plainError(w, http.StatusBadRequest, "send {\"authoritative\": true or false} and/or {\"default_ttl\": seconds}")
 			return
 		}
+		if req.Authoritative != nil && *req.Authoritative && s.o.CutoverRefusal != "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"errors": []string{s.o.CutoverRefusal}})
+			return
+		}
 		if req.Authoritative != nil && *req.Authoritative && len(s.o.Input().Zones) == 0 {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"errors": []string{"no local domain is configured, so there is nothing to answer for"}})
 			return

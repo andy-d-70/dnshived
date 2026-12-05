@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -39,6 +40,7 @@ import (
 	"dnshived/internal/config"
 	"dnshived/internal/coordplane"
 	"dnshived/internal/daemonstatus"
+	"dnshived/internal/datastore"
 	"dnshived/internal/desired"
 	"dnshived/internal/dhcpcentralrender"
 	"dnshived/internal/dhcplease"
@@ -242,7 +244,7 @@ func main() {
 	config.LocalName = ifname.Resolve
 	setBeaconLinkUp(defaultHelperSocket)
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, err := datastore.Load(*cfgPath)
 	if err != nil {
 		if *checkConfig {
 			fmt.Printf("✖ Config invalid: %v\n", err)
@@ -269,6 +271,10 @@ func main() {
 		if dnsFeedEnabled() {
 			dnsrelayrender.FeedSocket = filepath.Join(dataDir(cfg), "dnsfeed.sock")
 		}
+	} else if dnsFilesEnabled() {
+		dnsrelayrender.TableFile = filepath.Join(dataDir(cfg), fileTableName)
+	} else {
+		dnsrelayrender.RetiredTableFiles = []string{filepath.Join(dataDir(cfg), "dnstable.bin"), filepath.Join(dataDir(cfg), fileTableName)}
 	}
 	labprofile.Start(func() string { return dataDir(currentConfig.Load()) })
 	outage.rules.active.Store(cfg.OutageRulesActive)
@@ -367,7 +373,7 @@ func main() {
 
 	if cfg.LegacyDryRun {
 		loglevel.Warnf("[CONFIG:WARN] dry_run no longer exists — removing it from %s. This node SERVES real DHCP/DNS.", *cfgPath)
-		if err := config.Save(*cfgPath, cfg); err != nil {
+		if err := datastore.Save(*cfgPath, cfg); err != nil {
 			loglevel.Warnf("[CONFIG:ERROR] remove dry_run from %s: %v", *cfgPath, err)
 		}
 	}
@@ -850,10 +856,10 @@ func main() {
 				if err := json.Unmarshal(document, &upd); err != nil {
 					return http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()}, "", false
 				}
-				before, beforeErr := config.Load(*cfgPath)
+				before, beforeErr := datastore.Load(*cfgPath)
 				status, body = applyConfigUpdate(*cfgPath, upd, ag, engine, authMw)
 				if status == http.StatusOK {
-					if fresh, err := config.Load(*cfgPath); err == nil {
+					if fresh, err := datastore.Load(*cfgPath); err == nil {
 						checksum = fresh.ConfigDocumentHash()
 						if beforeErr == nil {
 							dhcpAffecting = dhcpConfigChanged(before, fresh)
@@ -1118,6 +1124,7 @@ func main() {
 	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
 	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
 	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }
+	pskChangeGuard = func() activation.Result { return evaluateActivation(observer, activation.DatabaseKeyVersion) }
 	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
 
 	mux.HandleFunc("GET /api/v1/leases/{scope}", func(w http.ResponseWriter, r *http.Request) {
@@ -1590,9 +1597,11 @@ func main() {
 	})
 
 	startDNSStore(mux, authMw, ag, machine, observer, trustedHostsWithFallback)
+	startFileTable()
 	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
 	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
 	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
+	migrationChecker{path: *cfgPath, machine: machine, observer: observer}.routes(mux, authMw.RequireAdmin)
 
 	// Wrap all routes with auth middleware (no-op when api_tokens is empty).
 	handler := authMw.Wrap(mux)
@@ -1605,6 +1614,7 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
 	}
 	if cfg.TLSEnabled() {
 		loglevel.Infof("[http] listening on %s (TLS)", addr)
@@ -2345,7 +2355,7 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	if upd.ConfigCatchUp && cfgJournal.Load() != nil {
 		return http.StatusConflict, map[string]string{"error": "the configuration journal keeps every core in step; a catch-up push is not used"}
 	}
-	current, err := config.Load(cfgPath)
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()}
 	}
@@ -2374,14 +2384,14 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	}
 
 	if j := cfgJournal.Load(); j != nil {
-		before, err := config.Load(cfgPath)
+		before, err := datastore.Load(cfgPath)
 		if err != nil {
 			return http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()}
 		}
 		if err := j.saveThroughJournal(before, current, upd.Author); err != nil {
 			return proposeStatus(err), proposeError(err)
 		}
-		if current, err = config.Load(cfgPath); err != nil {
+		if current, err = datastore.Load(cfgPath); err != nil {
 			return http.StatusInternalServerError, map[string]string{"error": "reload: " + err.Error()}
 		}
 		currentConfig.Store(current)
@@ -2390,7 +2400,7 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	}
 
 	current.StampRevision(upd.ConfigRevision, upd.ConfigRevisionAt, upd.ConfigRevisionOrigin, time.Now)
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "save: " + err.Error()}
 	}
 	currentConfig.Store(current)

@@ -9,6 +9,7 @@ import (
 
 	"dnshived/internal/changeset"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/dnsstore/vfs"
 )
 
@@ -55,7 +56,7 @@ func sumTree(t any) (string, error) {
 }
 
 func (d *ConfigDoc) Load() (tree any, rev uint64, contentSum string, err error) {
-	c, err := config.Load(d.Path)
+	c, err := datastore.Load(d.Path)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("%w: %w", ErrJournal, err)
 	}
@@ -140,7 +141,7 @@ func merged(cur *config.Cluster, tree any, sets int) (*config.Cluster, error) {
 // Candidate is the configuration this core would hold with tree as its replicated part, for validation before a
 // change is committed.
 func (d *ConfigDoc) Candidate(tree any) (*config.Cluster, error) {
-	cur, err := config.Load(d.Path)
+	cur, err := datastore.Load(d.Path)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrJournal, err)
 	}
@@ -181,7 +182,7 @@ func WithOwnFields(dst, src *config.Cluster) (*config.Cluster, error) {
 }
 
 func (d *ConfigDoc) Write(tree any, from, to uint64, prevSum string, sets int) error {
-	cur, err := config.Load(d.Path)
+	cur, err := datastore.Load(d.Path)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrJournal, err)
 	}
@@ -198,7 +199,7 @@ func (d *ConfigDoc) Write(tree any, from, to uint64, prevSum string, sets int) e
 		return err
 	}
 	return writeStamped(vfs.OS{}, d.stampPath(), from, to, prevSum, nextSum, func() error {
-		if err := config.Save(d.Path, next); err != nil {
+		if err := datastore.Save(d.Path, next); err != nil {
 			return fmt.Errorf("%w: save %s: %w", ErrJournal, d.Path, err)
 		}
 		return nil

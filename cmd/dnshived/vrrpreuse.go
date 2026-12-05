@@ -80,7 +80,10 @@ func checkFeatureGates(live, next *config.Cluster) error {
 	if err := checkStartBatch(live, next); err != nil {
 		return err
 	}
-	return checkDisabledRecords(live, next)
+	if err := checkDisabledRecords(live, next); err != nil {
+		return err
+	}
+	return checkClusterKeyChange(live, next)
 }
 
 // checkStartBatch refuses to change the batch size while a core would drop the setting.

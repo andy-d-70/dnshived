@@ -56,4 +56,6 @@ type Identity struct {
 	// JournalRev is the configuration journal position this node's configuration is at (absent without the
 	// journal). Under the journal ConfigRevision is counted per node and not comparable between nodes.
 	JournalRev uint64 `json:"journal_rev,omitempty"`
+	// StorageFormat names where the cluster keeps its data: 0 (absent) is the files.
+	StorageFormat int `json:"storage_format,omitempty"`
 }

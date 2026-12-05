@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/rand"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"encoding/hex"
 	"encoding/json"
@@ -15,9 +16,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -301,23 +304,23 @@ var bootstrapUnitFunc = func(action, unit string) error {
 // (whichever are non-empty) and starts dnshived-web.
 func writeAndStartWebUI(webUsersJSON, webConfigJSON, tlsCertPEM, tlsKeyPEM []byte) {
 	if len(webUsersJSON) > 0 {
-		if err := os.WriteFile(webUIUsersFile, webUsersJSON, 0o600); err != nil {
+		if err := config.ReplaceFile(webUIUsersFile, webUsersJSON, 0o600); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUIUsersFile, err)
 		}
 		chownDnshived(webUIUsersFile)
 	}
 	if len(webConfigJSON) > 0 {
-		if err := os.WriteFile("/etc/dnshived/web.json", webConfigJSON, 0o640); err != nil {
+		if err := config.ReplaceFile("/etc/dnshived/web.json", webConfigJSON, 0o640); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write web.json: %v", err)
 		}
 		chownDnshived("/etc/dnshived/web.json")
 	}
 	if len(tlsCertPEM) > 0 && len(tlsKeyPEM) > 0 {
-		if err := os.WriteFile(webUITLSCertFile, tlsCertPEM, 0o644); err != nil {
+		if err := config.ReplaceFile(webUITLSCertFile, tlsCertPEM, 0o644); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUITLSCertFile, err)
 		}
 		chownDnshived(webUITLSCertFile)
-		if err := os.WriteFile(webUITLSKeyFile, tlsKeyPEM, 0o600); err != nil {
+		if err := config.ReplaceFile(webUITLSKeyFile, tlsKeyPEM, 0o600); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUITLSKeyFile, err)
 		}
 		chownDnshived(webUITLSKeyFile)
@@ -479,7 +482,11 @@ func pushProbeAdoptInfo(addr, otp string, probeJSON []byte) (probeTLSPin, error)
 	if err != nil {
 		return pin, err
 	}
-	reply, err := postSealedAdoptBody("http://"+target+"/api/v1/bootstrap/adopt", otp, bootstrap.PurposeProbeAdopt, plain)
+	url, err := contactURL(target, "/api/v1/bootstrap/adopt")
+	if err != nil {
+		return pin, err
+	}
+	reply, err := postSealedAdoptBody(url, otp, bootstrap.PurposeProbeAdopt, plain)
 	if err != nil {
 		return pin, err
 	}
@@ -664,6 +671,7 @@ type adoptPayload struct {
 	CoreTLSCertPEM []byte
 	CoreTLSKeyPEM  []byte
 	JournalStamp   []byte
+	DatabaseKeys   []byte
 }
 
 // adoptSwitchFiles are the feature switches a joining core takes over from the core that adopts it.
@@ -694,11 +702,31 @@ func pushAdoptConfig(addr, otp string, payload adoptPayload) error {
 		CoreTLSKeyPEM:  payload.CoreTLSKeyPEM,
 		Switches:       enabledSwitches(adoptSwitchFiles),
 		JournalStamp:   payload.JournalStamp,
+		DatabaseKeys:   payload.DatabaseKeys,
 	})
 	if err != nil {
 		return err
 	}
-	return postSealedAdopt("http://"+coreBootstrapContactAddr(addr)+"/api/v1/bootstrap/adopt", otp, bootstrap.PurposeCoreAdopt, plain)
+	url, err := contactURL(coreBootstrapContactAddr(addr), "/api/v1/bootstrap/adopt")
+	if err != nil {
+		return err
+	}
+	return postSealedAdopt(url, otp, bootstrap.PurposeCoreAdopt, plain)
+}
+
+var contactHostName = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?$`)
+
+// contactURL is the plain HTTP URL of path on a node the operator typed in. Only a host name or address with a port
+// is accepted, so the input cannot choose the path, a query or a user.
+func contactURL(addr, path string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if ip, ipErr := netip.ParseAddr(host); err != nil || ((ipErr != nil || ip.Zone() != "") && !contactHostName.MatchString(host)) {
+		return "", fmt.Errorf("%q is not a node address (host name or IP address, with a port)", addr)
+	}
+	return "http://" + net.JoinHostPort(host, port) + path, nil
 }
 
 func postSealedAdopt(url, otp, purpose string, plain []byte) error {
@@ -1022,22 +1050,23 @@ func webUIPort(listenAddr string) string {
 
 // writeLocalClusterConfig is the self case of a commit push.
 func writeLocalClusterConfig(cfgPath string, payload adoptPayload) error {
-	if err := os.WriteFile(cfgPath, payload.ClusterJSON, 0o640); err != nil {
-		return fmt.Errorf("write config: %w", err)
-	}
-
 	if len(payload.CoreTLSCertPEM) > 0 && len(payload.CoreTLSKeyPEM) > 0 {
 		var c config.Cluster
 		if err := json.Unmarshal(payload.ClusterJSON, &c); err == nil && c.TLSCert != "" && c.TLSKey != "" {
 			os.MkdirAll(filepath.Dir(c.TLSCert), 0o755)
 			os.MkdirAll(filepath.Dir(c.TLSKey), 0o755)
-			if err := os.WriteFile(c.TLSCert, payload.CoreTLSCertPEM, 0o644); err != nil {
+			if err := config.ReplaceFile(c.TLSCert, payload.CoreTLSCertPEM, 0o644); err != nil {
 				loglevel.Warnf("[BOOTSTRAP:COMMIT] write core TLS cert %s: %v", c.TLSCert, err)
 			}
-			if err := os.WriteFile(c.TLSKey, payload.CoreTLSKeyPEM, 0o600); err != nil {
+			if err := config.ReplaceFile(c.TLSKey, payload.CoreTLSKeyPEM, 0o600); err != nil {
 				loglevel.Warnf("[BOOTSTRAP:COMMIT] write core TLS key %s: %v", c.TLSKey, err)
 			}
 		}
+	}
+
+	// After the certificate, before the web interface: this file turns the node into a configured one.
+	if err := datastore.Create(cfgPath, payload.ClusterJSON); err != nil {
+		return fmt.Errorf("write config: %w", err)
 	}
 
 	writeAndStartWebUI(payload.WebUsersJSON, payload.WebConfigJSON, payload.TLSCertPEM, payload.TLSKeyPEM)

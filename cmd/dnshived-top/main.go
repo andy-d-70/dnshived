@@ -2395,7 +2395,7 @@ func main() {
 	case *useTLS || *tlsSkipVerify:
 		scheme = "https"
 		if *tlsSkipVerify {
-			client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+			client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
 		}
 	}
 	if *tokenFile != "" {

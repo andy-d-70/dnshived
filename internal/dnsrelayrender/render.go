@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 
 	"dnshived/internal/access"
@@ -71,6 +72,10 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 // TableFile, when set by the daemon, is written into the relay config as the answer table to serve from.
 var TableFile string
 
+// RetiredTableFiles are tables the daemon does not write in this run; a relay config naming one loses the entry,
+// so an outdated table is never served after its switch went off.
+var RetiredTableFiles []string
+
 // FeedSocket, when set by the daemon, is written into the relay config as the socket to follow the table feed on.
 var FeedSocket string
 
@@ -105,6 +110,8 @@ func WriteRelayConfig(path string, cluster config.Cluster) error {
 	}
 	if TableFile != "" {
 		existing["table_file"] = TableFile
+	} else if name, _ := existing["table_file"].(string); name != "" && slices.Contains(RetiredTableFiles, name) {
+		delete(existing, "table_file")
 	}
 	if FeedSocket != "" {
 		existing["feed_socket"] = FeedSocket
