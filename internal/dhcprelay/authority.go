@@ -44,6 +44,7 @@ type gateTable struct {
 	coreCount int
 	runDir    string
 	clockOK   atomic.Bool
+	clockSeen bool
 }
 
 func newGateTable() *gateTable {
@@ -198,10 +199,11 @@ func (t *gateTable) checkClock(now time.Time) {
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if healthy != t.clockOK.Load() {
+	if healthy != t.clockOK.Load() || !t.clockSeen {
 		t.clockOK.Store(healthy)
+		t.clockSeen = true
 		if healthy {
-			log.Printf("[RELAY:GATE] clock healthy again")
+			log.Printf("[RELAY:GATE] clock healthy")
 		} else {
 			log.Printf("[RELAY:GATE] clock unhealthy (adjtimex state %d, maxerror %d µs, err %v): every scope closed", state, tx.Maxerror, err)
 		}

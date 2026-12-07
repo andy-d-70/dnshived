@@ -156,14 +156,6 @@ func (r *Relay) serveLocally(ci *clientInterface, packet []byte, now time.Time) 
 	if ls == nil || !ls.scopes[ci.scope] {
 		return false
 	}
-	if crate := int(r.clientRateLimit.Load()); crate > 0 {
-		if ci.clients.allow(now, extractCHAddr(packet), crate, int(r.clientRateBurst.Load())) == clientLimited {
-			r.metrics.requestsDropped.Add(1)
-			r.metrics.requestsClientLimit.Add(1)
-			ci.stats.drop(dropClientLimited)
-			return true
-		}
-	}
 	if !ls.run.srv.SubmitShared(packet, ci.scope, ls.shares[ci.scope], func(b []byte, d dhcpserver.Dest) { r.deliverLocal(ci, b, d) }) {
 		r.metrics.requestsDropped.Add(1)
 		r.metrics.requestsPendingFull.Add(1)

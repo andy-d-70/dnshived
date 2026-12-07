@@ -313,16 +313,38 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
 - keepalived and dnsmasq set no `NoNewPrivileges`: under SELinux it
   blocks their transition into `keepalived_t`/`dnsmasq_t`, and in the
   unit's `init_t` they cannot open VRRP sockets or their PID file.
-- Relays, the probe daemon and the web UI run as `dnshived` with only
-  `CAP_NET_BIND_SERVICE` and `NoNewPrivileges`; binding a socket to an
-  interface needs no capability (Linux 5.7+, all supported systems have
-  5.14+).
+- The DNS relay (as `dnshived`), the DHCP relay (as `dnshived-relay`),
+  the probe daemon and the web UI (as `dnshived`) have only `CAP_NET_BIND_SERVICE` and
+  `NoNewPrivileges`; binding a socket to an interface needs no capability
+  (Linux 5.7+, all supported systems have 5.14+).
+- Both relays parse every client's packets and are sandboxed further:
+  read-only system, private `/tmp` and devices, restricted system calls,
+  address families and namespaces. The DNS relay also cannot see the
+  daemon's key and store directories. The DHCP relay keeps `adjtimex`:
+  its gate stays closed unless it can read that the clock is synchronised.
 - `dnshived-web-helper`: root without any capability (its one command,
   `systemctl restart dnshived-web`, is authorized by uid 0 alone),
   `NoNewPrivileges`, `ProtectSystem=strict`.
 - `dnshived-probe-helper`: root, limited to `CAP_NET_ADMIN`,
   `CAP_DAC_OVERRIDE`, `CAP_CHOWN`, `CAP_FOWNER`, `NoNewPrivileges`;
   `dnshived-probe-vlans@` to `CAP_NET_ADMIN`.
+
+## Clients that flood or forge
+
+**Required on the access switches: DHCP snooping and port security.** The
+relay limits what a misbehaving device can take from the others, but it
+cannot tell forged hardware addresses from real devices.
+
+- DHCP: each client may send 10 requests a second (burst 20) and each
+  network 100 (burst 200). One flooding device is held to its own limit.
+  A flood with random hardware addresses uses up the network's allowance
+  and can fill the pool with offers: new devices may then get no address
+  while it lasts.
+- DNS: each client address may send 1000 queries a second (burst 2000),
+  of which 100 (burst 500) may go on to the resolver, with at most 100
+  waiting there. An interface takes 10 times the per-client rate. Forged
+  source addresses get around per-client limits; use IP source guard or
+  the equivalent where clients are not trusted.
 
 ## LAN autodiscovery
 
@@ -351,6 +373,8 @@ management segment as the boundary:
 | Partition-induced dual-active | witness protocol |
 | Stale node serving after a partition | fencing watermark |
 | Broadcast-delivered dual-active DHCP (VIP ownership does not stop broadcasts, `docs/DESIGN_DECISIONS.md`) | per-scope relay gate, closed by default, authorized only with a current witness token, old owner closed before new opens |
+| One client flooding DHCP or DNS | per-client limits in both relays, before the limit of its network |
+| Forged hardware or source addresses | not prevented by dnshived: DHCP snooping, port security, IP source guard on the switches |
 | Daemon forcing keepalived reloads | helper rate limits; anti-flap bounds legitimate reloads |
 | Unauthorized config write via the web UI | admin role in `webui-users.json`, admin API token per node |
 | Web UI credential leak on one node | same file on every node: treat as cluster-wide, as sensitive as the PSK |

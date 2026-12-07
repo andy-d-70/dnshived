@@ -100,6 +100,7 @@ func (r *Relay) applyShadow(cfg Config) {
 		r.shadow.Store(nil)
 		return
 	}
+	eng.Observer = true
 	sh := &shadowServing{eng: eng, sig: sig, pending: map[shadowKey]*shadowPending{}}
 	sh.scopes.Store(scopeSet(sc))
 	r.shadow.Store(sh)

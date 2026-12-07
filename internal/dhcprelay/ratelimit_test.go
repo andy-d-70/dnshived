@@ -294,3 +294,26 @@ func TestPendingTable_PerVLANCountFollowsDeleteAndSweep(t *testing.T) {
 		t.Errorf("global count %d, want 0", got)
 	}
 }
+
+func TestFloodAndJunkDoNotUseUpTheVLANAllowance(t *testing.T) {
+	silenceLog(t)
+	r, _, ci := newTestRelay(t)
+	ci.rateLimit.Store(1)
+	ci.rateBurst.Store(10)
+	ci.limiter = newTokenBucket(10)
+	r.clientRateLimit.Store(1)
+	r.clientRateBurst.Store(3)
+	from := &net.UDPAddr{IP: net.IPv4zero, Port: dhcpClientPort}
+	send := func(mac byte) {
+		r.handleClientRequest(ci, buildTestPacket(bootpOpRequest, 1, [6]byte{mac}, net.IPv4zero, net.IPv4zero, 0, true, true), from)
+	}
+
+	for i := 0; i < 100; i++ {
+		send(1)
+		r.handleClientRequest(ci, []byte{1, 2, 3}, from)
+	}
+	send(2)
+	if got := r.Snapshot().RequestsForwarded; got != 4 {
+		t.Errorf("forwarded %d, want the flooder's burst of 3 and the quiet client's one", got)
+	}
+}

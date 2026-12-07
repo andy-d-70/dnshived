@@ -4,6 +4,12 @@
 
 **New**
 
+- DHCP: the central dnsmasq no longer stops at 1000 leases in total (its built-in default); the limit now follows the size of the pools.
+- DHCP relay, hardening: a flooding client or malformed packets no longer use up their network's request allowance; a faulty packet cannot end the relay; an exhausted pool is logged at most once per 30 seconds; the service runs sandboxed.
+- DNS relay, hardening against clients that flood or misbehave: slow or dead names at the resolver no longer stall other queries or switch forwarding off; one client may have 100 queries waiting at the resolver; a flooding client is limited before it uses up its network's allowance; queries over TCP are paced like UDP; upstream sockets recover after the local resolver restarts; the resolver accepts 2000 forwarded queries at once (was 150); the service runs sandboxed.
+- DHCP relay: the background comparison with the central server no longer logs warnings such as "address pool exhausted" that read as if clients were not being served.
+- DNS relay: each client may have 100 queries a second (burst 500) sent on to the resolver; cached and local answers do not count. Over UDP the excess is dropped and the client logged, over TCP it waits. Setting `forward_rate_limit` / `forward_rate_burst` in `dnsrelay.json` (a negative value turns it off); `stats.json` gains `forward_limited`.
+- DNS relay: queries are no longer dropped at about 100 per second per VLAN. The built-in limit was shared by every client of a subnet; it is now 1000 per second (burst 2000) for each client address, and the per-interface ceiling follows (10 times that). A client sending more than that still has queries dropped. `stats.json` gains `queries`, `dropped` and `rate_limited`.
 - Faster "nothing pending" answers: the daemon no longer reads and rebuilds the whole configuration for them (about 150 ms with 866 scopes), nor holds up changes while doing so.
 - Faster status answers on clusters with many scopes: the list of VLAN paths is sorted efficiently (866 scopes: 23 ms to 2 ms per answer).
 - DNS: the relay has an answer for those who still doubt: `dig @<address> chaos txt is.it.dns`.

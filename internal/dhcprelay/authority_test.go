@@ -256,3 +256,26 @@ func TestRetainClosesScopesRemovedFromConfig(t *testing.T) {
 		t.Fatal("removed scope still tracked")
 	}
 }
+
+// The gate stays closed without the clock state, so the service sandbox must leave adjtimex callable.
+func TestRelayUnitAllowsClockRead(t *testing.T) {
+	data, err := os.ReadFile("../../packaging/systemd/dnshived-relay.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := false
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "ProtectClock=true":
+			t.Error("ProtectClock=true blocks adjtimex")
+		case strings.HasPrefix(line, "SystemCallFilter=~"):
+			allowed = false // a later deny wins over an earlier allow
+		case strings.HasPrefix(line, "SystemCallFilter=") && strings.Contains(line, "adjtimex"):
+			allowed = true
+		}
+	}
+	if !allowed {
+		t.Error("adjtimex is not allowed after the last SystemCallFilter deny line")
+	}
+}

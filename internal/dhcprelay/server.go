@@ -20,7 +20,10 @@ func (r *Relay) handleServerReplies(ci *clientInterface) {
 			r.logThrottled(throttleKey{"reply_read_error", ci.name}, "read reply socket for %s: %v", ci.name, err)
 			continue
 		}
-		r.handleServerReply(ci, buf[:n], from)
+		func() {
+			defer r.recoverPacket(ci)
+			r.handleServerReply(ci, buf[:n], from)
+		}()
 	}
 }
 

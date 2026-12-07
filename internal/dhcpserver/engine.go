@@ -59,6 +59,7 @@ type offer struct {
 }
 
 type scope struct {
+	noOfferLogged      time.Time
 	cfg                Scope
 	network, bcast     uint32
 	start, end         uint32
@@ -85,9 +86,11 @@ type scope struct {
 // Engine decides every reply and keeps the lease table in memory. It is not safe for concurrent use:
 // one goroutine (the server loop) owns it.
 type Engine struct {
-	scopes      []*scope
-	byName      map[string]*scope
-	now         func() time.Time
+	scopes []*scope
+	byName map[string]*scope
+	now    func() time.Time
+	// Observer marks an engine that serves nobody, so its warnings would report outages that are not there.
+	Observer    bool
 	OfferHold   time.Duration
 	DeclineHold time.Duration
 	ProbeFresh  time.Duration
@@ -280,11 +283,22 @@ func (e *Engine) scopeFor(p *Packet, in Inbound) *scope {
 	return e.byName[in.Scope]
 }
 
+const noOfferLogEvery = 30 * time.Second
+
+func (e *Engine) warnf(format string, args ...any) {
+	if !e.Observer {
+		loglevel.Warnf(format, args...)
+	}
+}
+
 func (e *Engine) discover(sc *scope, p *Packet, now time.Time) Result {
 	key := p.ClientKey()
 	ip, why := e.pick(sc, p, key, now)
 	if ip == 0 {
-		loglevel.Warnf("[DHCPD:NO_OFFER] scope %s client %s: %s", sc.cfg.Name, hwString(p), why)
+		if now.Sub(sc.noOfferLogged) >= noOfferLogEvery {
+			sc.noOfferLogged = now
+			e.warnf("[DHCPD:NO_OFFER] scope %s client %s: %s", sc.cfg.Name, hwString(p), why)
+		}
 		return Result{Reason: why}
 	}
 	if req := sc.probeFor(p, key, ip, now.UnixMilli()); req != nil {
@@ -460,7 +474,7 @@ func (e *Engine) decline(sc *scope, p *Packet, now time.Time) Result {
 	nl.State, nl.Expiry = StateDeclined, now.Add(e.DeclineHold).UnixMilli()
 	sc.leases[ip] = &nl
 	delete(sc.byClient, key)
-	loglevel.Warnf("[DHCPD:DECLINE] scope %s: client %s reports %s in use by another device; held back for %s",
+	e.warnf("[DHCPD:DECLINE] scope %s: client %s reports %s in use by another device; held back for %s",
 		sc.cfg.Name, hwString(p), req, e.DeclineHold)
 	return Result{Ops: []dnsstore.Op{putLease(&nl)}, Reason: "declined"}
 }
@@ -689,13 +703,13 @@ func (e *Engine) ProbeDone(req ProbeRequest, inUse bool, err error) {
 		sc.verified[ip] = ms + e.ProbeFresh.Milliseconds()
 		if ms-sc.probeWarned >= probeWarnEvery.Milliseconds() {
 			sc.probeWarned = ms
-			loglevel.Warnf("[DHCPD:PROBE] scope %s: %s check of %s failed (%v); offering without the check (repeated failures are reported every %s)",
+			e.warnf("[DHCPD:PROBE] scope %s: %s check of %s failed (%v); offering without the check (repeated failures are reported every %s)",
 				req.Scope, req.Method, netipString(ip), err, probeWarnEvery)
 		}
 	case inUse:
 		delete(sc.verified, ip)
 		sc.busy[ip] = ms + e.ProbeHold.Milliseconds()
-		loglevel.Warnf("[DHCPD:PROBE] scope %s: %s answers on the network without a lease; held back for %s", req.Scope, netipString(ip), e.ProbeHold)
+		e.warnf("[DHCPD:PROBE] scope %s: %s answers on the network without a lease; held back for %s", req.Scope, netipString(ip), e.ProbeHold)
 	default:
 		sc.verified[ip] = ms + e.ProbeFresh.Milliseconds()
 	}
