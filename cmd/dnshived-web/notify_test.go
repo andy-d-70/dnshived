@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -360,17 +361,25 @@ func TestHandleNotifyPost_Schedules(t *testing.T) {
 }
 
 func TestRecordSend_FormatAndLogRoundTrip(t *testing.T) {
+	var mu sync.Mutex // the handler runs on the server's goroutines
 	var got []string
+	sent := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			var b struct{ Action, Summary string }
 			json.NewDecoder(r.Body).Decode(&b)
+			mu.Lock()
 			got = append(got, b.Action+"\t"+b.Summary)
+			mu.Unlock()
 			w.Write([]byte(`{"ok":true}`))
 			return
 		}
 		var out strings.Builder
-		for _, g := range got {
+		for _, g := range sent() {
 			p := strings.SplitN(g, "\t", 2)
 			j, _ := json.Marshal(map[string]string{"ts": "2026-11-20T10:00:00Z", "action": p[0], "summary": p[1]})
 			out.Write(j)
@@ -389,12 +398,12 @@ func TestRecordSend_FormatAndLogRoundTrip(t *testing.T) {
 	recordSend(cfg, "recover", d, "subj 2", "", errors.New("smtp down"))
 	recordSend(cfg, "alert: Warning", d, "subj 3", "dropped, quiet schedule Nights", nil)
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && len(got) < 3 {
+	for time.Now().Before(deadline) && len(sent()) < 3 {
 		time.Sleep(20 * time.Millisecond)
 	}
 	rows := fetchNotifyLog([]NodeConfig{n, n}, 10)
 	if len(rows) != 3 {
-		t.Fatalf("rows: %+v (got %v)", rows, got)
+		t.Fatalf("rows: %+v (got %v)", rows, sent())
 	}
 	if !rows[0].Bad && rows[0].Subject != "subj 2" {
 		t.Logf("order is newest first: %+v", rows)
