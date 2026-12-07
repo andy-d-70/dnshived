@@ -120,10 +120,7 @@ func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
 			f.Flush()
 		}
 
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			reExecFunc()
-		}()
+		reExecSoon()
 	}
 }
 
@@ -175,6 +172,15 @@ func applyAdoptSwitches(names, allowed []string) {
 		}
 		loglevel.Infof("[BOOTSTRAP:ADOPT] switched on %s like the cluster", allowed[i])
 	}
+}
+
+// reExecSoon re-executes once the reply is out. The hook is read now, not when the timer ends.
+func reExecSoon() {
+	reExec := reExecFunc
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		reExec()
+	}()
 }
 
 // reExecFunc is reExecAsConfiguredDaemon by default.

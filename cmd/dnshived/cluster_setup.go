@@ -996,10 +996,7 @@ func bootstrapCommitHandler(cfgPath string, state *builderState) http.HandlerFun
 		}
 
 		if selfSucceeded {
-			go func() {
-				time.Sleep(300 * time.Millisecond)
-				reExecFunc()
-			}()
+			reExecSoon()
 		}
 	}
 }
