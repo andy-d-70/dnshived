@@ -6,8 +6,10 @@
 package dhcpcentralrender
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"sort"
 	"strings"
 
@@ -46,14 +48,14 @@ func RenderInitial(address string, dataDir string) (string, error) {
 	if address == "" {
 		address = DefaultAddress
 	}
-	return preamble(dataDir, address, CoreDHCPLeaseFileName, CoreDHCPLogFileName, HostsFileName, true), nil
+	return preamble(dataDir, address, CoreDHCPLeaseFileName, CoreDHCPLogFileName, HostsFileName, true, minLeaseMax), nil
 }
 
 // Render aggregates every scope's own DHCP addressing (dhcp-range + router
 // option, tag-scoped per scope) into dnsmasq-dhcp's own main config text.
 func Render(cluster config.Cluster, dataDir string) (string, error) {
 	var buf strings.Builder
-	buf.WriteString(preamble(dataDir, DefaultAddress, CoreDHCPLeaseFileName, CoreDHCPLogFileName, HostsFileName, authoritative(cluster, nil)))
+	buf.WriteString(preamble(dataDir, DefaultAddress, CoreDHCPLeaseFileName, CoreDHCPLogFileName, HostsFileName, authoritative(cluster, nil), leaseMax(cluster, nil)))
 
 	renderScopes(&buf, cluster, sortedScopeNames(cluster), nil)
 	buf.WriteString("\n")
@@ -96,7 +98,7 @@ func RenderForParent(cluster config.Cluster, parent string, dataDir string) (str
 	logFile := fmt.Sprintf("dnsmasq-central-dhcp-%d.log", idx)
 	hostsFile := fmt.Sprintf("dnsmasq-hosts-central-%d.conf", idx)
 	include := func(sc config.ScopeConfig) bool { return sc.Parent == parent }
-	buf.WriteString(preamble(dataDir, trunkaddr.DHCPAddress(idx), leaseFile, logFile, hostsFile, authoritative(cluster, include)))
+	buf.WriteString(preamble(dataDir, trunkaddr.DHCPAddress(idx), leaseFile, logFile, hostsFile, authoritative(cluster, include), leaseMax(cluster, include)))
 
 	renderScopes(&buf, cluster, sortedScopeNames(cluster), include)
 	buf.WriteString("\n")
@@ -236,10 +238,35 @@ func authoritative(cluster config.Cluster, include func(config.ScopeConfig) bool
 	return true
 }
 
+// dnsmasq's default is 1000 leases for the whole process, whatever the number of pools.
+const (
+	minLeaseMax = 1000
+	maxLeaseMax = 1 << 20
+)
+
+func leaseMax(cluster config.Cluster, include func(config.ScopeConfig) bool) int {
+	total := 0
+	for _, sc := range cluster.Scopes {
+		if include != nil && !include(sc) {
+			continue
+		}
+		total += len(sc.Reservations)
+		start, err1 := netip.ParseAddr(sc.DHCPRange[0])
+		end, err2 := netip.ParseAddr(sc.DHCPRange[1])
+		if err1 != nil || err2 != nil || !start.Is4() || !end.Is4() || end.Less(start) {
+			continue
+		}
+		a, b := start.As4(), end.As4()
+		total += int(min(binary.BigEndian.Uint32(b[:])-binary.BigEndian.Uint32(a[:]), maxLeaseMax)) + 1
+		total = min(total, maxLeaseMax)
+	}
+	return max(total, minLeaseMax)
+}
+
 // preamble sets interface=lo alongside listen-address/bind-interfaces.
 // no-ping: dnsmasq's address check blocks every DHCP packet of the whole
 // process for up to 3 s per check.
-func preamble(dataDir string, address string, leaseFileName string, logFileName string, hostsFileName string, auth bool) string {
+func preamble(dataDir string, address string, leaseFileName string, logFileName string, hostsFileName string, auth bool, maxLeases int) string {
 	extra := ""
 	if auth {
 		extra = "dhcp-authoritative\n"
@@ -258,7 +285,8 @@ dhcp-script=%s
 log-facility=%s/%s
 log-dhcp
 no-ping
-%s`, address, dataDir, leaseFileName, dataDir, hostsFileName, dhcpScriptPath, dataDir, logFileName, extra)
+dhcp-lease-max=%d
+%s`, address, dataDir, leaseFileName, dataDir, hostsFileName, dhcpScriptPath, dataDir, logFileName, maxLeases, extra)
 }
 
 func netmaskFromCIDR(cidr string) (string, error) {

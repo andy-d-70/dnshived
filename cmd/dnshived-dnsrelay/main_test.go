@@ -1288,3 +1288,38 @@ func TestDecrementTTLs_NeverRewritesOPTRecordExtendedFlags(t *testing.T) {
 		t.Fatalf("OPT record's own extended-flags field = %#x after decrementTTLs, want unchanged %#x — the OPT guard failed to skip it", gotFlags, uint32(0x00008000))
 	}
 }
+
+func TestParseConfig_RateLimitDefaults(t *testing.T) {
+	c, err := parseConfig([]byte(`{"upstreams":["127.0.0.1"],"allowed_interfaces":["lo"]}`))
+	if err != nil {
+		t.Fatalf("parseConfig: %v", err)
+	}
+	if c.RateLimit != 1000 || c.RateBurst != 2000 || c.RateLimitScope != "host" {
+		t.Errorf("per-source default = %d/s burst %d scope %q, want 1000/s burst 2000 scope host", c.RateLimit, c.RateBurst, c.RateLimitScope)
+	}
+	if c.InterfaceRateLimit != 10000 || c.InterfaceRateBurst != 20000 {
+		t.Errorf("interface default = %d/s burst %d, want 10000/s burst 20000", c.InterfaceRateLimit, c.InterfaceRateBurst)
+	}
+}
+
+func TestRateLimit_HostScopeKeepsClientsApart(t *testing.T) {
+	a, b := net.ParseIP("10.77.1.5"), net.ParseIP("10.77.1.6")
+	for i := 0; i < 5; i++ {
+		isAllowed(a, 1, 5, "host")
+	}
+	if isAllowed(a, 1, 5, "host") {
+		t.Fatal("client a should be out of tokens")
+	}
+	if !isAllowed(b, 1, 5, "host") {
+		t.Error("client b in the same subnet must have its own bucket")
+	}
+}
+
+func TestBuildCacheStatsSnapshot_CarriesDropCounters(t *testing.T) {
+	before := rateLimitedTotal.Load()
+	rateLimitedTotal.Add(3)
+	defer rateLimitedTotal.Add(^uint64(2))
+	if got := buildCacheStatsSnapshot().RateLimited; got != before+3 {
+		t.Errorf("RateLimited = %d, want %d", got, before+3)
+	}
+}

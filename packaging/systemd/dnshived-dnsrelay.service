@@ -15,6 +15,34 @@ User=dnshived
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
+# The one process that parses every client's packets: it sees the system read-only
+# and none of the daemon's key or store directories.
+ProtectSystem=strict
+ReadWritePaths=-/run/dnshived
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @debug
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/dnshived/cluster.json.d -/etc/dnshived/tls
+InaccessiblePaths=-/var/lib/dnshived/auditstore -/var/lib/dnshived/backups
+InaccessiblePaths=-/var/lib/dnshived/cfgjournal -/var/lib/dnshived/cfgjournal-resync
+InaccessiblePaths=-/var/lib/dnshived/dnsstore -/var/lib/dnshived/leasestore
 # StateDirectory holds only stats.json (cache statistics read by the
 # daemon); not needed for DNS service.
 StateDirectory=dnshived-dnsrelay

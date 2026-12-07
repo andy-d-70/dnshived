@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"log"
 	"net/netip"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -804,5 +807,24 @@ func TestEngine_ReconfigureKeepsUnchangedScopes(t *testing.T) {
 	}
 	if r := e.Handle(req(Discover, macA, nil), office); r.Reply != nil {
 		t.Fatal("a removed scope is not answered")
+	}
+}
+
+func TestObserverEngineLogsNoWarnings(t *testing.T) {
+	var out bytes.Buffer
+	log.SetOutput(&out)
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+
+	for _, observer := range []bool{false, true} {
+		out.Reset()
+		e, _ := newTestEngine(t, func(c *Config) { c.Scopes[0].RangeEnd = c.Scopes[0].RangeStart })
+		e.Observer = observer
+		dora(t, e, macA, nil)
+		if r := e.Handle(req(Discover, macB, nil), office); r.Reply != nil {
+			t.Fatal("the pool of one address must be exhausted")
+		}
+		if got := strings.Contains(out.String(), "[DHCPD:NO_OFFER]"); got == observer {
+			t.Errorf("observer=%v: NO_OFFER logged=%v", observer, got)
+		}
 	}
 }

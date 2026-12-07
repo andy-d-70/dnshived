@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -327,6 +328,16 @@ func (s *Server) loop(ctx context.Context) error {
 	}
 }
 
+// handle keeps one bad request from ending the server for every scope.
+func (s *Server) handle(p *Packet, in Inbound) (res Result, ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			loglevel.Warnf("[DHCPD:FAULT] scope %s: request of %s dropped: %v\n%s", in.Scope, hwString(p), r, debug.Stack())
+		}
+	}()
+	return s.eng.Handle(p, in), true
+}
+
 func (s *Server) process(ctx context.Context, batch []inbound) error {
 	var ops []dnsstore.Op
 	var outs []outbound
@@ -341,7 +352,11 @@ func (s *Server) process(ctx context.Context, batch []inbound) error {
 		if in.l >= 0 {
 			scope = s.listeners[in.l].Scope
 		}
-		res := s.eng.Handle(p, Inbound{Scope: scope})
+		res, ok := s.handle(p, Inbound{Scope: scope})
+		if !ok {
+			s.Stats.Malformed.Add(1)
+			continue
+		}
 		loglevel.Debugf("[DHCPD:DECIDE] xid %08x %s: %s", p.XID, hwString(p), res.Reason)
 		if res.Probe != nil {
 			if in.attempt >= maxProbeAttempts {

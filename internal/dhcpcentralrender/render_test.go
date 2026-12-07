@@ -564,3 +564,27 @@ func TestRender_ScopeThatOptsOutOfAuthoritativeTurnsItOff(t *testing.T) {
 		t.Errorf("the ens20 instance holds the opted-out scope; got:\n%s", dante)
 	}
 }
+
+func TestLeaseMax(t *testing.T) {
+	pool := func(start, end string) config.ScopeConfig {
+		return config.ScopeConfig{DHCPRange: [2]string{start, end}}
+	}
+	tests := []struct {
+		name   string
+		scopes map[string]config.ScopeConfig
+		want   int
+	}{
+		{"no scopes", nil, 1000},
+		{"small pool keeps dnsmasq's default", map[string]config.ScopeConfig{"a": pool("10.0.0.10", "10.0.0.20")}, 1000},
+		{"pools add up", map[string]config.ScopeConfig{"a": pool("10.0.0.1", "10.0.3.232"), "b": pool("10.1.0.1", "10.1.0.200")}, 1200},
+		{"bad range ignored", map[string]config.ScopeConfig{"a": pool("10.0.0.9", "10.0.0.1"), "b": pool("x", "")}, 1000},
+		{"huge range capped", map[string]config.ScopeConfig{"a": pool("0.0.0.1", "255.255.255.254")}, 1 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := leaseMax(config.Cluster{Scopes: tt.scopes}, nil); got != tt.want {
+				t.Errorf("leaseMax = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
