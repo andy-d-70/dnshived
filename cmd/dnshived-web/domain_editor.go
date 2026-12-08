@@ -409,6 +409,9 @@ func sameRecord(a, b config.LocalDomainHost) bool {
 // data at the same name, with a message that says what is already there.
 func precheckRecord(existing []config.LocalDomainHost, h config.LocalDomainHost, skip int) error {
 	host := strings.ToLower(domHostLabel(h.Host))
+	if isWildcardName(host) && (skip < 0 || !strings.EqualFold(domHostLabel(existing[skip].Host), host)) {
+		return fmt.Errorf(wildcardRefusal, host)
+	}
 	for i, e := range existing {
 		if i == skip {
 			continue

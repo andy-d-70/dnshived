@@ -2978,7 +2978,7 @@ func (a *Agent) checkTrunkLinkState() []PlaneHealth {
 		}
 		a.trunkLinkDown[trunk] = isDown
 		if isDown {
-			detail := fmt.Sprintf("carrier lost on %s — every scope on this trunk force-closed", trunk)
+			detail := fmt.Sprintf("carrier lost on %s", trunk)
 			if trunk == a.mgmtIface {
 				detail = fmt.Sprintf("carrier lost on %s (management interface) — no scope is affected, but this node's own primary reachability path is degraded", trunk)
 			}
@@ -4514,9 +4514,11 @@ func (a *Agent) MgmtVRRPState() (string, error) {
 // RefreshMgmtVIPStateCache calls MgmtVRRPState (a real signal/helper round
 // trip) and stores the result for CachedMgmtVIPState to read cheaply.
 func (a *Agent) RefreshMgmtVIPStateCache() {
-	state, err := a.MgmtVRRPState()
-	if err != nil {
-		state = ""
+	state := ""
+	if _, statErr := os.Stat(mgmtVIPConfPath(a.dataDir)); !os.IsNotExist(statErr) {
+		if s, err := a.MgmtVRRPState(); err == nil {
+			state = s
+		}
 	}
 	a.mgmtVIPStateMu.Lock()
 	a.mgmtVIPStateCached = state

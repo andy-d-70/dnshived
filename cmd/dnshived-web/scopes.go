@@ -1508,6 +1508,10 @@ func handleScopeConfigPost(ref *configRef) http.HandlerFunc {
 			return
 		}
 		edited = keepUnshownScopeFields(edited, c.Scopes[scope])
+		if err := refuseNewWildcards(c.Scopes[scope].DNSRecords, edited.DNSRecords); err != nil {
+			http.Error(w, "bad input: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 
 		targetName := scope
 		if newName := strings.TrimSpace(first(r.PostForm["new_name"])); newName != "" && newName != scope {
