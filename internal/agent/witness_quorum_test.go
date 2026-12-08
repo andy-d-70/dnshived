@@ -163,6 +163,8 @@ type fakeArbiter struct {
 	requestCalls atomic.Int64
 	renewCalls   atomic.Int64
 	tamper       func(*arbiter.Token)
+	// down cuts every connection: the instance is unreachable, which is not a refusal.
+	down atomic.Bool
 }
 
 func newFakeArbiter(accept bool) *fakeArbiter {
@@ -191,7 +193,12 @@ func (f *fakeArbiter) server() *httptest.Server {
 		json.NewDecoder(r.Body).Decode(&req)
 		f.respond(w, req.Token.Scope, req.Token.Owner, req.Token.Incarnation)
 	})
-	return httptest.NewServer(mux)
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.down.Load() {
+			panic(http.ErrAbortHandler)
+		}
+		mux.ServeHTTP(w, r)
+	}))
 }
 
 func (f *fakeArbiter) respond(w http.ResponseWriter, scope, owner string, incarnation uint64) {
@@ -555,4 +562,61 @@ func (f fakeReach) Verdict() (bool, string) {
 		return true, "reaches 3 of 3 reachability target(s)"
 	}
 	return false, "reaches 0 of 3 reachability target(s)"
+}
+
+func TestAcquireWitness_AnUnreachableInstanceDoesNotEndAnUnexpiredPermission(t *testing.T) {
+	a, arbiterFake, _, _ := witnessTestSetup(t, true, true, false)
+	if !a.acquireWitness("office") {
+		t.Fatal("first acquireWitness() = false")
+	}
+	before := a.witnessFor("office")
+	arbiterFake.down.Store(true)
+	if a.acquireWitness("office") {
+		t.Fatal("no fresh quorum: nothing may be opened or extended")
+	}
+	ws := a.witnessFor("office")
+	if !ws.Held || ws.ExpiresAt != before.ExpiresAt {
+		t.Fatalf("held=%v expiry %d, want the permission kept with its old expiry %d", ws.Held, ws.ExpiresAt, before.ExpiresAt)
+	}
+	if len(a.tokensFor("office")) != 2 {
+		t.Fatalf("tokens = %d, want the unreachable instance's token kept for its renewal", len(a.tokensFor("office")))
+	}
+	arbiterFake.down.Store(false)
+	if !a.acquireWitness("office") {
+		t.Fatal("after the instance is back the renewal must succeed")
+	}
+}
+
+func TestAcquireWitness_ARefusalEndsThePermissionAtOnce(t *testing.T) {
+	a, arbiterFake, _, _ := witnessTestSetup(t, true, true, false)
+	if !a.acquireWitness("office") {
+		t.Fatal("first acquireWitness() = false")
+	}
+	arbiterFake.tamper = func(tok *arbiter.Token) { tok.Owner = "someone-else" }
+	if a.acquireWitness("office") || a.witnessFor("office").Held {
+		t.Fatal("an instance that no longer grants must not be counted")
+	}
+}
+
+func TestAcquireWitness_AnExpiringTokenIsNotHeld(t *testing.T) {
+	a, arbiterFake, _, _ := witnessTestSetup(t, true, true, false)
+	arbiterFake.tamper = func(tok *arbiter.Token) {
+		tok.ExpiresAt = time.Now().Add(tokenSafetyMargin)
+		tok.Signature = tok.Sign([]byte("psk"))
+	}
+	if !a.acquireWitness("office") {
+		t.Fatal("first acquireWitness() = false")
+	}
+	arbiterFake.down.Store(true)
+	if a.acquireWitness("office") || a.witnessFor("office").Held {
+		t.Fatal("a token inside the safety margin must not carry the permission")
+	}
+}
+
+func TestAcquireWitness_AnUnreachableInstanceNeverOpensAScope(t *testing.T) {
+	a, arbiterFake, _, _ := witnessTestSetup(t, true, true, false)
+	arbiterFake.down.Store(true)
+	if a.acquireWitness("office") || a.witnessFor("office").Held {
+		t.Fatal("without an earlier grant there is nothing to keep")
+	}
 }

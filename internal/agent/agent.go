@@ -3976,10 +3976,11 @@ func (a *Agent) acquireWitness(scope string) bool {
 	}
 
 	type instanceResult struct {
-		addr      string
-		ok        bool
-		raw       json.RawMessage
-		expiresAt int64
+		addr        string
+		ok          bool
+		unreachable bool
+		raw         json.RawMessage
+		expiresAt   int64
 	}
 	results := make([]instanceResult, len(candidates))
 	indices := make([]int, len(candidates))
@@ -3988,16 +3989,16 @@ func (a *Agent) acquireWitness(scope string) bool {
 	}
 	runConcurrent(indices, maxConcurrentGateOps, func(i int) {
 		c := candidates[i]
-		raw, expiresAt, ok := a.acquireFromInstance(scope, c)
-		results[i] = instanceResult{addr: c.addr, ok: ok, raw: raw, expiresAt: expiresAt}
+		raw, expiresAt, ok, unreachable := a.askInstance(scope, c)
+		results[i] = instanceResult{addr: c.addr, ok: ok, unreachable: unreachable, raw: raw, expiresAt: expiresAt}
 	})
 
 	a.tokenMu.Lock()
 	if a.tokenRaw[scope] == nil {
 		a.tokenRaw[scope] = make(map[string]json.RawMessage)
 	}
-	agreed := 0
-	var minExpiry int64
+	agreed, kept := 0, 0
+	var minExpiry, keptExpiry int64
 	for _, r := range results {
 		if r.ok {
 			a.tokenRaw[scope][r.addr] = r.raw
@@ -4005,14 +4006,31 @@ func (a *Agent) acquireWitness(scope string) bool {
 			if minExpiry == 0 || r.expiresAt < minExpiry {
 				minExpiry = r.expiresAt
 			}
-		} else {
-			delete(a.tokenRaw[scope], r.addr)
+			continue
 		}
+		// An instance that cannot be asked (its daemon restarting) has not taken its grant back.
+		if expiry, valid := a.unexpiredLocked(scope, r.addr); r.unreachable && valid {
+			kept++
+			if keptExpiry == 0 || expiry < keptExpiry {
+				keptExpiry = expiry
+			}
+			continue
+		}
+		delete(a.tokenRaw[scope], r.addr)
 	}
 	required, standalone, viaFailure := a.requiredArbiterQuorum(scope)
 	quorumOK := agreed >= required
+	// A permission already held lives until its own expiry; nothing is opened or extended on kept grants.
+	holding := false
 	if quorumOK {
 		a.witness[scope] = WitnessState{Held: true, ExpiresAt: minExpiry}
+	} else if prev := a.witness[scope]; prev.Held && kept > 0 && agreed+kept >= required && !withinSafetyMargin(prev.ExpiresAt, time.Now().Unix()) {
+		expiry := min(prev.ExpiresAt, keptExpiry)
+		if minExpiry != 0 {
+			expiry = min(expiry, minExpiry)
+		}
+		a.witness[scope] = WitnessState{Held: true, ExpiresAt: expiry}
+		holding = true
 	} else {
 		delete(a.witness, scope)
 	}
@@ -4021,6 +4039,10 @@ func (a *Agent) acquireWitness(scope string) bool {
 	}
 	a.tokenMu.Unlock()
 
+	if holding {
+		loglevel.WarnOnChange("witness:"+scope, "holding", "[AGENT:TOKEN_HOLD] scope %s: %d arbiter instance(s) unreachable, keeping the permission until it expires", scope, kept)
+		return false
+	}
 	if !quorumOK {
 		loglevel.WarnOnChange("witness:"+scope, fmt.Sprintf("deny %d/%d need %d", agreed, len(candidates), required),
 			"[AGENT:TOKEN_DENY] quorum not reached for scope %s (%d/%d arbiter instance(s) agreed, need %d)",
@@ -4087,16 +4109,36 @@ func (a *Agent) checkGrant(scope string, raw json.RawMessage) (int64, error) {
 	return tok.ExpiresAt.Unix(), nil
 }
 
+// unexpiredLocked returns the expiry of the grant held from addr while it is still usable. The caller holds tokenMu.
+func (a *Agent) unexpiredLocked(scope, addr string) (int64, bool) {
+	raw, ok := a.tokenRaw[scope][addr]
+	if !ok {
+		return 0, false
+	}
+	var tok arbiter.Token
+	if err := json.Unmarshal(raw, &tok); err != nil {
+		return 0, false
+	}
+	expiry := tok.ExpiresAt.Unix()
+	return expiry, !withinSafetyMargin(expiry, time.Now().Unix())
+}
+
 // acquireFromInstance requests or renews a witness token for scope from
 // exactly one arbiter instance (c).
 func (a *Agent) acquireFromInstance(scope string, c arbiterCandidate) (json.RawMessage, int64, bool) {
+	raw, expiresAt, ok, _ := a.askInstance(scope, c)
+	return raw, expiresAt, ok
+}
+
+// askInstance is acquireFromInstance, telling apart an instance that refused from one that could not be reached.
+func (a *Agent) askInstance(scope string, c arbiterCandidate) (json.RawMessage, int64, bool, bool) {
 	a.tokenMu.RLock()
 	existing, hasExisting := a.tokenRaw[scope][c.addr]
 	a.tokenMu.RUnlock()
 
 	if hasExisting {
 		if raw, expiresAt, ok := a.renewFromInstance(scope, c, existing); ok {
-			return raw, expiresAt, true
+			return raw, expiresAt, true, false
 		}
 	}
 
@@ -4115,7 +4157,7 @@ func (a *Agent) acquireFromInstance(scope string, c arbiterCandidate) (json.RawM
 	}
 	body, err := json.Marshal(reqBody)
 	if err != nil {
-		return nil, 0, false
+		return nil, 0, false, false
 	}
 
 	raw, expiresAt, accepted, dialFailed := a.postWitnessRequest(c.addr, "/api/v1/token/request", scope, body)
@@ -4127,9 +4169,9 @@ func (a *Agent) acquireFromInstance(scope string, c arbiterCandidate) (json.RawM
 		loglevel.Warnf("[AGENT:TOKEN_DENY] request to %s failed for scope %s: no reachable path", c.addr, scope)
 	}
 	if !accepted {
-		return nil, 0, false
+		return nil, 0, false, dialFailed
 	}
-	return raw, expiresAt, true
+	return raw, expiresAt, true, false
 }
 
 // renewFromInstance renews an already-held raw token against exactly one
