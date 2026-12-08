@@ -72,6 +72,23 @@ func TestService_ImportFromTheConfiguration(t *testing.T) {
 	}
 }
 
+// A refused import must write nothing: a stored copy would keep answering after the configuration changed.
+func TestService_ImportRefused(t *testing.T) {
+	r := newRig(t)
+	r.recs = []config.DNSRecord{{Name: "web.example.lan.", Type: "A", Value: "10.0.0.7"}}
+	r.svc.o.ImportRefusal = "the files are the source"
+	if code, out := r.do("POST", "/api/v1/dnsstore/import", `{"dry_run":true}`); code != 200 || out["records"].(float64) != 1 {
+		t.Fatalf("preview: %d %v", code, out)
+	}
+	code, out := r.do("POST", "/api/v1/dnsstore/import", `{}`)
+	if code != 422 || out["errors"].([]any)[0] != "the files are the source" {
+		t.Fatalf("import: %d %v", code, out)
+	}
+	if _, st := r.do("GET", "/api/v1/dnsstore/status", ""); st["rows"].(float64) != 0 {
+		t.Fatalf("a refused import wrote rows: %v", st["rows"])
+	}
+}
+
 func TestService_ServingStateAndSettingsRequest(t *testing.T) {
 	r := newRig(t)
 	if !r.svc.Serving() {

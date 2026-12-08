@@ -516,6 +516,10 @@ func (s *Service) Routes(mux *http.ServeMux, admin func(http.HandlerFunc) http.H
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
+		if s.o.ImportRefusal != "" {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"errors": []string{s.o.ImportRefusal}})
+			return
+		}
 		importID, err := newID()
 		if err != nil {
 			plainError(w, http.StatusInternalServerError, err.Error())

@@ -21,8 +21,17 @@ import (
 	"dnshived/internal/vrrpstate"
 )
 
+// absentVLANScope has a parent every host has and a VLAN interface no host has.
+func absentVLANScope() map[string]config.ScopeConfig {
+	scopes := testScopes("office")
+	sc := scopes["office"]
+	sc.Parent = "lo"
+	scopes["office"] = sc
+	return scopes
+}
+
 func TestCheckPlaneHealth_NotYetReadyScopeIsSkipped(t *testing.T) {
-	a := New(config.RoleCore1, "test-node", 1, "psk", "/tmp", testScopes("office"), nil)
+	a := New(config.RoleCore1, "test-node", 1, "psk", "/tmp", absentVLANScope(), nil)
 
 	found := a.CheckPlaneHealth()
 	if found != nil {
@@ -31,7 +40,7 @@ func TestCheckPlaneHealth_NotYetReadyScopeIsSkipped(t *testing.T) {
 }
 
 func TestCheckPlaneHealth_MissingInterfaceDemotesReady(t *testing.T) {
-	a := New(config.RoleCore1, "test-node", 1, "psk", "/tmp", testScopes("office"), nil)
+	a := New(config.RoleCore1, "test-node", 1, "psk", "/tmp", absentVLANScope(), nil)
 	a.ready["office"] = time.Now()
 
 	found := a.CheckPlaneHealth()
@@ -53,7 +62,7 @@ func TestCheckPlaneHealth_ManyScopesStayScopeSortedOrder(t *testing.T) {
 	scopes := map[string]config.ScopeConfig{}
 	for i, name := range []string{"zzz-scope", "aaa-scope", "mmm-scope"} {
 		scopes[name] = config.ScopeConfig{
-			Parent: "ens19", VLANID: 200 + i,
+			Parent: "lo", VLANID: 200 + i,
 			VIP: "192.168.100.1/24", NodeIP: "192.168.100.22/24",
 			DHCPRange: [2]string{"192.168.100.100", "192.168.100.200"},
 			Gateway:   "192.168.100.1",

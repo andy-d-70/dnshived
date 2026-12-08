@@ -51,6 +51,9 @@ type Options struct {
 	// CutoverRefusal, when set, is why the table cannot be made authoritative here.
 	CutoverRefusal string
 
+	// ImportRefusal, when set, is why configuration records cannot be copied into the store here. A preview still works.
+	ImportRefusal string
+
 	Dir       string
 	TablePath string
 	TableMode os.FileMode
