@@ -361,7 +361,10 @@ func LoadSplit(dir string) (*Cluster, error) {
 // the manifest last, and removes part files the manifest no longer lists. An
 // unchanged part is recognised by the hash the old manifest holds for it, so
 // the unchanged parts are not even read.
-func SaveSplit(dir string, c *Cluster) error {
+func SaveSplit(dir string, c *Cluster) error { return saveSplit(dir, c, false) }
+
+// saveSplit with compareAll trusts no hash of the old manifest, so a part damaged on disk is written again.
+func saveSplit(dir string, c *Cluster, compareAll bool) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -412,7 +415,7 @@ func SaveSplit(dir string, c *Cluster) error {
 	var changed []string
 	for _, p := range paths {
 		full := filepath.Join(dir, filepath.FromSlash(p))
-		if isDomainPart(p) && known[p] != "" && known[p] == newHash[p] && fileExists(full) {
+		if !compareAll && isDomainPart(p) && known[p] != "" && known[p] == newHash[p] && fileExists(full) {
 			continue
 		}
 		if old, err := readCapped(full, maxPartBytes); err == nil && string(old) == string(files[p]) {

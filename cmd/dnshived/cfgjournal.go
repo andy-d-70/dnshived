@@ -103,7 +103,7 @@ type cfgJournalRuntime struct {
 	dataIsSource     bool
 	dataKnown        bool
 	dataCheckedRev   uint64
-	dataCheckedStamp datastore.Stamp
+	dataCheckedStamp string
 	// liveConfig, when set, replaces currentConfig (tests run several cores in one process).
 	liveConfig func() *config.Cluster
 }

@@ -1293,6 +1293,14 @@ func Save(path string, c *Cluster) error {
 	return saveSingle(path, c)
 }
 
+// Rewrite is Save for a configuration whose files may be damaged: every part is compared byte for byte.
+func Rewrite(path string, c *Cluster) error {
+	if splitActive(path) {
+		return saveSplit(SplitDir(path), c, true)
+	}
+	return saveSingle(path, c)
+}
+
 func saveSingle(path string, c *Cluster) error {
 	if err := c.validate(); err != nil {
 		return err

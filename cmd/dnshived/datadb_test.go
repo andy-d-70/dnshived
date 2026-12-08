@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,12 +32,16 @@ func newDataCluster(t *testing.T) *dataCluster {
 	d := &dataCluster{t: t, cores: threeCores(t)}
 	for _, c := range d.cores {
 		j := c.j
+		last, err := config.Load(j.path)
+		if err != nil {
+			t.Fatal(err)
+		}
 		j.liveConfig = func() *config.Cluster {
 			cfg, err := config.Load(j.path)
 			if err != nil {
-				t.Error(err)
-				return &config.Cluster{}
+				return last
 			}
+			last = cfg
 			cfg.Peers = []string{"peer-a", "peer-b"}
 			return cfg
 		}
@@ -297,5 +302,47 @@ func TestConfigJournal_BackupsCanBeEnabled(t *testing.T) {
 	got, err := config.Load(c.j.path)
 	if err != nil || !got.BackupEnabled || got.BackupPassword != own.BackupPassword {
 		t.Fatalf("enabled=%v password set=%v %v", got.BackupEnabled, got.BackupPassword != "", err)
+	}
+}
+
+// In the split layout an edit touches only one part file, not the manifest.
+func TestDataMigration_AnEditedPartFileIsKeptAndRewritten(t *testing.T) {
+	d := newDataCluster(t)
+	d.settle(datadb.Files)
+	for _, c := range d.cores {
+		if _, err := config.MigrateToSplit(c.j.path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d.change(func(c *config.Cluster) {
+		c.LocalDomains = []config.LocalDomain{{Name: "lab.test", Records: []config.LocalDomainHost{{Host: "a", Type: "A", Value: "10.0.0.1"}}}}
+	})
+	d.settle(datadb.Files)
+	if err := d.leader.j.migrate("ann"); err != nil {
+		t.Fatal(err)
+	}
+	d.settle(datadb.Database)
+	odd := follower(d.cores)
+	_ = odd.j.ownConfig() // the daemon holds the configuration it loaded before the edit
+	parts, err := filepath.Glob(filepath.Join(config.SplitDir(odd.j.path), "domains", "*.json"))
+	if err != nil || len(parts) != 1 {
+		t.Fatalf("part files: %v %v", parts, err)
+	}
+	b, err := os.ReadFile(parts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(parts[0], bytes.Replace(b, []byte("10.0.0.1"), []byte("10.0.0.9"), 1), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	d.settle(datadb.Database)
+	d.rowsEqualFiles()
+	cfg, err := config.Load(odd.j.path)
+	if err != nil || cfg.LocalDomains[0].Records[0].Value != "10.0.0.1" {
+		t.Fatalf("not restored: %v", err)
+	}
+	kept, err := filepath.Glob(filepath.Join(odd.j.dataDir, "overridden-config-*.json"))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("the replaced content must be kept: %v %v", kept, err)
 	}
 }
