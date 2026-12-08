@@ -578,6 +578,7 @@ type cacheKey struct {
 	qnameRaw string // lowercased raw wire-format QNAME as string
 	qtype    uint16
 	qclass   uint16
+	do, cd   bool
 }
 
 type cacheEntry struct {
@@ -1398,23 +1399,12 @@ func getMinTTL(resp []byte) uint32 {
 	return minTTL
 }
 
-func shouldCache(resp []byte, qtype uint16) bool {
-	if !isCacheableType(qtype) || len(resp) < 12 {
-		return false
-	}
-	flags := binary.BigEndian.Uint16(resp[2:4])
-	if flags&0x0200 != 0 || flags&0xF != 0 {
-		return false
-	}
-	return binary.BigEndian.Uint16(resp[6:8]) > 0
-}
-
 func isCacheableType(qtype uint16) bool {
 	switch qtype {
-	case 1, 28, 5, 12:
-		return true
-	default:
+	case 0, typeOPT, 251, 252, 255: // not a question for data, zone transfers, ANY
 		return false
+	default:
+		return true
 	}
 }
 
@@ -2270,9 +2260,10 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		rawForwardName = encoded
 	}
 
-	cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass}
+	opts := readQuery(packet)
+	cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass, do: opts.do, cd: opts.cd}
 
-	if isCacheableType(qtype) {
+	if isCacheableType(qtype) && !opts.noCache {
 		if resp, found := cacheGet(cacheKey); found {
 			cacheHits.Add(1)
 			binary.BigEndian.PutUint16(resp[0:2], binary.BigEndian.Uint16(packet[0:2]))
@@ -2291,7 +2282,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			if held {
 				asNoData(resp)
 			}
-			sendUDPReply(conn, client, resp)
+			sendUDPReply(conn, client, forClient(resp, packet, opts, true, decision.rewritten))
 			return
 		}
 		cacheMisses.Add(1)
@@ -2395,10 +2386,9 @@ func (f udpForward) run() {
 
 		binary.BigEndian.PutUint16(resp[0:2], originalID)
 
-		if shouldCache(resp, qtype) && !hasOPT(resp) {
-			ttl := getMinTTL(resp)
-			if ttl > 0 {
-				cacheSet(cacheKey, resp, ttl)
+		if !readQuery(packet).noCache {
+			if stored, ttl, ok := cacheForm(resp, qtype); ok {
+				cacheSet(cacheKey, stored, ttl)
 			}
 		}
 
@@ -2612,9 +2602,10 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			rawForwardName = encoded
 		}
 
-		cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass}
+		opts := readQuery(query)
+		cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass, do: opts.do, cd: opts.cd}
 
-		if isCacheableType(qtype) {
+		if isCacheableType(qtype) && !opts.noCache {
 			if resp, found := cacheGet(cacheKey); found {
 				cacheHits.Add(1)
 				binary.BigEndian.PutUint16(resp[0:2], binary.BigEndian.Uint16(query[0:2]))
@@ -2633,7 +2624,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 				if held {
 					asNoData(resp)
 				}
-				writeTCPResponse(conn, resp)
+				writeTCPResponse(conn, forClient(resp, query, opts, false, decision.rewritten))
 				continue
 			}
 			cacheMisses.Add(1)
@@ -2677,10 +2668,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		flags &^= 0x0020
 		binary.BigEndian.PutUint16(resp[2:4], flags)
 
-		if shouldCache(resp, qtype) && !hasOPT(resp) {
-			ttl := getMinTTL(resp)
-			if ttl > 0 {
-				cacheSet(cacheKey, resp, ttl)
+		if !readQuery(query).noCache {
+			if stored, ttl, ok := cacheForm(resp, qtype); ok {
+				cacheSet(cacheKey, stored, ttl)
 			}
 		}
 		if decision.rewritten {
