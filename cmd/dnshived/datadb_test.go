@@ -345,4 +345,10 @@ func TestDataMigration_AnEditedPartFileIsKeptAndRewritten(t *testing.T) {
 	if err != nil || len(kept) != 1 {
 		t.Fatalf("the replaced content must be kept: %v %v", kept, err)
 	}
+	for _, c := range d.cores {
+		other, err := config.Load(c.j.path)
+		if err != nil || other.ConfigRevision != cfg.ConfigRevision {
+			t.Fatalf("revisions differ after the restore: %d and %d (%v)", other.ConfigRevision, cfg.ConfigRevision, err)
+		}
+	}
 }

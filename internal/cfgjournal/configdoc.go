@@ -224,7 +224,7 @@ func (d *ConfigDoc) Restore(fallback *config.Cluster, tree any, rev uint64) erro
 		}
 		cur = fallback
 	}
-	next, err := merged(cur, deepCopy(tree), 1)
+	next, err := merged(cur, deepCopy(tree), 0) // a restore is not a new change: the revision stays
 	if err != nil {
 		return err
 	}
