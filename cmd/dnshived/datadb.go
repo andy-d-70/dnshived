@@ -18,9 +18,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"dnshived/internal/auth"
 	"dnshived/internal/cfgjournal"
@@ -38,6 +40,7 @@ const (
 	dataPeerPrefix   = "/internal/datadb/"
 	dataOrigin       = 7
 	dataVerifyWait   = 20 * time.Second
+	keptCopies       = 20
 )
 
 var dataMigration sync.Mutex
@@ -301,6 +304,26 @@ func (j *cfgJournalRuntime) replacedContent(unreadable error) ([]byte, error) {
 	return json.MarshalIndent(files, "", "  ")
 }
 
+// validActor: the name goes into log lines and backup comments.
+func validActor(s string) bool {
+	return s != "" && len(s) <= 64 && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
+// pruneKept keeps the newest copies of replaced files, so something that rewrites a file over and over cannot fill
+// the disk.
+func pruneKept(dir string) {
+	old, err := filepath.Glob(filepath.Join(dir, "overridden-config-*.json"))
+	if err != nil || len(old) <= keptCopies {
+		return
+	}
+	slices.Sort(old) // the names sort by time
+	for _, p := range old[:len(old)-keptCopies] {
+		if err := os.Remove(p); err != nil {
+			loglevel.Warnf("[DATADB] remove %s: %v", p, err)
+		}
+	}
+}
+
 func (j *cfgJournalRuntime) restoreFromRows(doc any, rev uint64, differs bool, unreadable error) error {
 	if differs {
 		b, err := j.replacedContent(unreadable)
@@ -311,6 +334,7 @@ func (j *cfgJournalRuntime) restoreFromRows(doc any, rev uint64, differs bool, u
 		if err := config.ReplaceFile(kept, b, 0o600); err != nil {
 			return fmt.Errorf("keep the changed file: %w", err)
 		}
+		pruneKept(j.dataDir)
 		loglevel.Warnf("[DATADB] %s differs from the database (changed outside?); it is written again from the database, the replaced content is kept in %s", j.path, kept)
 	}
 	if err := j.doc.Restore(j.ownConfig(), doc, rev); err != nil {
@@ -576,6 +600,9 @@ func (j *cfgJournalRuntime) dataRoutes(mux *http.ServeMux, allow func(*http.Requ
 		})
 	}))
 	mux.HandleFunc("POST "+dataPeerPrefix+"backup", peer(func(req dataPeerRequest) (string, error) {
+		if !validActor(req.Actor) {
+			return "", errors.New("bad actor")
+		}
 		if j.takeBackup == nil {
 			return "", errors.New("this core cannot take a backup")
 		}
@@ -592,7 +619,7 @@ func (j *cfgJournalRuntime) dataRoutes(mux *http.ServeMux, allow func(*http.Requ
 			}
 			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 			dec.DisallowUnknownFields()
-			if err := dec.Decode(&req); err != nil || !req.Confirm || req.Actor == "" {
+			if err := dec.Decode(&req); err != nil || !req.Confirm || !validActor(req.Actor) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send {\"actor\": ..., \"confirm\": true}"})
 				return
 			}

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -349,6 +350,25 @@ func TestDataMigration_AnEditedPartFileIsKeptAndRewritten(t *testing.T) {
 		other, err := config.Load(c.j.path)
 		if err != nil || other.ConfigRevision != cfg.ConfigRevision {
 			t.Fatalf("revisions differ after the restore: %d and %d (%v)", other.ConfigRevision, cfg.ConfigRevision, err)
+		}
+	}
+}
+
+func TestDataKeptCopiesAndActor(t *testing.T) {
+	dir := t.TempDir()
+	for i := range keptCopies + 5 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("overridden-config-20260101-%06d.json", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pruneKept(dir)
+	left, err := filepath.Glob(filepath.Join(dir, "overridden-config-*.json"))
+	if err != nil || len(left) != keptCopies || !strings.HasSuffix(left[0], "000005.json") {
+		t.Fatalf("%d left, oldest %v, %v", len(left), left[0], err)
+	}
+	for actor, want := range map[string]bool{"ann": true, "Änne M.": true, "": false, "a\nforged line": false, strings.Repeat("a", 65): false} {
+		if validActor(actor) != want {
+			t.Errorf("validActor(%q) = %v", actor, !want)
 		}
 	}
 }
