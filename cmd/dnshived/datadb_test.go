@@ -4,12 +4,17 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
 	"dnshived/internal/datadb"
 	"dnshived/internal/dnsrepl"
@@ -241,5 +246,56 @@ func TestDataMigration_NewerFilesAreNeverReplacedByStaleRows(t *testing.T) {
 		if cfg, err := config.Load(c.j.path); err != nil || cfg.LogLevel != "debug" {
 			t.Fatalf("the newer value was lost: %q %v", cfg.LogLevel, err)
 		}
+	}
+}
+
+// The backup switch is shared, its password is this core's own: both are staged and committed together.
+func TestConfigJournal_BackupsCanBeEnabled(t *testing.T) {
+	d := newDataCluster(t)
+	d.settle(datadb.Files)
+	c := d.leader
+	own, err := config.Load(c.j.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.BackupPassword = "throwaway-test-password"
+	enable := func(path string) []cfgjournal.Entry {
+		live, err := config.Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, err := cfgjournal.Replicated(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live.BackupEnabled, live.BackupIntervalHours = true, 24
+		next, err := cfgjournal.Replicated(live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changes, err := cfgjournal.FromChange(cfgJournalDoc, base, next, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changes
+	}
+	post := func(h http.HandlerFunc, body any) {
+		t.Helper()
+		b, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(b)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+	dir := func() string { return c.j.dataDir }
+	post(c.j.handlePendingStage(dir), stageRequest{Author: "ann", Changes: enable(c.j.path), Own: own})
+	post(c.j.handlePendingCommit(dir), commitRequest{Author: "ann"})
+	got, err := config.Load(c.j.path)
+	if err != nil || !got.BackupEnabled || got.BackupPassword != own.BackupPassword {
+		t.Fatalf("enabled=%v password set=%v %v", got.BackupEnabled, got.BackupPassword != "", err)
 	}
 }

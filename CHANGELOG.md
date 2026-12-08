@@ -9,6 +9,10 @@
 
 ## 0.9.8.11 — in development
 
+**Fixed**
+
+- With the configuration journal on, automated backups could not be enabled: the change was refused as "backup_password is empty" although a password was entered.
+
 **New**
 
 - DHCP: the central dnsmasq no longer stops at 1000 leases in total (its built-in default); the limit now follows the size of the pools.

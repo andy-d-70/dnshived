@@ -165,7 +165,7 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": err.Error()}
 	}
-	if err := j.stageChangesLocked(changes, upd.Author); err != nil {
+	if err := j.stageChangesLocked(changes, upd.Author, &next); err != nil {
 		return proposeStatus(err), proposeError(err)
 	}
 	if err := j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
