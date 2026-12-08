@@ -153,14 +153,14 @@ func (j *cfgJournalRuntime) fileSum() (string, error) {
 	return datadb.Sum(t)
 }
 
+// markDataSource remembers the source across restarts. The peers are told nothing: the files are written with every
+// change, so a core that does not know the database still serves current data, and holding it would stop a two-core
+// cluster altogether.
 func (j *cfgJournalRuntime) markDataSource(database bool) error {
 	marker := filepath.Join(j.dataDir, dataSourceMarker)
-	format := filepath.Join(j.dataDir, storageMarkerName)
 	if !database {
-		for _, p := range []string{marker, format} {
-			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
+		if err := os.Remove(marker); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
 		return nil
 	}
@@ -204,13 +204,6 @@ func (j *cfgJournalRuntime) reconcileDataLocked() error {
 	if database != j.dataIsSource || !j.dataKnown {
 		if err := j.markDataSource(database); err != nil {
 			return err
-		}
-		if j.announceStorage != nil {
-			format := 0
-			if database {
-				format = storageFormatDatabase
-			}
-			j.announceStorage(format)
 		}
 		j.dataIsSource, j.dataKnown = database, true
 		loglevel.Infof("[DATADB] the %s are the source of the configuration", map[bool]string{true: "database rows", false: "files"}[database])
