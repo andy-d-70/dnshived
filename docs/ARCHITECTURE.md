@@ -143,6 +143,15 @@ scope therefore also needs an exclusive, HMAC-signed witness token,
 granted only on 2-of-3 agreement across the three arbiter instances.
 No consensus algorithm, no database.
 
+In a two-core cluster both cores are needed for that agreement. When one of
+them dies, the survivor closes its own scopes after a few seconds and opens
+all of them again, alone, once the other has been unreachable for one minute.
+Expect about 80 seconds without DHCP on those networks. The wait is
+deliberate: it keeps a short network interruption between the two cores from
+turning into both of them serving the same scope. Three cores do not have
+this gap. A daemon restart is not affected: a permission already held lasts
+until it expires.
+
 ## Management VIP
 
 A separate, static-priority, 3-way VRRP instance gives operators one
