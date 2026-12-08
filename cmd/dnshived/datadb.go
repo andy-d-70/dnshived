@@ -229,6 +229,17 @@ func (j *cfgJournalRuntime) reconcileDataLocked() error {
 		loglevel.Warnf("[DATADB] a version without the database changed the configuration; the files are the source again")
 		return j.commitState(datadb.State{State: datadb.Files, Reason: "changed by a version without the database"})
 	}
+	// A file nobody but this daemon has touched since the last comparison needs none: applying the journal keeps it
+	// equal to the rows, which are written in the same batches. Comparing costs seconds with hundreds of scopes.
+	if stamp == j.dataCheckedStamp {
+		if _, _, err := j.writer.Sync(); err == nil {
+			if stamp, err = configStamp(j.path); err != nil {
+				return err
+			}
+			j.dataCheckedRev, j.dataCheckedStamp = v.Rev(), stamp
+			return nil
+		}
+	}
 	doc, want, err := j.rowsDocument(v)
 	if err != nil {
 		return err
