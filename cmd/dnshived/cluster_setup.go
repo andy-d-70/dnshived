@@ -744,7 +744,7 @@ func postSealedAdoptBody(url, otp, purpose string, plain []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: pushConfigTimeout}
+	client := &http.Client{Timeout: pushConfigTimeout, CheckRedirect: noRedirect}
 	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("unreachable: %w", err)

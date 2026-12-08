@@ -1201,7 +1201,8 @@ func (o *Observer) TopologyCheck() string {
 
 	roles := map[string][]string{selfRole: {o.selfAddr}}
 
-	for _, p := range o.Snapshot() {
+	peers := o.Snapshot()
+	for _, p := range peers {
 		if !p.Reachable || p.Identity == nil {
 			continue
 		}
@@ -1217,7 +1218,8 @@ func (o *Observer) TopologyCheck() string {
 	}
 
 	// Check for missing roles (only if we've seen all peers).
-	if len(roles) > 0 {
+	// A cluster configured with two cores is complete without the third role.
+	if len(roles) > 0 && !(len(peers) == 1 && countCoreRoles(roles) == 2) {
 		for _, role := range []string{config.RoleCore1, config.RoleCore2, config.RoleCore3} {
 			if _, ok := roles[role]; !ok {
 				return fmt.Sprintf("no %s in cluster — arbiter-quorum witness-token majority (2 of 3) depends on every core role being present", role)
@@ -1226,6 +1228,16 @@ func (o *Observer) TopologyCheck() string {
 	}
 
 	return ""
+}
+
+func countCoreRoles(roles map[string][]string) int {
+	n := 0
+	for role := range roles {
+		if isCoreRole(role) {
+			n++
+		}
+	}
+	return n
 }
 
 // isCoreRole reports whether role is one of the 3 real core roles.

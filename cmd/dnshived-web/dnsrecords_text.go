@@ -124,6 +124,26 @@ func parseDNSRecordLine(line string) (config.DNSRecord, error) {
 
 // parseDNSRecordLines parses a whole textarea's worth of lines, one record
 // per non-blank line.
+const wildcardRefusal = "%s: wildcard records are not answered by this version and cannot be added"
+
+func isWildcardName(name string) bool { return name == "*" || strings.HasPrefix(name, "*.") }
+
+// refuseNewWildcards keeps wildcard records that already exist, so that an upgrade never blocks a save.
+func refuseNewWildcards(old, next []config.DNSRecord) error {
+	have := make(map[string]bool)
+	for _, r := range old {
+		if isWildcardName(r.Name) {
+			have[strings.ToLower(r.Name)] = true
+		}
+	}
+	for _, r := range next {
+		if isWildcardName(r.Name) && !have[strings.ToLower(r.Name)] {
+			return fmt.Errorf(wildcardRefusal, r.Name)
+		}
+	}
+	return nil
+}
+
 func parseDNSRecordLines(s string) ([]config.DNSRecord, error) {
 	var records []config.DNSRecord
 	for _, line := range strings.Split(s, "\n") {

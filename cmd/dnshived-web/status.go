@@ -165,6 +165,10 @@ func fetchAllStatusLegacy(nodes []NodeConfig) []statusRow {
 // computeRowDisplay fills in each row's precomputed display fields.
 func computeRowDisplay(rows []statusRow) {
 	disabled := disabledScopeSet(rows)
+	wantPeers := 2
+	if twoCoreCluster(rows) {
+		wantPeers = 1
+	}
 	for i := range rows {
 		row := &rows[i]
 		row.Nickname = row.Node.displayName()
@@ -201,8 +205,8 @@ func computeRowDisplay(rows []statusRow) {
 		}
 		if isCoreRole(row.Status.Role) {
 			known := len(row.Status.PeersVisible) + len(row.Status.PeersUnreachable)
-			if known < 2 {
-				row.Info += fmt.Sprintf(" — ⚠ knows only %d/2 other core peer(s)", known)
+			if known < wantPeers {
+				row.Info += fmt.Sprintf(" — ⚠ knows only %d/%d other core peer(s)", known, wantPeers)
 			}
 			row.HoldsMgmtVIP = row.Status.HoldsMgmtVIP
 		}
@@ -569,6 +573,18 @@ func pathsSummary(rows []clusterPathRow) (text, class string) {
 	return text, class
 }
 
+// twoCoreCluster: at most two cores answer and none of them knows more than one other core.
+func twoCoreCluster(rows []statusRow) bool {
+	cores, most := 0, 0
+	for _, row := range rows {
+		if row.FetchError == "" && isCoreRole(row.Status.Role) {
+			cores++
+			most = max(most, len(row.Status.PeersVisible)+len(row.Status.PeersUnreachable))
+		}
+	}
+	return cores <= 2 && most == 1
+}
+
 // arbiterQuorumStatus summarizes "who is arbiter now" for Overview.
 func arbiterQuorumStatus(rows []statusRow) (text, class string) {
 	var present []string
@@ -591,6 +607,9 @@ func arbiterQuorumStatus(rows []statusRow) (text, class string) {
 		}
 	}
 	n := len(present)
+	if twoCoreCluster(rows) && n == 2 && minKnown >= 1 {
+		return fmt.Sprintf("2/2 (%s)", strings.Join(present, ", ")), "ok"
+	}
 	switch {
 	case n >= 3 && minKnown >= 2:
 		class = "ok"

@@ -40,6 +40,11 @@
 
 **Bug fixes**
 
+- A cluster of two cores no longer warns about a missing third one on the Overview.
+- Without a management VIP the helper logged an error every 10 seconds.
+- The "trunk link down" log message repeated itself.
+- Wildcard DNS records (`*.name`) were accepted although they are not answered. New ones are refused; existing ones stay.
+- The adoption of a node no longer follows a redirect.
 - DHCP reservations were not honoured by the central dnsmasq (since 0.9.8.5): the reservations file was written in the form of the main configuration, which dnsmasq rejects line by line ("bad hex constant"). Reserved clients got an address from the pool, while DNS answered with the reserved one. After the update a reserved client moves to its reserved address at its next renewal.
 - Setting up or adding a core could leave a damaged configuration, certificate or web file after a crash or power cut. These files are now replaced in one step, and the configuration is written only after what it needs is in place.
 - Changing the cluster key would have left the replicated stores and the audit log store unreadable, because their keys were taken from it. Each core now keeps them in a file of its own (`db-keys.json` in the data directory), created from the current cluster key, so existing stores open unchanged. The cluster key can be changed only once every core runs this version. A new cluster key does not change these store keys, nor the tokens the cores replicate the stores with.

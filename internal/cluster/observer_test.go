@@ -443,7 +443,7 @@ func TestTopologyCheck_DuplicateRoleDetected(t *testing.T) {
 
 func TestTopologyCheck_MissingRoleDetected(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
-	o := NewObserver(self, "self-addr", []string{"peer-2"}, "")
+	o := NewObserver(self, "self-addr", []string{"peer-2", "peer-3"}, "")
 
 	o.mu.Lock()
 	o.peers["peer-2"].Reachable = true
@@ -453,6 +453,23 @@ func TestTopologyCheck_MissingRoleDetected(t *testing.T) {
 	got := o.TopologyCheck()
 	if !strings.Contains(got, "no core-3 in cluster") {
 		t.Errorf("TopologyCheck() = %q, want a warning naming core-3 as missing", got)
+	}
+}
+
+func TestTopologyCheck_TwoCoreClusterIsComplete(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", []string{"peer-2"}, "")
+	if got := o.TopologyCheck(); !strings.Contains(got, "no core-2 in cluster") {
+		t.Errorf("with the only peer unseen: %q", got)
+	}
+
+	o.mu.Lock()
+	o.peers["peer-2"].Reachable = true
+	o.peers["peer-2"].Identity = &identity.Identity{ClusterID: "c", NodeID: "n2", Role: "core-2"}
+	o.mu.Unlock()
+
+	if got := o.TopologyCheck(); got != "" {
+		t.Errorf("TopologyCheck() = %q, want none for two configured cores", got)
 	}
 }
 

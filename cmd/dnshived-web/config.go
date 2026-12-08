@@ -569,6 +569,10 @@ func handleDNSConfigPost(ref *configRef) http.HandlerFunc {
 		payload.Base = replicatedBase(baseWithPageLoadRecords(current, r.PostForm, ""))
 		payload.Scopes = current.Scopes
 		payload.GlobalDNSRecords = globalRecords
+		if err := refuseNewWildcards(current.GlobalDNSRecords, globalRecords); err != nil {
+			http.Error(w, "bad input: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config/dns#dns", "back to DNS")

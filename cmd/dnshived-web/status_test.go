@@ -1861,3 +1861,17 @@ func TestJournalResyncWarnings(t *testing.T) {
 		}
 	}
 }
+
+func TestArbiterQuorumStatus_TwoCoreClusterIsComplete(t *testing.T) {
+	rows := []statusRow{
+		{Status: nodeStatus{Role: "core-1", PeersVisible: []string{"b"}}},
+		{Status: nodeStatus{Role: "core-2", PeersVisible: []string{"a"}}},
+	}
+	if text, class := arbiterQuorumStatus(rows); class != "ok" || !strings.HasPrefix(text, "2/2") {
+		t.Fatalf("%q %q", text, class)
+	}
+	computeRowDisplay(rows)
+	if strings.Contains(rows[0].Info, "knows only") {
+		t.Fatalf("info %q", rows[0].Info)
+	}
+}
