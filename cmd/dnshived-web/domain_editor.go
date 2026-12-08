@@ -27,6 +27,9 @@ type domRow struct {
 	Title                  string
 }
 
+// Wildcard marks a record that is stored but not answered.
+func (r domRow) Wildcard() bool { return isWildcardName(r.Host) }
+
 type domRailItem struct {
 	Name   string
 	Count  int
@@ -622,7 +625,7 @@ var domEditorTmpl = template.Must(template.New("domains").Parse(pagerBarDefineHT
 <tr><th>{{if .BulkActions}}<input type="checkbox" id="sel-all" aria-label="Select the shown records">{{end}}</th>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
 {{range .Rows}}<tr>
 <td style="text-align:center">{{if and .Line $.BulkActions}}<input type="checkbox" class="sel" name="line" value="{{.Line}}" form="bulk-form" aria-label="Select {{.Host}} {{.Type}}">{{end}}</td>
-<td class="mono">{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
+<td class="mono">{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}{{if .Wildcard}} <span class="chip warn" title="This version does not answer wildcard records: clients asking for names under it get no address from this record. Add the names you need one by one.">not answered</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
 <td style="width:3rem;text-align:center">{{if .Line}}{{if not $.Linked}}<details class="row-menu"><summary aria-haspopup="menu" title="actions">&#9776;</summary><div class="row-menu-list" role="menu">
 <button type="button" role="menuitem" class="rec-edit" data-line="{{.Line}}">Edit…</button>
 <form method="post" action="/config/domains/{{$.Domain.Name}}/bulk/stage"><input type="hidden" name="action" value="{{if .Off}}enable{{else}}disable{{end}}"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem">{{if .Off}}Enable{{else}}Disable{{end}}</button></form>

@@ -12,6 +12,7 @@
 
 **Fixed**
 
+- The domain editor marks existing wildcard records as "not answered".
 - With the configuration journal on, automated backups could not be enabled: the change was refused as "backup_password is empty" although a password was entered.
 
 **New**
