@@ -21,7 +21,6 @@ import (
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
-	"dnshived/internal/datadb"
 	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 )
@@ -340,7 +339,7 @@ func (j *cfgJournalRuntime) handleRebase(authMw *auth.Middleware, observer *clus
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "send {\"actor\": ..., \"confirm\": true}"})
 			return
 		}
-		if s, err := datadb.Read(j.store.View()); err != nil || s.State == datadb.Database {
+		if j.store != nil && j.dataSourceBlocksRebase() {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "the database is the source of the configuration; switch back to the files first"})
 			return
 		}

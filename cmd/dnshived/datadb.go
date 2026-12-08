@@ -603,3 +603,9 @@ func (j *cfgJournalRuntime) dataRoutes(mux *http.ServeMux, allow func(*http.Requ
 	mux.HandleFunc("POST /api/v1/datadb/migrate", action(j.migrate))
 	mux.HandleFunc("POST /api/v1/datadb/files", action(j.backToFiles))
 }
+
+// dataSourceBlocksRebase: taking another core's files as the base is only meaningful while the files are the source.
+func (j *cfgJournalRuntime) dataSourceBlocksRebase() bool {
+	s, err := datadb.Read(j.store.View())
+	return err != nil || s.State == datadb.Database
+}
