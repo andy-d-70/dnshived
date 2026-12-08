@@ -116,10 +116,13 @@ func TestNetProber_BothFirstClaimWins(t *testing.T) {
 	if err != nil || !inUse || time.Since(start) > time.Second {
 		t.Fatalf("an ARP claim decides without waiting for the ping timeout: %v %v after %s", inUse, err, time.Since(start))
 	}
-	inUse, err = (NetProber{Privileged: &fakePrivileged{}, Timeout: time.Second}).Probe(context.Background(), ProbeBoth, "ens19.42", [4]byte{127, 0, 0, 1})
-	if errors.Is(err, addrprobe.ErrICMPNotPermitted) {
+	icmpCtx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	// With a privileged side set, a forbidden ping is passed to it and never reaches the caller.
+	if _, err := addrprobe.ICMP(icmpCtx, [4]byte{127, 0, 0, 1}); errors.Is(err, addrprobe.ErrICMPNotPermitted) {
 		t.Skip("no unprivileged ICMP here")
 	}
+	inUse, err = (NetProber{Privileged: &fakePrivileged{}, Timeout: time.Second}).Probe(context.Background(), ProbeBoth, "ens19.42", [4]byte{127, 0, 0, 1})
 	if !inUse {
 		t.Fatalf("a ping answer decides although ARP saw nothing: %v", err)
 	}

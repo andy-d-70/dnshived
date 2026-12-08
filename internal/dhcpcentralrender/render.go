@@ -78,7 +78,7 @@ func ReservationsForParent(cluster config.Cluster, parent string) []config.Reser
 }
 
 func RenderHostsFile(reservations []config.Reservation) (string, error) {
-	body, err := dnsmasqrender.RenderReservations(reservations)
+	body, err := dnsmasqrender.RenderHostsFileLines(reservations)
 	if err != nil {
 		return "", err
 	}

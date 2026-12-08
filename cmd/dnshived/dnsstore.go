@@ -41,6 +41,9 @@ const dnsStoreNegTTL = 60
 // dnsCutoverRefusal: this release keeps the files as the source of all data. Switching the authority off still works.
 const dnsCutoverRefusal = "this version keeps the DNS records in the configuration files; making the DNS database authoritative comes with the data migration in a later version"
 
+// dnsImportRefusal: while the files are the source, a copy in the store would shadow later changes to them.
+const dnsImportRefusal = "this version keeps the DNS records in the configuration files; a copy in the DNS database would go on answering records changed or removed later"
+
 var dnsStoreSvc atomic.Pointer[dnsservice.Service]
 
 // dnsConfigFrozen is true once the DNS store is authoritative: from then on the configuration's own DNS records are
@@ -217,6 +220,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 		Chown:     ownership.Dnshived,
 
 		CutoverRefusal: dnsCutoverRefusal,
+		ImportRefusal:  dnsImportRefusal,
 
 		ImportSource: func() []config.DNSRecord { return dnsdata.ConfigRecords(currentConfig.Load()) },
 		OnServing: func(ok bool) {

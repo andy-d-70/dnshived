@@ -4,8 +4,14 @@
 package dhcpcentralrender
 
 import (
+	"bufio"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dnshived/internal/config"
 )
@@ -245,14 +251,65 @@ func TestReservations_AggregatesAcrossScopesGlobalNoTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderHostsFile: %v", err)
 	}
-	if !strings.Contains(out, "dhcp-host=aa:bb:cc:dd:ee:01,192.168.10.50,nas1") {
+	if !strings.Contains(out, "\naa:bb:cc:dd:ee:01,192.168.10.50,nas1\n") {
 		t.Errorf("missing office's reservation; got:\n%s", out)
 	}
-	// Reservations are global (dhcp-host has no tag: prefix) -- a MAC
-	// is already unambiguous across the whole network.
-	if strings.Contains(out, "dhcp-host=tag:") {
-		t.Error("dhcp-host lines must never be tag-scoped")
+	// A dhcp-hostsfile holds only values; reservations are global, a MAC is unambiguous across the network.
+	if strings.Contains(out, "dhcp-host=") || strings.Contains(out, "tag:") {
+		t.Errorf("hosts file lines must be bare and untagged; got:\n%s", out)
 	}
+}
+
+// dnsmasq itself has to accept the file: it skips a line it cannot read and only says so in its log.
+func TestRenderHostsFile_DnsmasqReadsEveryLine(t *testing.T) {
+	bin, err := exec.LookPath("dnsmasq")
+	if err != nil {
+		bin = "/usr/sbin/dnsmasq"
+		if _, err := os.Stat(bin); err != nil {
+			t.Skip("no dnsmasq here")
+		}
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("dnsmasq needs root for its DHCP socket")
+	}
+	text, err := RenderHostsFile([]config.Reservation{
+		{MAC: "aa:bb:cc:dd:ee:01", IP: "127.0.0.101"},
+		{MAC: "aa:bb:cc:dd:ee:02", IP: "127.0.0.102", Hostname: "nas", ClientID: "01:aa:bb:cc:dd:ee:02"},
+		{MAC: "aa:bb:cc:dd:ee:03", IP: "127.0.0.103", Hostname: "cam", LeaseTime: "infinite"},
+		{MAC: "aa:bb:cc:dd:ee:04", IP: "127.0.0.104", LeaseTime: "2d"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	hosts := filepath.Join(dir, "hosts")
+	if err := os.WriteFile(hosts, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-d", "--conf-file=/dev/null", "--user=root", "--port=0", "--interface=lo",
+		"--bind-interfaces", "--listen-address=127.0.0.78", "--dhcp-alternate-port=16767,16868",
+		"--dhcp-range=127.0.0.100,127.0.0.110", "--dhcp-hostsfile="+hosts, "--dhcp-leasefile="+filepath.Join(dir, "leases"))
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	var log strings.Builder
+	for sc := bufio.NewScanner(stderr); sc.Scan(); {
+		log.WriteString(sc.Text() + "\n")
+		if strings.Contains(sc.Text(), "bad ") {
+			t.Fatalf("dnsmasq refused a line: %s\nfile:\n%s", sc.Text(), text)
+		}
+		if strings.Contains(sc.Text(), "read "+hosts) {
+			return
+		}
+	}
+	t.Fatalf("dnsmasq never read the hosts file:\n%s", log.String())
 }
 
 func TestRender_NetmaskDerivedFromNonSlash24CIDR(t *testing.T) {
