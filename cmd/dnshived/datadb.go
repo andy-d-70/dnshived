@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"net/http"
@@ -127,6 +128,9 @@ func (j *cfgJournalRuntime) rowsDocument(v *dnsstore.View) (doc any, sum string,
 	}
 	c, err := j.doc.Candidate(doc)
 	if err != nil {
+		c, err = cfgjournal.CandidateOver(j.ownConfig(), doc)
+	}
+	if err != nil {
 		return nil, "", err
 	}
 	own, err := cfgjournal.Replicated(c)
@@ -163,6 +167,31 @@ func (j *cfgJournalRuntime) markDataSource(database bool) error {
 	return config.ReplaceFile(marker, []byte(datadb.Database+"\n"), 0o640)
 }
 
+// configStamp changes when any file of the configuration changes. The store's own stamp follows only the manifest of
+// the split layout, so an edit of one part file would go unnoticed.
+func configStamp(path string) (string, error) {
+	s, err := datastore.StampOf(path)
+	if err != nil {
+		return "", err
+	}
+	h := fnv.New64a()
+	err = filepath.WalkDir(config.SplitDir(path), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(h, "%s %d %d\n", p, info.Size(), info.ModTime().UnixNano())
+		return err
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return fmt.Sprintf("%s %x", s, h.Sum64()), nil
+}
+
 // reconcileDataLocked keeps this core's file equal to the rows while they are the source: a file changed outside is
 // kept aside and written again from the rows, never the other way round. The caller holds cfgWriteMu.
 func (j *cfgJournalRuntime) reconcileDataLocked() error {
@@ -189,7 +218,7 @@ func (j *cfgJournalRuntime) reconcileDataLocked() error {
 	if !database {
 		return nil
 	}
-	stamp, err := datastore.StampOf(j.path)
+	stamp, err := configStamp(j.path)
 	if err != nil {
 		return err
 	}
@@ -212,44 +241,67 @@ func (j *cfgJournalRuntime) reconcileDataLocked() error {
 		return err
 	}
 	_, rev, _, loadErr := j.doc.Load()
-	have, err := j.fileSum()
-	if err != nil {
-		return err
-	}
-	if have != want || loadErr != nil {
-		if loadErr == nil && rev < v.Rev() {
-			if _, _, err := j.writer.Sync(); err == nil {
-				if have, err = j.fileSum(); err != nil {
-					return err
-				}
-			}
-		}
-		if have != want || loadErr != nil {
-			if err := j.restoreFromRows(doc, v.Rev(), have != want); err != nil {
-				return err
-			}
+	have, sumErr := j.fileSum()
+	if sumErr == nil && loadErr == nil && have != want && rev < v.Rev() {
+		if _, _, err := j.writer.Sync(); err == nil {
+			have, sumErr = j.fileSum()
 		}
 	}
-	if stamp, err = datastore.StampOf(j.path); err != nil {
+	if sumErr != nil || loadErr != nil || have != want {
+		if err := j.restoreFromRows(doc, v.Rev(), sumErr != nil || have != want, sumErr); err != nil {
+			return err
+		}
+	}
+	if stamp, err = configStamp(j.path); err != nil {
 		return err
 	}
 	j.dataCheckedRev, j.dataCheckedStamp = v.Rev(), stamp
 	return nil
 }
 
-func (j *cfgJournalRuntime) restoreFromRows(doc any, rev uint64, differs bool) error {
-	if differs {
+// replacedContent is what a restore is about to overwrite: the shared part, or the files as they are when they can no
+// longer be read as a configuration.
+func (j *cfgJournalRuntime) replacedContent(unreadable error) ([]byte, error) {
+	if unreadable == nil {
 		c, err := datastore.Load(j.path)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		t, err := cfgjournal.Replicated(c)
 		if err != nil {
+			return nil, err
+		}
+		return json.MarshalIndent(t, "", "  ")
+	}
+	files := map[string]string{}
+	add := func(p string) error {
+		b, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		files[p] = string(b)
+		return err
+	}
+	if err := add(j.path); err != nil {
+		return nil, err
+	}
+	err := filepath.WalkDir(config.SplitDir(j.path), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
 			return err
 		}
-		b, err := json.MarshalIndent(t, "", "  ")
+		return add(p)
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	return json.MarshalIndent(files, "", "  ")
+}
+
+func (j *cfgJournalRuntime) restoreFromRows(doc any, rev uint64, differs bool, unreadable error) error {
+	if differs {
+		b, err := j.replacedContent(unreadable)
 		if err != nil {
-			return err
+			return fmt.Errorf("keep the changed file: %w", err)
 		}
 		kept := filepath.Join(j.dataDir, "overridden-config-"+time.Now().UTC().Format("20060102-150405.000")+".json")
 		if err := config.ReplaceFile(kept, b, 0o600); err != nil {
@@ -257,7 +309,7 @@ func (j *cfgJournalRuntime) restoreFromRows(doc any, rev uint64, differs bool) e
 		}
 		loglevel.Warnf("[DATADB] %s differs from the database (changed outside?); it is written again from the database, the replaced content is kept in %s", j.path, kept)
 	}
-	if err := j.doc.Restore(doc, rev); err != nil {
+	if err := j.doc.Restore(j.ownConfig(), doc, rev); err != nil {
 		return err
 	}
 	j.liveRev = 0

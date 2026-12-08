@@ -148,6 +148,14 @@ func (d *ConfigDoc) Candidate(tree any) (*config.Cluster, error) {
 	return merged(cur, deepCopy(tree), 1)
 }
 
+// CandidateOver is Candidate with the core's own fields taken from own, for a file that cannot be read.
+func CandidateOver(own *config.Cluster, tree any) (*config.Cluster, error) {
+	if own == nil {
+		return nil, fmt.Errorf("%w: no configuration to take this core's own fields from", ErrJournal)
+	}
+	return merged(own, deepCopy(tree), 1)
+}
+
 func deepCopy(t any) any {
 	switch v := t.(type) {
 	case map[string]any:
@@ -207,11 +215,14 @@ func (d *ConfigDoc) Write(tree any, from, to uint64, prevSum string, sets int) e
 }
 
 // Restore makes tree the replicated part of the file and records it as the state at journal revision rev, whatever the
-// file and its stamp held before. Own fields of this core stay.
-func (d *ConfigDoc) Restore(tree any, rev uint64) error {
+// file and its stamp held before. Own fields of this core stay; fallback supplies them if the file cannot be read.
+func (d *ConfigDoc) Restore(fallback *config.Cluster, tree any, rev uint64) error {
 	cur, err := datastore.Load(d.Path)
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrJournal, err)
+		if fallback == nil {
+			return fmt.Errorf("%w: %w", ErrJournal, err)
+		}
+		cur = fallback
 	}
 	next, err := merged(cur, deepCopy(tree), 1)
 	if err != nil {
@@ -227,6 +238,11 @@ func (d *ConfigDoc) Restore(tree any, rev uint64) error {
 	}
 	if err := datastore.Save(d.Path, next); err != nil {
 		return fmt.Errorf("%w: save %s: %w", ErrJournal, d.Path, err)
+	}
+	if _, err := datastore.Load(d.Path); err != nil {
+		if err := config.Rewrite(d.Path, next); err != nil {
+			return fmt.Errorf("%w: rewrite %s: %w", ErrJournal, d.Path, err)
+		}
 	}
 	done, err := json.Marshal(stamp{Rev: rev, Sum: nextSum})
 	if err != nil {
