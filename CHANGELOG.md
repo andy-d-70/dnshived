@@ -1,5 +1,12 @@
 # dnshived Changelog
 
+## 0.9.8.12 — in development
+
+**New**
+
+- The configuration (scopes, DNS records, reservations, DHCP options, domains, settings) can be moved into the replicated database: `POST /api/v1/datadb/migrate` on the core that leads the configuration journal (admin). Every core takes a backup and must find the copy equal to its own files before the database becomes the source; otherwise nothing changes. The files are then written from the database: one edited by hand is kept aside (`overridden-config-*.json`) and replaced. `POST /api/v1/datadb/files` switches back, `GET /api/v1/datadb` shows the state. Needs the configuration journal and 0.9.8.12 on every core. Cluster keys, tokens, certificates and per-node settings stay in each core's file.
+- While the database is the source, a core running an older version holds (serves nothing). If an older version changes the configuration anyway, the files become the source again; nothing is overwritten.
+
 ## 0.9.8.11 — in development
 
 **New**

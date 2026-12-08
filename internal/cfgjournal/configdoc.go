@@ -205,3 +205,32 @@ func (d *ConfigDoc) Write(tree any, from, to uint64, prevSum string, sets int) e
 		return nil
 	})
 }
+
+// Restore makes tree the replicated part of the file and records it as the state at journal revision rev, whatever the
+// file and its stamp held before. Own fields of this core stay.
+func (d *ConfigDoc) Restore(tree any, rev uint64) error {
+	cur, err := datastore.Load(d.Path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrJournal, err)
+	}
+	next, err := merged(cur, deepCopy(tree), 1)
+	if err != nil {
+		return err
+	}
+	rt, err := Replicated(next)
+	if err != nil {
+		return err
+	}
+	nextSum, err := sumTree(rt)
+	if err != nil {
+		return err
+	}
+	if err := datastore.Save(d.Path, next); err != nil {
+		return fmt.Errorf("%w: save %s: %w", ErrJournal, d.Path, err)
+	}
+	done, err := json.Marshal(stamp{Rev: rev, Sum: nextSum})
+	if err != nil {
+		return err
+	}
+	return writeAtomic(vfs.OS{}, d.stampPath(), done, 0o600)
+}
