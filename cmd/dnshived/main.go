@@ -1597,7 +1597,7 @@ func main() {
 	})
 
 	startDNSStore(mux, authMw, ag, machine, observer, trustedHostsWithFallback)
-	startFileTable()
+	startFileTable(ag.LeaseNames)
 	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
 	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
 	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)

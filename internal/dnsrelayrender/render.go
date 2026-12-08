@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"sync/atomic"
 
 	"dnshived/internal/access"
 	"dnshived/internal/config"
@@ -33,6 +34,20 @@ type RelayConfig struct {
 	AccessAlways []string       `json:"access_always,omitempty"`
 }
 
+// directUpstreams, while set, are written into the relay config in place of the central dnsmasq.
+var directUpstreams atomic.Pointer[[]string]
+
+// SetDirectUpstreams makes the relay forward to these servers itself; nil goes back to the central dnsmasq. Safe for
+// concurrent use.
+func SetDirectUpstreams(list []string) {
+	if len(list) == 0 {
+		directUpstreams.Store(nil)
+		return
+	}
+	c := slices.Clone(list)
+	directUpstreams.Store(&c)
+}
+
 func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 	upstream := cluster.CoreDNSAddress
 	if upstream == "" {
@@ -42,6 +57,9 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 		Upstreams:     []string{upstream},
 		CacheSize:     cluster.DNSRelayCacheSize,
 		CacheMaxBytes: cluster.DNSRelayCacheMaxBytes,
+	}
+	if direct := directUpstreams.Load(); direct != nil {
+		cfg.Upstreams = slices.Clone(*direct)
 	}
 
 	if cluster.Access != nil && cluster.AccessListActive {
