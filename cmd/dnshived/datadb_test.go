@@ -372,3 +372,13 @@ func TestDataKeptCopiesAndActor(t *testing.T) {
 		}
 	}
 }
+
+func TestDataMigration_AMissingBackupDoesNotBlock(t *testing.T) {
+	rep := migrationReport{Nodes: []migrationNode{{Role: "core-1", Checks: []migrationCheck{
+		{ID: "backup", Status: checkFail, Detail: "there is no backup; take one"},
+		{ID: "disk", Status: checkFail, Detail: "disk full"},
+	}}}}
+	if got := rep.blocking(); len(got) != 1 || got[0] != "core-1: disk full" {
+		t.Fatalf("blocking = %v", got)
+	}
+}
