@@ -95,10 +95,9 @@ type cfgJournalRuntime struct {
 	// platformTried is the last exchange of interface names. Guarded by cfgWriteMu.
 	platformTried time.Time
 	drv           *dnsrepl.Driver
-	// precheck and takeBackup guard a migration; announceStorage tells the peers where the data is.
-	precheck        func() error
-	takeBackup      func(actor string) error
-	announceStorage func(format int)
+	// precheck and takeBackup guard a migration.
+	precheck   func() error
+	takeBackup func(actor string) error
 	// The last state seen and what was last compared with the rows. Guarded by cfgWriteMu.
 	dataIsSource     bool
 	dataKnown        bool
@@ -226,9 +225,6 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
 	mux.HandleFunc("POST "+cfgJournalRebasePath, j.handleRebase(authMw, observer))
 	j.dataRoutes(mux, allow, authMw)
-	if observer != nil {
-		j.announceStorage = observer.SetStorageFormat
-	}
 	cfgJournal.Store(j)
 	watchReplica("config journal", drv)
 	drv.Start()

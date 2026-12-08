@@ -8,7 +8,7 @@
 - DNS relay cache: all record types are cached, "no such name" and "no data" answers too (as long as their SOA allows, at most 15 minutes), and queries with EDNS use the cache. Cached answers carry the client's own spelling of the name; one too large for the client over UDP is sent truncated so that it asks over TCP.
 - A short restart of one daemon no longer stops DHCP on the other core: a permission already held is kept until it expires (about 15 seconds) while an instance cannot be reached. A refusal still ends it at once, and nothing is opened or extended without a fresh majority.
 - The configuration (scopes, DNS records, reservations, DHCP options, domains, settings) can be moved into the replicated database: `POST /api/v1/datadb/migrate` on the core that leads the configuration journal (admin). Every core takes a backup and must find the copy equal to its own files before the database becomes the source; otherwise nothing changes. The files are then written from the database: one edited by hand is kept aside (`overridden-config-*.json`) and replaced. `POST /api/v1/datadb/files` switches back, `GET /api/v1/datadb` shows the state. Needs the configuration journal and 0.9.8.12 on every core. Cluster keys, tokens, certificates and per-node settings stay in each core's file.
-- While the database is the source, a core running an older version holds (serves nothing). If an older version changes the configuration anyway, the files become the source again; nothing is overwritten.
+- A core running an older version keeps working while the database is the source, because the files stay current. If an older version changes the configuration, the files become the source again; nothing is overwritten.
 
 ## 0.9.8.11 — in development
 

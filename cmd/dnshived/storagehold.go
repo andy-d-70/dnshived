@@ -19,11 +19,8 @@ import (
 // A later release may move the cluster's data out of the files. A core that does not know the new storage would serve
 // from outdated files, so it holds as soon as a peer announces it, and remembers that across restarts.
 
-// storageFormatDatabase: the configuration rows in the journal store are the source.
-const storageFormatDatabase = 1
-
-// knownStorageFormat is the newest storage this version can serve from.
-const knownStorageFormat = storageFormatDatabase
+// knownStorageFormat is the newest storage this version can serve from: 0, the files.
+const knownStorageFormat = 0
 
 const storageMarkerName = "storage-format"
 
