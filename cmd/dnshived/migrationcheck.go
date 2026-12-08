@@ -58,7 +58,7 @@ type migrationNode struct {
 }
 
 type migrationReport struct {
-	// Ready is true when no check failed. This version has no migration; Ready never starts one.
+	// Ready is true when no check failed. It never starts a migration.
 	Ready     bool             `json:"ready"`
 	CheckedAt time.Time        `json:"checked_at"`
 	Cluster   []migrationCheck `json:"cluster"`
@@ -363,6 +363,25 @@ func (m migrationChecker) all() migrationReport {
 	return rep
 }
 
+// blocking lists the failed checks that stop a migration. A missing or old backup does not: the migration takes one
+// on every core itself, and stops if that fails.
+func (rep migrationReport) blocking() []string {
+	var failed []string
+	for _, c := range rep.Cluster {
+		if c.Status == checkFail {
+			failed = append(failed, c.Detail)
+		}
+	}
+	for _, n := range rep.Nodes {
+		for _, c := range n.Checks {
+			if c.Status == checkFail && c.ID != "backup" {
+				failed = append(failed, n.Role+": "+c.Detail)
+			}
+		}
+	}
+	return failed
+}
+
 // beforeMigration refuses a migration while a check fails or a core is too old for it.
 func (m migrationChecker) beforeMigration() error {
 	if v := evaluateActivation(m.observer, activation.DatabaseSourceVersion); !v.Active {
@@ -377,21 +396,9 @@ func (m migrationChecker) beforeMigration() error {
 	}
 	defer migrationRun.Unlock()
 	rep := m.all()
-	if rep.Ready {
+	failed := rep.blocking()
+	if len(failed) == 0 {
 		return nil
-	}
-	var failed []string
-	for _, c := range rep.Cluster {
-		if c.Status == checkFail {
-			failed = append(failed, c.Detail)
-		}
-	}
-	for _, n := range rep.Nodes {
-		for _, c := range n.Checks {
-			if c.Status == checkFail {
-				failed = append(failed, n.Role+": "+c.Detail)
-			}
-		}
 	}
 	return fmt.Errorf("the migration check fails: %s", strings.Join(failed, "; "))
 }
