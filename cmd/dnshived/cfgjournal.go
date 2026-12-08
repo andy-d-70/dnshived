@@ -267,6 +267,9 @@ func (j *cfgJournalRuntime) build() *dnsrepl.Driver {
 		if err != nil {
 			return err
 		}
+		if c, err = j.withStagedOwn(c, nil); err != nil {
+			return err
+		}
 		if res := c.ValidateExtended(); !res.OK() {
 			return fmt.Errorf("the configuration would not be valid: %v", res.Errors)
 		}

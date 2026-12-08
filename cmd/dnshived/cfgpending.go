@@ -104,6 +104,19 @@ func (j *cfgJournalRuntime) nothingStagedLocked(dataDir string) (bool, error) {
 	return !fileStaged, err
 }
 
+// withStagedOwn returns c with the secrets this core has staged, so that a shared switch and the secret it needs
+// (automated backups and their password) are checked together. own, when set, is what is being staged right now.
+func (j *cfgJournalRuntime) withStagedOwn(c, own *config.Cluster) (*config.Cluster, error) {
+	if own == nil {
+		staged, exists, err := loadCandidateConfig(j.dataDir)
+		if err != nil || !exists {
+			return c, err
+		}
+		own = staged
+	}
+	return withExcluded(c, own)
+}
+
 // withExcluded returns c with the secret and identity fields taken from src.
 func withExcluded(c, src *config.Cluster) (*config.Cluster, error) {
 	cm, err := toMap(c)
@@ -166,12 +179,12 @@ func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, au
 	if err != nil {
 		return err
 	}
-	if err := j.stageItemsLocked(pd, lt, changes, author); err != nil {
+	if err := j.stageItemsLocked(pd, lt, changes, author, next); err != nil {
 		var ce *cfgjournal.ConflictError
 		if !errors.As(err, &ce) {
 			return err
 		}
-		if rerr := j.restageLocked(mat, nt, author, ce); rerr != nil {
+		if rerr := j.restageLocked(mat, nt, author, ce, next); rerr != nil {
 			return rerr
 		}
 	}
@@ -186,7 +199,7 @@ func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, au
 	return removeCandidateAuthors(dataDir)
 }
 
-func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, changes []cfgjournal.Entry, author string) error {
+func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, changes []cfgjournal.Entry, author string, own *config.Cluster) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -194,7 +207,7 @@ func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, chan
 	if err != nil || len(entries) == 0 {
 		return err
 	}
-	if err := j.validateStaged(lt, pd, changes); err != nil {
+	if err := j.validateStaged(lt, pd, changes, own); err != nil {
 		return err
 	}
 	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
@@ -204,7 +217,7 @@ func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, chan
 // restageLocked handles a stage that lost the race against another core staging the same change (the web sends a
 // whole candidate to every core at once): once this core holds the revision that conflicted, it stages what is still
 // missing, unless someone else staged a different value on a path it wants to change; then the conflict stands.
-func (j *cfgJournalRuntime) restageLocked(before, want any, author string, conflict *cfgjournal.ConflictError) error {
+func (j *cfgJournalRuntime) restageLocked(before, want any, author string, conflict *cfgjournal.ConflictError, own *config.Cluster) error {
 	deadline := time.Now().Add(proposeWait)
 	for j.store.View().Rev() < conflict.Rev && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
@@ -232,7 +245,7 @@ func (j *cfgJournalRuntime) restageLocked(before, want any, author string, confl
 	if !ok {
 		return conflict
 	}
-	return j.stageItemsLocked(pd, lt, changes, author)
+	return j.stageItemsLocked(pd, lt, changes, author, own)
 }
 
 // restageChanges returns what is still to stage to get from now to want, and false when a path of it was changed by
@@ -378,7 +391,7 @@ func (j *cfgJournalRuntime) handlePendingStage(dataDir func() string) http.Handl
 		}
 		cfgWriteMu.Lock()
 		defer cfgWriteMu.Unlock()
-		if err := j.stageChangesLocked(req.Changes, req.Author); err != nil {
+		if err := j.stageChangesLocked(req.Changes, req.Author, req.Own); err != nil {
 			writeJSON(w, proposeStatus(err), proposeError(err))
 			return
 		}
@@ -394,7 +407,7 @@ func (j *cfgJournalRuntime) handlePendingStage(dataDir func() string) http.Handl
 
 // stageChangesLocked stages item changes with their based-on values (refused on conflict, validated as a whole). The
 // caller holds cfgWriteMu.
-func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, author string) error {
+func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, author string, own *config.Cluster) error {
 	if len(changes) == 0 {
 		return nil
 	}
@@ -417,7 +430,7 @@ func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, autho
 	if len(entries) == 0 {
 		return nil
 	}
-	if err := j.validateStaged(lt, pd, changes); err != nil {
+	if err := j.validateStaged(lt, pd, changes, own); err != nil {
 		return err
 	}
 	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
@@ -483,6 +496,9 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 					if cand, err = cfgjournal.Apply(lt, recs); err == nil {
 						var c *config.Cluster
 						if c, err = j.doc.Candidate(cand); err == nil {
+							c, err = j.withStagedOwn(c, nil)
+						}
+						if err == nil {
 							if res := c.ValidateExtended(); !res.OK() {
 								err = fmt.Errorf("the committed configuration would not be valid: %v", res.Errors)
 							} else if err = cmp.Or(checkConflicts(live, c), checkFeatureGates(live, c)); err == nil {
@@ -548,7 +564,7 @@ func (j *cfgJournalRuntime) commitOwnLocked(dataDir string, req commitRequest) e
 }
 
 // validateStaged refuses a staging whose resulting candidate would not be a valid configuration, as staging always did.
-func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, changes []cfgjournal.Entry) error {
+func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, changes []cfgjournal.Entry, own *config.Cluster) error {
 	mat, err := pd.Materialize(lt)
 	if err != nil {
 		return err
@@ -568,6 +584,9 @@ func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, change
 	}
 	c, err := j.doc.Candidate(want)
 	if err != nil {
+		return err
+	}
+	if c, err = j.withStagedOwn(c, own); err != nil {
 		return err
 	}
 	if res := c.ValidateExtended(); !res.OK() {
