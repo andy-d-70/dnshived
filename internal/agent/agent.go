@@ -471,6 +471,7 @@ type Agent struct {
 	coreDNSDynamicHostsHash string
 	refusedNames            map[string]bool // guarded by coreDNSDynamicHostsMu
 	coreDNSDynamicHostsMu   sync.Mutex
+	leaseNames              atomic.Pointer[[]config.DNSRecord]
 
 	// coreDHCPHostsMu serializes applyCoreDHCPHostsFile end to end (read
 	// stores, merge, render, write, reload).
@@ -2038,6 +2039,10 @@ func (a *Agent) logRefusedNames(refused []string) {
 	a.refusedNames = now
 }
 
+// LeaseNames returns the DHCP clients' names as published in DNS. The pointer changes when the list does; the list is
+// never modified. nil until the first round.
+func (a *Agent) LeaseNames() *[]config.DNSRecord { return a.leaseNames.Load() }
+
 func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err error) {
 	a.coreDNSDynamicHostsMu.Lock()
 	defer a.coreDNSDynamicHostsMu.Unlock()
@@ -2045,6 +2050,16 @@ func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err er
 	local, peer := a.dhcpLeaseViews()
 	entries, refused := dynamicDNSHosts(a.allScopes(), append(domainNames(a.localDomains), a.globalDNSRecords...), local, peer)
 	a.logRefusedNames(refused)
+	names := make([]config.DNSRecord, len(entries))
+	for i, e := range entries {
+		names[i] = config.DNSRecord{Name: e.Hostname, Type: "A", Value: e.IP}
+	}
+	slices.SortFunc(names, func(x, y config.DNSRecord) int {
+		return cmp.Or(cmp.Compare(x.Name, y.Name), cmp.Compare(x.Value, y.Value))
+	})
+	if last := a.leaseNames.Load(); last == nil || !slices.EqualFunc(*last, names, func(x, y config.DNSRecord) bool { return x.Name == y.Name && x.Value == y.Value }) {
+		a.leaseNames.Store(&names)
+	}
 	text, err := dnscentralrender.RenderDynamicHosts(entries)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DNS dynamic hosts file: %w", err)
