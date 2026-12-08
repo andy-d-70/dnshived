@@ -94,6 +94,16 @@ type cfgJournalRuntime struct {
 	ownAddrTried time.Time
 	// platformTried is the last exchange of interface names. Guarded by cfgWriteMu.
 	platformTried time.Time
+	drv           *dnsrepl.Driver
+	// precheck and takeBackup guard a migration; announceStorage tells the peers where the data is.
+	precheck        func() error
+	takeBackup      func(actor string) error
+	announceStorage func(format int)
+	// The last state seen and what was last compared with the rows. Guarded by cfgWriteMu.
+	dataIsSource     bool
+	dataKnown        bool
+	dataCheckedRev   uint64
+	dataCheckedStamp datastore.Stamp
 	// liveConfig, when set, replaces currentConfig (tests run several cores in one process).
 	liveConfig func() *config.Cluster
 }
@@ -125,6 +135,7 @@ func cfgJournalStatus() map[string]any {
 		"applied_rev":  j.fileRev.Load(),
 		"last_error":   lastErr,
 		"resync":       resyncs.snapshot(),
+		"data":         j.dataStatus(),
 		"docs":         []string{secretIndexDoc, templatesDoc},
 	}
 }
@@ -143,10 +154,17 @@ func cfgJournalIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token s
 // cluster-wide configuration is ordered by the core that leads the journal, replicated to every core and applied to
 // each core's cluster.json. Without the file nothing changes.
 func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, engine *desired.Engine, authMw *auth.Middleware, observer *cluster.Observer, trusted []string) {
-	if !cfgJournalEnabled() {
+	cfg := currentConfig.Load()
+	isSource := dataSourceIsDatabase(dataDir(cfg))
+	if !cfgJournalEnabled() && !isSource {
 		return
 	}
-	cfg := currentConfig.Load()
+	defer func() {
+		if isSource && cfgJournal.Load() == nil {
+			loglevel.Warnf("[DATADB] %v", errDataUnavailable)
+			datastore.Use(refusingStore{})
+		}
+	}()
 	if cfg.PSK == "" || !isCoreRole(cfg.Role) {
 		loglevel.Warnf("[CFGJOURNAL:ERROR] the configuration journal needs a cluster key and a core role; it stays off")
 		return
@@ -207,6 +225,10 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	mux.HandleFunc("POST "+cfgJournalProposePath, j.handlePropose(allow))
 	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
 	mux.HandleFunc("POST "+cfgJournalRebasePath, j.handleRebase(authMw, observer))
+	j.dataRoutes(mux, allow, authMw)
+	if observer != nil {
+		j.announceStorage = observer.SetStorageFormat
+	}
 	cfgJournal.Store(j)
 	watchReplica("config journal", drv)
 	drv.Start()
@@ -224,12 +246,14 @@ func (j *cfgJournalRuntime) build() *dnsrepl.Driver {
 		OnCommit: j.poke,
 		Log:      func(f string, a ...any) { loglevel.Infof("[CFGJOURNAL] "+f, a...) },
 	})
+	j.drv = drv
 	journal := cfgjournal.New(func(b dnsstore.Batch) (uint64, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), proposeWait)
 		defer cancel()
 		return drv.Propose(ctx, b)
 	})
 	j.writer = cfgjournal.NewWriter(journal, j.doc, j.store.View)
+	j.writer.Extra = j.rowOps
 	j.pendingDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: cfgjournal.PendingDoc, Path: filepath.Join(j.dataDir, "pending.json"), Mode: 0o600, Empty: cfgjournal.EmptyPending}
 	j.pendingWriter = cfgjournal.NewWriter(journal, j.pendingDoc, j.store.View)
 	j.templatesDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: templatesDoc, Path: filepath.Join(j.dataDir, "templates.json"), Mode: 0o600, Empty: emptyTemplates}
@@ -297,6 +321,10 @@ func (j *cfgJournalRuntime) refreshLocked() (uint64, error) {
 
 // syncLocked applies committed changes to cluster.json and to the running daemon. The caller holds cfgWriteMu.
 func (j *cfgJournalRuntime) syncLocked() (uint64, error) {
+	if err := j.reconcileDataLocked(); err != nil {
+		j.noteErr(fmt.Errorf("database: %w", err))
+		return 0, err
+	}
 	head := j.store.View().Rev()
 	if head == j.seenRev && j.seenRev != 0 {
 		return j.fileRev.Load(), nil

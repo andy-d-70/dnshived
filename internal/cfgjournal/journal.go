@@ -48,6 +48,11 @@ func New(commit Commit) *Journal { return &Journal{commit: commit} }
 // Append records one change set as a single batch: all of its entries become durable together or not at all. Each
 // item may appear once per change set, so a replay never has to order two changes of the same item.
 func (j *Journal) Append(m Meta, entries []Entry) (uint64, error) {
+	return j.appendWith(m, entries, nil)
+}
+
+// appendWith adds extra operations to the batch of the change set, so both become durable together or not at all.
+func (j *Journal) appendWith(m Meta, entries []Entry, extra []dnsstore.Op) (uint64, error) {
 	if len(entries) == 0 || len(entries) > maxEntries {
 		return 0, fmt.Errorf("%w: %d entries", ErrEntry, len(entries))
 	}
@@ -70,6 +75,7 @@ func (j *Journal) Append(m Meta, entries []Entry) (uint64, error) {
 		}
 		ops = appendParts(ops, key, e.encode())
 	}
+	ops = append(ops, extra...)
 	rev, err := j.commit(dnsstore.Batch{Origin: m.Origin, Author: m.Author, TimeMs: m.TimeMs, Ops: ops})
 	if err != nil {
 		return 0, fmt.Errorf("%w: append: %w", ErrJournal, err)

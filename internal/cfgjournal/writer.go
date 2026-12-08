@@ -21,6 +21,8 @@ type Writer struct {
 	view    func() *dnsstore.View
 	// Validate, when set, sees the whole document the change would produce and can refuse it.
 	Validate func(tree any) error
+	// Extra, when set, returns store operations that belong to the change that produces tree.
+	Extra func(tree any) ([]dnsstore.Op, error)
 }
 
 func NewWriter(j *Journal, t Target, view func() *dnsstore.View) *Writer {
@@ -87,7 +89,13 @@ func (w *Writer) Propose(m Meta, entries []Entry) (Result, error) {
 			return Result{}, err
 		}
 	}
-	committed, err := w.journal.Append(m, entries)
+	var extra []dnsstore.Op
+	if w.Extra != nil {
+		if extra, err = w.Extra(next); err != nil {
+			return Result{}, err
+		}
+	}
+	committed, err := w.journal.appendWith(m, entries, extra)
 	if err != nil {
 		return Result{}, err
 	}
@@ -112,4 +120,18 @@ func (w *Writer) Sync() (applied int, rev uint64, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return Replay(w.view(), w.target)
+}
+
+// Exclusive runs fn with the up-to-date document while no change can be ordered.
+func (w *Writer) Exclusive(fn func(tree any) error) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if _, _, err := Replay(w.view(), w.target); err != nil {
+		return fmt.Errorf("bring the document up to date: %w", err)
+	}
+	tree, _, _, err := w.target.Load()
+	if err != nil {
+		return err
+	}
+	return fn(tree)
 }

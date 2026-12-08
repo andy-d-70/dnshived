@@ -344,6 +344,13 @@ func (o *Observer) ObservedOnce() bool {
 	return o.cycles > 0
 }
 
+// SetStorageFormat changes where this node says the cluster keeps its data.
+func (o *Observer) SetStorageFormat(n int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.self.StorageFormat = n
+}
+
 // UpdateSelf updates the mutable identity counters this node announces in
 // handshakes.
 func (o *Observer) UpdateSelf(epoch, generation uint64) {

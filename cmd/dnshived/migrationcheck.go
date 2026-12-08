@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -360,6 +361,39 @@ func (m migrationChecker) all() migrationReport {
 	rep := checkCluster(self, versions, cfg.Peers, answers, problems)
 	rep.CheckedAt = time.Now().UTC()
 	return rep
+}
+
+// beforeMigration refuses a migration while a check fails or a core is too old for it.
+func (m migrationChecker) beforeMigration() error {
+	if v := evaluateActivation(m.observer, activation.DatabaseSourceVersion); !v.Active {
+		var waiting []string
+		for _, b := range v.Blocking {
+			waiting = append(waiting, b.Name+" ("+b.Reason+")")
+		}
+		return fmt.Errorf("every core needs %s or newer; waiting for %s", v.Required, strings.Join(waiting, ", "))
+	}
+	if !migrationRun.TryLock() {
+		return errors.New("a migration check is already running on this core")
+	}
+	defer migrationRun.Unlock()
+	rep := m.all()
+	if rep.Ready {
+		return nil
+	}
+	var failed []string
+	for _, c := range rep.Cluster {
+		if c.Status == checkFail {
+			failed = append(failed, c.Detail)
+		}
+	}
+	for _, n := range rep.Nodes {
+		for _, c := range n.Checks {
+			if c.Status == checkFail {
+				failed = append(failed, n.Role+": "+c.Detail)
+			}
+		}
+	}
+	return fmt.Errorf("the migration check fails: %s", strings.Join(failed, "; "))
 }
 
 func fetchMigrationNode(client *http.Client, scheme, addr, token string) (n migrationNode, err error) {

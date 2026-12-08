@@ -1601,7 +1601,25 @@ func main() {
 	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
 	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
 	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
-	migrationChecker{path: *cfgPath, machine: machine, observer: observer}.routes(mux, authMw.RequireAdmin)
+	checker := migrationChecker{path: *cfgPath, machine: machine, observer: observer}
+	checker.routes(mux, authMw.RequireAdmin)
+	if j := cfgJournal.Load(); j != nil {
+		j.precheck = func() error { return checker.beforeMigration() }
+		j.takeBackup = func(actor string) error {
+			cfg := currentConfig.Load()
+			if cfg.BackupPassword == "" {
+				return errors.New("set a backup password first")
+			}
+			cfgWriteMu.Lock()
+			defer cfgWriteMu.Unlock()
+			plaintext, err := json.MarshalIndent(backupPayloadFor(cfg, ag, observer), "", "  ")
+			if err != nil {
+				return err
+			}
+			_, err = backup.Create(dataDir(cfg), cfg.BackupPassword, plaintext, "before the database migration by "+actor, false)
+			return err
+		}
+	}
 
 	// Wrap all routes with auth middleware (no-op when api_tokens is empty).
 	handler := authMw.Wrap(mux)
