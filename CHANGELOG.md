@@ -4,6 +4,7 @@
 
 **Fixed**
 
+- Probe host: a scope answered by the DHCP server inside the relay is no longer reported as failing on every check. That server answers with the scope's address as server identifier and without a relay address; the probe now also accepts the answer when it comes from the core that holds the scope, and names the sender when it does not.
 - DHCP relay: a clock that is accurate no longer closes every scope. The gate judged the clock by the kernel's worst-case error bound, which grows between synchronisations; on a host whose time service polls rarely (systemd-timesyncd polls up to every 34 minutes) it passed the 2 s limit and the relay stopped answering on every scope until the next poll, up to half an hour, while the real offset was under a millisecond. The gate now closes only when the kernel reports the clock unsynchronised for 30 seconds in a row, and it refuses a permission whose grant time lies more than one second ahead of its own clock (a clock running behind the cores'), with the reason in the log. The relay status shows the clock state and the kernel's error bound.
 
 **New**
