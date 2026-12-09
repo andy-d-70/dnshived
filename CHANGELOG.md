@@ -2,6 +2,10 @@
 
 ## 0.9.8.11 — in development
 
+**Fixed**
+
+- DHCP relay: a clock that is accurate no longer closes every scope. The gate judged the clock by the kernel's worst-case error bound, which grows between synchronisations; on a host whose time service polls rarely (systemd-timesyncd polls up to every 34 minutes) it passed the 2 s limit and the relay stopped answering on every scope until the next poll, up to half an hour, while the real offset was under a millisecond. The gate now closes only when the kernel reports the clock unsynchronised for 30 seconds in a row, and it refuses a permission whose grant time lies more than one second ahead of its own clock (a clock running behind the cores'), with the reason in the log. The relay status shows the clock state and the kernel's error bound.
+
 **New**
 
 - DHCP: the central dnsmasq no longer stops at 1000 leases in total (its built-in default); the limit now follows the size of the pools.
