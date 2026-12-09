@@ -321,7 +321,7 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
   read-only system, private `/tmp` and devices, restricted system calls,
   address families and namespaces. The DNS relay also cannot see the
   daemon's key and store directories. The DHCP relay keeps `adjtimex`:
-  its gate stays closed unless it can read that the clock is synchronised.
+  its gate stays closed unless it can read that the clock is synchronised, and closes again after the kernel has reported it unsynchronised for 30 seconds.
 - `dnshived-web-helper`: root without any capability (its one command,
   `systemctl restart dnshived-web`, is authorized by uid 0 alone),
   `NoNewPrivileges`, `ProtectSystem=strict`.

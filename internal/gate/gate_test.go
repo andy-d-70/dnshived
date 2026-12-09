@@ -150,3 +150,51 @@ func TestRequiredQuorumNeverBelowOneNeverRaised(t *testing.T) {
 		t.Errorf("lowering to 1: got %d lowered=%v", n, lowered)
 	}
 }
+
+func TestVerifyRefusesGrantTimeAheadOfTheRelayClock(t *testing.T) {
+	f, now := loadVectors(t)
+	psk := []byte(f.PSK)
+	mk := func(granted time.Time) arbiter.Token {
+		tok := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7,
+			GrantedAt: granted, ExpiresAt: now.Add(15 * time.Second), Nonce: "n" + granted.String(), Arbiter: "a"}
+		tok.Signature = tok.Sign(psk)
+		return tok
+	}
+	cases := []struct {
+		name    string
+		granted time.Time
+		want    string
+	}{
+		{"granted just now", now, ""},
+		{"granted 5 s ago", now.Add(-5 * time.Second), ""},
+		{"relay 500 ms behind", now.Add(500 * time.Millisecond), ""},
+		{"relay exactly at the limit behind", now.Add(MaxGrantedAhead), ""},
+		{"relay just over the limit behind", now.Add(MaxGrantedAhead + time.Millisecond), "granted in the future"},
+		{"relay 3 s behind", now.Add(3 * time.Second), "granted in the future"},
+	}
+	for _, c := range cases {
+		err := Verify(mk(c.granted), psk, "office", "core-1", 7, now)
+		got := ""
+		if err != nil {
+			got = err.(*CheckError).Reason
+		}
+		if got != c.want {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestAuthorizeReportsAClockBehindTheArbiters(t *testing.T) {
+	f, now := loadVectors(t)
+	psk := []byte(f.PSK)
+	mk := func(arb string) arbiter.Token {
+		tok := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7,
+			GrantedAt: now.Add(4 * time.Second), ExpiresAt: now.Add(19 * time.Second), Nonce: arb, Arbiter: arb}
+		tok.Signature = tok.Sign(psk)
+		return tok
+	}
+	_, err := Authorize([]arbiter.Token{mk("a"), mk("b")}, psk, "office", "core-1", 7, 2, 0, now)
+	if err == nil || err.(*CheckError).Reason != "granted in the future" {
+		t.Fatalf("got %v, want reason %q", err, "granted in the future")
+	}
+}

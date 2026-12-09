@@ -19,6 +19,11 @@ const DeadlineMargin = 3 * time.Second
 // MaxAhead is how far in the future a token's expiry may be.
 const MaxAhead = time.Minute
 
+// MaxGrantedAhead is how far in the future a token's grant time may lie on the relay's clock. A token is granted
+// before it is received, so a grant time ahead of the relay's clock means the relay's clock runs behind the
+// arbiter's and the relay would hold the token open past its real expiry.
+const MaxGrantedAhead = time.Second
+
 // CheckError names the first failed check, using the reason strings of SOCKET_PROTOCOL §3.
 type CheckError struct {
 	Reason string
@@ -45,6 +50,9 @@ func Verify(tok arbiter.Token, psk []byte, scope, owner string, incarnation uint
 	}
 	if tok.ExpiresAt.Sub(now) > MaxAhead {
 		return &CheckError{Reason: "too far ahead"}
+	}
+	if tok.GrantedAt.Sub(now) > MaxGrantedAhead {
+		return &CheckError{Reason: "granted in the future"}
 	}
 	return nil
 }
