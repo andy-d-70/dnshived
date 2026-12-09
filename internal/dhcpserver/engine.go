@@ -81,6 +81,7 @@ type scope struct {
 	verified, busy     map[uint32]int64
 	probing            map[uint32]offer
 	probeWarned        int64
+	probeFailed        int // failed address checks since the last warning
 }
 
 // Engine decides every reply and keeps the lease table in memory. It is not safe for concurrent use:
@@ -701,10 +702,11 @@ func (e *Engine) ProbeDone(req ProbeRequest, inUse bool, err error) {
 	switch {
 	case err != nil:
 		sc.verified[ip] = ms + e.ProbeFresh.Milliseconds()
+		sc.probeFailed++
 		if ms-sc.probeWarned >= probeWarnEvery.Milliseconds() {
-			sc.probeWarned = ms
-			e.warnf("[DHCPD:PROBE] scope %s: %s check of %s failed (%v); offering without the check (repeated failures are reported every %s)",
-				req.Scope, req.Method, netipString(ip), err, probeWarnEvery)
+			e.warnf("[DHCPD:PROBE] scope %s: %s check of %s failed (%v); offering without the check (%d failed check(s) since the last report, reported at most every %s)",
+				req.Scope, req.Method, netipString(ip), err, sc.probeFailed, probeWarnEvery)
+			sc.probeWarned, sc.probeFailed = ms, 0
 		}
 	case inUse:
 		delete(sc.verified, ip)

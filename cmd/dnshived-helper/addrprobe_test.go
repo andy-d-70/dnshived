@@ -17,11 +17,11 @@ import (
 	"dnshived/internal/addrprobe"
 )
 
-func vlanNets(iface string) ([]netip.Prefix, error) {
+func vlanNets(iface string) (*net.Interface, []netip.Prefix, error) {
 	if iface != "ens19.42" {
-		return nil, errors.New("no such interface")
+		return nil, nil, errors.New("no such interface")
 	}
-	return []netip.Prefix{netip.MustParsePrefix("192.168.10.22/24"), netip.MustParsePrefix("10.9.9.9/32")}, nil
+	return &net.Interface{Name: iface, Index: 7}, []netip.Prefix{netip.MustParsePrefix("192.168.10.22/24"), netip.MustParsePrefix("10.9.9.9/32")}, nil
 }
 
 func TestCheckProbeTarget(t *testing.T) {
@@ -41,7 +41,7 @@ func TestCheckProbeTarget(t *testing.T) {
 		{"ens19.42; rm", "192.168.10.105", false},
 		{"averyveryverylongname0", "192.168.10.105", false},
 	} {
-		_, err := checkProbeTarget(tc.iface, tc.ip, vlanNets)
+		_, _, err := checkProbeTarget(tc.iface, tc.ip, vlanNets)
 		if (err == nil) != tc.ok {
 			t.Errorf("%s %s: err %v, want ok=%v", tc.iface, tc.ip, err, tc.ok)
 		}
@@ -50,7 +50,10 @@ func TestCheckProbeTarget(t *testing.T) {
 
 func TestProbeAddress(t *testing.T) {
 	var ran []string
-	run := func(ctx context.Context, method, iface string, ip [4]byte) (bool, error) {
+	run := func(ctx context.Context, method string, ifi *net.Interface, ip [4]byte) (bool, error) {
+		if ifi == nil || ifi.Name != "ens19.42" {
+			t.Errorf("probe got interface %v, want the one looked up", ifi)
+		}
 		dl, _ := ctx.Deadline()
 		if time.Until(dl) > addrprobe.MaxWait {
 			t.Errorf("timeout not clamped: %s", time.Until(dl))
@@ -59,7 +62,7 @@ func TestProbeAddress(t *testing.T) {
 		return ip == [4]byte{192, 168, 10, 105}, nil
 	}
 	req := addrprobe.Request{Command: addrprobe.Command, Iface: "ens19.42", IP: "192.168.10.105", Method: addrprobe.MethodARP, TimeoutMS: 60000}
-	if rep := probeAddress(req, vlanNets, run); !rep.OK || !rep.InUse {
+	if rep := probeAddress(req, time.Now(), vlanNets, run); !rep.OK || !rep.InUse {
 		t.Fatalf("%+v", rep)
 	}
 	for _, bad := range []addrprobe.Request{
@@ -67,12 +70,29 @@ func TestProbeAddress(t *testing.T) {
 		{Command: addrprobe.Command, Iface: "ens19.42", IP: "192.168.10.105", Method: "both"},
 		{Command: addrprobe.Command, Iface: "ens19.42", IP: "8.8.8.8", Method: addrprobe.MethodICMP},
 	} {
-		if rep := probeAddress(bad, vlanNets, run); rep.OK {
+		if rep := probeAddress(bad, time.Now(), vlanNets, run); rep.OK {
 			t.Errorf("%+v must be refused", bad)
 		}
 	}
 	if len(ran) != 1 {
 		t.Fatalf("a refused request never probes: %v", ran)
+	}
+}
+
+func TestProbeWaitCountsFromArrival(t *testing.T) {
+	received := time.Now()
+	slowNets := func(iface string) (*net.Interface, []netip.Prefix, error) {
+		time.Sleep(80 * time.Millisecond)
+		return vlanNets(iface)
+	}
+	run := func(ctx context.Context, _ string, _ *net.Interface, _ [4]byte) (bool, error) {
+		<-ctx.Done()
+		return false, nil
+	}
+	req := addrprobe.Request{Command: addrprobe.Command, Iface: "ens19.42", IP: "192.168.10.105", Method: addrprobe.MethodARP, TimeoutMS: 200}
+	probeAddress(req, received, slowNets, run)
+	if late := time.Since(received) - 200*time.Millisecond; late > 20*time.Millisecond {
+		t.Fatalf("answer %s after the requested wait; the interface lookup must count against it", late)
 	}
 }
 
@@ -94,7 +114,7 @@ func roundTrip(t *testing.T, lim *probeLimiter, body string) addrprobe.Reply {
 
 func TestHandleProbeConn(t *testing.T) {
 	old := probeRunner
-	probeRunner = func(context.Context, string, string, [4]byte) (bool, error) { return false, nil }
+	probeRunner = func(context.Context, string, *net.Interface, [4]byte) (bool, error) { return false, nil }
 	t.Cleanup(func() { probeRunner = old })
 	lim := &probeLimiter{tokens: probeBurst, last: time.Now()}
 	if rep := roundTrip(t, lim, `{"command":"probe-address","iface":"ens19.42","ip":"192.168.10.105","method":"icmp","timeout_ms":200}`); !rep.OK || rep.InUse {
