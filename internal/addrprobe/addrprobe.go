@@ -43,6 +43,12 @@ func ARP(ctx context.Context, iface string, ip [4]byte) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	return ARPOn(ctx, ifi, ip)
+}
+
+// ARPOn is ARP on an interface already looked up.
+func ARPOn(ctx context.Context, ifi *net.Interface, ip [4]byte) (bool, error) {
+	iface := ifi.Name
 	if len(ifi.HardwareAddr) != 6 {
 		return false, fmt.Errorf("interface %s has no Ethernet address", iface)
 	}
@@ -54,10 +60,6 @@ func ARP(ctx context.Context, iface string, ip [4]byte) (bool, error) {
 	if err := syscall.Bind(fd, &syscall.SockaddrLinklayer{Protocol: htons(etherTypeARP), Ifindex: ifi.Index}); err != nil {
 		return false, fmt.Errorf("arp bind: %w", err)
 	}
-	tv := syscall.NsecToTimeval(recvSlice.Nanoseconds())
-	if err := syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv); err != nil {
-		return false, err
-	}
 	var mac [6]byte
 	copy(mac[:], ifi.HardwareAddr)
 	dst := &syscall.SockaddrLinklayer{Protocol: htons(etherTypeARP), Ifindex: ifi.Index, Halen: 6, Addr: [8]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff}}
@@ -66,6 +68,9 @@ func ARP(ctx context.Context, iface string, ip [4]byte) (bool, error) {
 	}
 	buf := make([]byte, 128)
 	for ctx.Err() == nil {
+		if err := setRecvTimeout(ctx, fd); err != nil {
+			return false, err
+		}
 		n, _, err := syscall.Recvfrom(fd, buf, 0)
 		if err != nil {
 			if errors.Is(err, syscall.EAGAIN) || errors.Is(err, syscall.EINTR) {
@@ -78,6 +83,16 @@ func ARP(ctx context.Context, iface string, ip [4]byte) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// setRecvTimeout bounds the next receive by recvSlice and by ctx's deadline, so the wait ends on time.
+func setRecvTimeout(ctx context.Context, fd int) error {
+	slice := recvSlice
+	if dl, ok := ctx.Deadline(); ok {
+		slice = min(slice, max(time.Until(dl), time.Millisecond))
+	}
+	tv := syscall.NsecToTimeval(slice.Nanoseconds())
+	return syscall.SetsockoptTimeval(fd, syscall.SOL_SOCKET, syscall.SO_RCVTIMEO, &tv)
 }
 
 // arpProbeFrame is an ARP request for ip with sender address 0.0.0.0 (RFC 5227 2.1.1).

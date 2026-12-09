@@ -603,6 +603,33 @@ func TestEngine_ProbeErrorServesAnyway(t *testing.T) {
 	}
 }
 
+func TestEngine_ProbeErrorsAreCountedBetweenWarnings(t *testing.T) {
+	e, clk := probingEngine(t, nil)
+	sc := e.byName["office"]
+	fail := func(mac [6]byte) {
+		t.Helper()
+		r := e.Handle(req(Discover, mac, nil), office)
+		if r.Probe == nil {
+			t.Fatal("no probe requested")
+		}
+		e.ProbeDone(*r.Probe, false, errors.New("no answer"))
+	}
+	fail(macA)
+	if sc.probeFailed != 0 {
+		t.Fatalf("the first failure is reported at once; counter %d", sc.probeFailed)
+	}
+	fail(macB)
+	fail([6]byte{3, 0, 0, 0, 0, 1})
+	if sc.probeFailed != 2 {
+		t.Fatalf("failures between reports: %d, want 2", sc.probeFailed)
+	}
+	clk.t = clk.t.Add(probeWarnEvery)
+	fail([6]byte{3, 0, 0, 0, 0, 2})
+	if sc.probeFailed != 0 {
+		t.Fatalf("counter not reset by the report: %d", sc.probeFailed)
+	}
+}
+
 func TestEngine_ProbePendingHoldsAddress(t *testing.T) {
 	e, _ := probingEngine(t, nil)
 	a := e.Handle(req(Discover, macA, nil), office).Probe
