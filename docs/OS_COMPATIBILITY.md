@@ -18,11 +18,15 @@ source and install by hand (below).
 
 | OS | Go from the package manager | Runtime deps preinstalled? | MAC system | Gotchas |
 |---|---|---|---|---|
-| Debian 12+ | 12: no (use go.dev), 13: yes | no, all in apt | none | — |
+| Debian 12+ | 12: no (use go.dev), 13: yes | no, all in apt | none | ships systemd-timesyncd: install `chrony` |
 | CentOS Stream 9 | yes (1.26) | no, all in `dnf` | SELinux, Enforcing | cloud image needs an x86-64-v2 CPU type; `rpm-build` for `make rpm` |
 | Rocky Linux 9 | yes (1.26) | no, all in `dnf` | SELinux, Enforcing | none |
-| Ubuntu 24.04 LTS | **no**: `golang-go` is 1.22, below the 1.24 minimum | `nftables` yes, `keepalived`/`dnsmasq-base` no | AppArmor, no profile for dnshived | cloud-init `admin` user |
-| Ubuntu 26.04 LTS | yes (1.26) | same as 24.04 | same as 24.04 | cloud-init `admin` user, netplan `set-name` race |
+| Ubuntu 24.04 LTS | **no**: `golang-go` is 1.22, below the 1.24 minimum | `nftables` yes, `keepalived`/`dnsmasq-base` no | AppArmor, no profile for dnshived | cloud-init `admin` user; ships systemd-timesyncd: install `chrony` |
+| Ubuntu 26.04 LTS | yes (1.26) | same as 24.04 | same as 24.04 | cloud-init `admin` user, netplan `set-name` race; install `chrony` |
+
+Every core and probe host needs a time service with several sources:
+chrony (recommended) or ntpd/ntpsec. See "Time synchronisation" in
+[INSTALL.md](INSTALL.md).
 
 ## From source, any OS
 

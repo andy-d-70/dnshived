@@ -103,6 +103,9 @@ sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived
 sudo dnf install golang rpm-build && make rpm && sudo dnf install ./rpmbuild/RPMS/*/dnshived-*.rpm
 ```
 
+Every core needs a running time service with several sources: chrony
+(recommended) or ntpd/ntpsec, not systemd-timesyncd alone (see INSTALL.md).
+
 A fresh install starts in bootstrap mode automatically — check
 `journalctl -u dnshived` for the join code, then open
 `https://<node-ip>/` and walk through the step-by-step wizard to found
