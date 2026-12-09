@@ -24,10 +24,10 @@ const (
 	clockUnsynced     = 0x0040 // STA_UNSYNC
 	gateCheckInterval = 250 * time.Millisecond
 
-	// clockGrace is how long the kernel may report the clock unsynchronised before every scope closes. Tokens live
-	// 15 s and the deadline margin is 3 s; an oscillator drifts by milliseconds in 30 s, while a clock that is
-	// really wrong is still refused by the token checks ("expired", "too far ahead", "granted in the future").
-	clockGrace = 30 * time.Second
+	// skewWarnAhead: a token granted further than this ahead of the relay's clock means the relay's clock runs
+	// behind the arbiter's. It is reported, never refused: a clock error must not stop serving.
+	skewWarnAhead    = time.Second
+	skewWarnInterval = time.Minute
 )
 
 // scopeGate is one scope's authority. deadline is unix nanoseconds, 0 when closed; the packet path reads it
@@ -47,11 +47,12 @@ type gateTable struct {
 	nodeID    string
 	coreCount int
 	runDir    string
-	clockOK   atomic.Bool
-	clockSeen bool
-
-	clockMaxErr   atomic.Int64 // µs, the kernel's last reported bound; shown in the status, never judged
+	// The clock state is reported in the status and the log only; no gate depends on it.
+	clockSynced   atomic.Bool
+	clockSeen     bool
+	clockMaxErr   atomic.Int64 // µs, the kernel's last reported bound
 	clockBadSince time.Time    // when the kernel first reported the clock unsynchronised; guarded by mu
+	lastSkewWarn  time.Time    // guarded by mu
 }
 
 func newGateTable() *gateTable {
@@ -65,9 +66,9 @@ func clockHealthy(state int, tx syscall.Timex) bool {
 	return state != clockStateError && tx.Status&clockUnsynced == 0
 }
 
-// allows is the packet path's check: one atomic clock read, one atomic deadline read, no lock.
+// allows is the packet path's check: one atomic deadline read, no lock.
 func (t *gateTable) allows(g *scopeGate, now time.Time) bool {
-	if g == nil || !t.clockOK.Load() {
+	if g == nil {
 		return false
 	}
 	d := g.deadline.Load()
@@ -137,6 +138,7 @@ func (t *gateTable) authorize(scope string, tokens []json.RawMessage, incarnatio
 		return time.Time{}, fmt.Errorf("unknown scope %q", scope)
 	}
 
+	t.warnSkewLocked(scope, toks, now)
 	res, err := gate.Authorize(toks, t.psk, scope, t.nodeID, incarnation, t.coreCount/2+1, requested, now)
 	if err != nil {
 		log.Printf("[RELAY:GATE] authorize scope %s rejected: %v (daemon reason: %s)", scope, err, daemonReason)
@@ -200,53 +202,60 @@ func (t *gateTable) retain(keep map[string]bool, now time.Time) {
 	}
 }
 
-// checkClock records the clock state and re-evaluates every gate.
+// checkClock records the kernel's clock state for the status and the log.
 func (t *gateTable) checkClock(now time.Time) {
 	var tx syscall.Timex
 	state, err := syscall.Adjtimex(&tx)
 	t.applyClock(now, state, tx, err)
 }
 
-// applyClock is checkClock with the kernel's answer given. A clock the kernel calls unsynchronised closes the
-// gates only after clockGrace; at start-up, and once closed, it stays closed until the kernel says synchronised.
+// applyClock is checkClock with the kernel's answer given. It never closes a gate: a clock error must not stop
+// serving.
 func (t *gateTable) applyClock(now time.Time, state int, tx syscall.Timex, err error) {
 	synced := err == nil && clockHealthy(state, tx)
 	t.clockMaxErr.Store(int64(tx.Maxerror))
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	wasOK := t.clockOK.Load()
-	healthy := synced
-	switch {
-	case synced:
-		if !t.clockBadSince.IsZero() && wasOK {
-			log.Printf("[RELAY:GATE] clock synchronised again after %s, no scope was closed", now.Sub(t.clockBadSince).Round(time.Second))
-		}
-		t.clockBadSince = time.Time{}
-	case !t.clockSeen || !wasOK:
-	default:
-		if t.clockBadSince.IsZero() {
-			t.clockBadSince = now
-			log.Printf("[RELAY:GATE] WARNING clock not synchronised (adjtimex state %d, status %#x, maxerror %d µs, err %v): every scope closes in %s unless it recovers",
-				state, tx.Status, tx.Maxerror, err, clockGrace)
-		}
-		healthy = now.Sub(t.clockBadSince) < clockGrace
+	if t.clockSeen && synced == t.clockSynced.Load() {
+		t.evaluateLocked(now)
+		return
 	}
-	if healthy != wasOK || !t.clockSeen {
-		t.clockOK.Store(healthy)
-		t.clockSeen = true
-		if healthy {
-			log.Printf("[RELAY:GATE] clock healthy")
-		} else {
-			log.Printf("[RELAY:GATE] clock unhealthy (adjtimex state %d, status %#x, maxerror %d µs, err %v): every scope closed", state, tx.Status, tx.Maxerror, err)
-		}
+	t.clockSynced.Store(synced)
+	t.clockSeen = true
+	switch {
+	case synced && !t.clockBadSince.IsZero():
+		log.Printf("[RELAY:GATE] clock synchronised again after %s", now.Sub(t.clockBadSince).Round(time.Second))
+		t.clockBadSince = time.Time{}
+	case synced:
+		log.Printf("[RELAY:GATE] clock synchronised")
+	default:
+		t.clockBadSince = now
+		log.Printf("[RELAY:GATE] WARNING clock not synchronised (adjtimex state %d, status %#x, maxerror %d µs, err %v); every scope keeps serving, check the time service",
+			state, tx.Status, tx.Maxerror, err)
 	}
 	t.evaluateLocked(now)
 }
 
+// warnSkewLocked reports a token granted ahead of the relay's clock, at most once per skewWarnInterval. Caller holds t.mu.
+func (t *gateTable) warnSkewLocked(scope string, toks []arbiter.Token, now time.Time) {
+	var ahead time.Duration
+	arb := ""
+	for _, tok := range toks {
+		if d := tok.GrantedAt.Sub(now); d > ahead {
+			ahead, arb = d, tok.Arbiter
+		}
+	}
+	if ahead <= skewWarnAhead || now.Sub(t.lastSkewWarn) < skewWarnInterval {
+		return
+	}
+	t.lastSkewWarn = now
+	log.Printf("[RELAY:GATE] WARNING this core's clock runs about %s behind arbiter %s (token for scope %s granted in the future); serving continues, check the time service",
+		ahead.Round(100*time.Millisecond), arb, scope)
+}
+
 // evaluateLocked closes gates whose deadline has passed and writes the track file on every change. Caller holds t.mu.
 func (t *gateTable) evaluateLocked(now time.Time) {
-	clockOK := t.clockOK.Load()
 	for _, g := range t.scopes {
 		d := g.deadline.Load()
 		if d != 0 && now.UnixNano() >= d {
@@ -254,7 +263,7 @@ func (t *gateTable) evaluateLocked(now time.Time) {
 			g.reason = "deadline reached"
 			d = 0
 		}
-		eligible := clockOK && d != 0
+		eligible := d != 0
 		if eligible == g.eligible {
 			continue
 		}
@@ -262,11 +271,7 @@ func (t *gateTable) evaluateLocked(now time.Time) {
 		if eligible {
 			log.Printf("[RELAY:GATE] scope %s opened until %s (%s)", g.name, time.Unix(0, d).Format(time.RFC3339Nano), g.reason)
 		} else {
-			reason := g.reason
-			if !clockOK {
-				reason = "clock unhealthy"
-			}
-			log.Printf("[RELAY:GATE] scope %s closed: %s", g.name, reason)
+			log.Printf("[RELAY:GATE] scope %s closed: %s", g.name, g.reason)
 		}
 		t.writeTrackLocked(g, eligible)
 	}

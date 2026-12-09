@@ -43,10 +43,12 @@ type gateReply struct {
 	Clock    string `json:"clock,omitempty"`
 	// ClockMaxErrorUS is the kernel's worst-case clock error bound in µs; it grows between synchronisations and
 	// does not close any scope.
-	ClockMaxErrorUS int64                   `json:"clock_maxerror_us,omitempty"`
-	Scopes          []scopeStatus           `json:"scopes,omitempty"`
-	Counters        *Metrics                `json:"counters,omitempty"`
-	VLANs           map[string]VLANSnapshot `json:"vlans,omitempty"`
+	ClockMaxErrorUS int64 `json:"clock_maxerror_us,omitempty"`
+	// ClockUnsyncedSince is when the kernel began to report the clock unsynchronised; empty while synchronised.
+	ClockUnsyncedSince string                  `json:"clock_unsynced_since,omitempty"`
+	Scopes             []scopeStatus           `json:"scopes,omitempty"`
+	Counters           *Metrics                `json:"counters,omitempty"`
+	VLANs              map[string]VLANSnapshot `json:"vlans,omitempty"`
 }
 
 // ConfigureGate sets the gate socket path, the track-file directory and the version status reports. Call before Start.
@@ -131,7 +133,7 @@ func (r *Relay) handleGate(req gateRequest, now time.Time) gateReply {
 
 func (r *Relay) gateStatus(now time.Time) gateReply {
 	clock := "unhealthy"
-	if r.gates.clockOK.Load() {
+	if r.gates.clockSynced.Load() {
 		clock = "healthy"
 	}
 	counters := r.Snapshot()
@@ -146,6 +148,9 @@ func (r *Relay) gateStatus(now time.Time) gateReply {
 	}
 	r.gates.mu.Lock()
 	defer r.gates.mu.Unlock()
+	if !r.gates.clockBadSince.IsZero() {
+		reply.ClockUnsyncedSince = r.gates.clockBadSince.Format(time.RFC3339)
+	}
 	for name, g := range r.gates.scopes {
 		st := scopeStatus{Scope: name, Gate: "closed", LastReason: g.reason}
 		if d := g.deadline.Load(); r.gates.allows(g, now) {

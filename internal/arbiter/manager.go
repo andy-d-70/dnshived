@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dnshived/internal/loglevel"
@@ -23,10 +24,16 @@ import (
 
 const (
 	tokenTTL        = 15 * time.Second
-	nonceMaxAge     = 60 // seconds
 	cleanupInterval = 2 * time.Second
-	timestampWindow = 5 // seconds
+	// timestampWindow is how far a request's timestamp may differ from this core's clock. It is wide so that
+	// clocks that drift apart do not stop the grants; replays are refused by the nonce cache, which keeps a nonce
+	// for as long as its timestamp can be accepted from either side.
+	timestampWindow = 60 // seconds
+	nonceMaxAge     = 2*timestampWindow + 5
 )
+
+// clockHealthy is only reported: a clock error must not stop the grants. A variable for the tests.
+var clockHealthy = func() bool { return timehealth.IsHealthyStrict(5 * time.Second) }
 
 // Manager tracks granted scope tokens and serves the token API.
 type Manager struct {
@@ -46,6 +53,8 @@ type Manager struct {
 	// grantsPausedUntil: grants are flushed to disk asynchronously, so after a restart this
 	// arbiter may have forgotten a grant that is still valid; it grants nothing new until that has expired.
 	grantsPausedUntil time.Time
+
+	clockBad atomic.Bool
 }
 
 // New creates a Manager.
@@ -166,16 +175,37 @@ func (m *Manager) cleanupLoop() {
 	}
 }
 
+// noteClock logs when this core's clock turns unhealthy or healthy again. It never refuses a grant.
+func (m *Manager) noteClock() {
+	bad := !clockHealthy()
+	if m.clockBad.Swap(bad) == bad {
+		return
+	}
+	if bad {
+		loglevel.Warnf("[ARBITER:CLOCK] this core's clock is not synchronised or is more than 5 s off; grants continue, check the time service")
+		return
+	}
+	loglevel.Infof("[ARBITER:CLOCK] this core's clock is synchronised again")
+}
+
+// inWindow refuses a request whose timestamp is further than timestampWindow from this core's clock.
+func (m *Manager) inWindow(w http.ResponseWriter, now, ts int64, node string) bool {
+	if abs64(now-ts) <= timestampWindow {
+		return true
+	}
+	loglevel.Warnf("[ARBITER:CLOCK] request from %s refused: its clock differs from this core's by %d s (limit %d s), check the time service on both",
+		node, now-ts, timestampWindow)
+	http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	return false
+}
+
 // handleRequest handles POST /api/v1/token/request — a worker asks to
 // own a scope.
 func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if !m.checkTrustedHost(w, r) {
 		return
 	}
-	if !timehealth.IsHealthyStrict(5 * time.Second) {
-		http.Error(w, "arbiter time unhealthy", http.StatusServiceUnavailable)
-		return
-	}
+	m.noteClock()
 	if !m.quorumFunc() {
 		http.Error(w, "no quorum", http.StatusServiceUnavailable)
 		return
@@ -201,10 +231,8 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Timestamp window check.
 	now := time.Now().Unix()
-	if abs64(now-req.Timestamp) > timestampWindow {
-		http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	if !m.inWindow(w, now, req.Timestamp, req.NodeID) {
 		return
 	}
 
@@ -270,10 +298,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	if !m.checkTrustedHost(w, r) {
 		return
 	}
-	if !timehealth.IsHealthyStrict(5 * time.Second) {
-		http.Error(w, "arbiter time unhealthy", http.StatusServiceUnavailable)
-		return
-	}
+	m.noteClock()
 	if !m.quorumFunc() {
 		http.Error(w, "no quorum", http.StatusServiceUnavailable)
 		return
@@ -296,8 +321,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().Unix()
-	if abs64(now-req.Timestamp) > timestampWindow {
-		http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	if !m.inWindow(w, now, req.Timestamp, req.Token.Owner) {
 		return
 	}
 
