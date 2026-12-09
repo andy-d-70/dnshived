@@ -9,6 +9,8 @@
 
 **New**
 
+- Documentation: every core and probe host needs a time service with several sources, chrony (recommended) or ntpd/ntpsec; systemd-timesyncd alone is not enough (INSTALL.md, OS_COMPATIBILITY.md).
+
 - DHCP: the central dnsmasq no longer stops at 1000 leases in total (its built-in default); the limit now follows the size of the pools.
 - DHCP relay, hardening: a flooding client or malformed packets no longer use up their network's request allowance; a faulty packet cannot end the relay; an exhausted pool is logged at most once per 30 seconds; the service runs sandboxed.
 - DNS relay, hardening against clients that flood or misbehave: slow or dead names at the resolver no longer stall other queries or switch forwarding off; one client may have 100 queries waiting at the resolver; a flooding client is limited before it uses up its network's allowance; queries over TCP are paced like UDP; upstream sockets recover after the local resolver restarts; the resolver accepts 2000 forwarded queries at once (was 150); the service runs sandboxed.
