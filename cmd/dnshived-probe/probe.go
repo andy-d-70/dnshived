@@ -1017,7 +1017,30 @@ func validateDHCPAnswer(scope string, dhcpResult dhcpprobe.Result, byNodeID map[
 			return true, ""
 		}
 	}
-	return false, fmt.Sprintf("answered by %v (relay %v), expected token owner %s (%s)", dhcpResult.Servers, giaddrsOf(dhcpResult.Offers), tok.Owner, ownerIP)
+	// The DHCP server inside the relay answers on the segment itself: no relay address, the scope VIP as server
+	// identifier (option 54), sent from the serving core's own address.
+	for _, o := range dhcpResult.Offers {
+		if o.Source != nil && o.Source.String() == ownerIP {
+			return true, ""
+		}
+	}
+	return false, fmt.Sprintf("answered by %v (relay %v, from %v), expected token owner %s (%s)", dhcpResult.Servers, giaddrsOf(dhcpResult.Offers), sourcesOf(dhcpResult.Offers), tok.Owner, ownerIP)
+}
+
+// sourcesOf returns the distinct senders across offers, for validateDHCPAnswer's failure reason.
+func sourcesOf(offers []dhcpprobe.Offer) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range offers {
+		if o.Source == nil {
+			continue
+		}
+		if s := o.Source.String(); !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // giaddrsOf returns the distinct, non-empty GIAddr values across offers,
