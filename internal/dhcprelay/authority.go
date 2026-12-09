@@ -20,10 +20,14 @@ import (
 )
 
 const (
-	clockStateError   = 5         // TIME_ERROR from adjtimex
-	clockUnsynced     = 0x0040    // STA_UNSYNC
-	clockMaxError     = 2_000_000 // µs: the 2 s skew limit, judged by maxerror (RELAY_GATE §4)
+	clockStateError   = 5      // TIME_ERROR from adjtimex
+	clockUnsynced     = 0x0040 // STA_UNSYNC
 	gateCheckInterval = 250 * time.Millisecond
+
+	// clockGrace is how long the kernel may report the clock unsynchronised before every scope closes. Tokens live
+	// 15 s and the deadline margin is 3 s; an oscillator drifts by milliseconds in 30 s, while a clock that is
+	// really wrong is still refused by the token checks ("expired", "too far ahead", "granted in the future").
+	clockGrace = 30 * time.Second
 )
 
 // scopeGate is one scope's authority. deadline is unix nanoseconds, 0 when closed; the packet path reads it
@@ -45,15 +49,20 @@ type gateTable struct {
 	runDir    string
 	clockOK   atomic.Bool
 	clockSeen bool
+
+	clockMaxErr   atomic.Int64 // µs, the kernel's last reported bound; shown in the status, never judged
+	clockBadSince time.Time    // when the kernel first reported the clock unsynchronised; guarded by mu
 }
 
 func newGateTable() *gateTable {
 	return &gateTable{scopes: make(map[string]*scopeGate)}
 }
 
-// clockHealthy reports whether the adjtimex result is a synchronised clock within the skew limit.
+// clockHealthy reports whether the kernel considers the clock synchronised. maxerror is not judged: it is a
+// worst-case bound that grows by 500 µs every second between synchronisations (the kernel itself calls the clock
+// unsynchronised only at 16 s, and then sets STA_UNSYNC), so it says nothing about the offset.
 func clockHealthy(state int, tx syscall.Timex) bool {
-	return state != clockStateError && tx.Status&clockUnsynced == 0 && tx.Maxerror <= clockMaxError
+	return state != clockStateError && tx.Status&clockUnsynced == 0
 }
 
 // allows is the packet path's check: one atomic clock read, one atomic deadline read, no lock.
@@ -195,17 +204,41 @@ func (t *gateTable) retain(keep map[string]bool, now time.Time) {
 func (t *gateTable) checkClock(now time.Time) {
 	var tx syscall.Timex
 	state, err := syscall.Adjtimex(&tx)
-	healthy := err == nil && clockHealthy(state, tx)
+	t.applyClock(now, state, tx, err)
+}
+
+// applyClock is checkClock with the kernel's answer given. A clock the kernel calls unsynchronised closes the
+// gates only after clockGrace; at start-up, and once closed, it stays closed until the kernel says synchronised.
+func (t *gateTable) applyClock(now time.Time, state int, tx syscall.Timex, err error) {
+	synced := err == nil && clockHealthy(state, tx)
+	t.clockMaxErr.Store(int64(tx.Maxerror))
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if healthy != t.clockOK.Load() || !t.clockSeen {
+	wasOK := t.clockOK.Load()
+	healthy := synced
+	switch {
+	case synced:
+		if !t.clockBadSince.IsZero() && wasOK {
+			log.Printf("[RELAY:GATE] clock synchronised again after %s, no scope was closed", now.Sub(t.clockBadSince).Round(time.Second))
+		}
+		t.clockBadSince = time.Time{}
+	case !t.clockSeen || !wasOK:
+	default:
+		if t.clockBadSince.IsZero() {
+			t.clockBadSince = now
+			log.Printf("[RELAY:GATE] WARNING clock not synchronised (adjtimex state %d, status %#x, maxerror %d µs, err %v): every scope closes in %s unless it recovers",
+				state, tx.Status, tx.Maxerror, err, clockGrace)
+		}
+		healthy = now.Sub(t.clockBadSince) < clockGrace
+	}
+	if healthy != wasOK || !t.clockSeen {
 		t.clockOK.Store(healthy)
 		t.clockSeen = true
 		if healthy {
 			log.Printf("[RELAY:GATE] clock healthy")
 		} else {
-			log.Printf("[RELAY:GATE] clock unhealthy (adjtimex state %d, maxerror %d µs, err %v): every scope closed", state, tx.Maxerror, err)
+			log.Printf("[RELAY:GATE] clock unhealthy (adjtimex state %d, status %#x, maxerror %d µs, err %v): every scope closed", state, tx.Status, tx.Maxerror, err)
 		}
 	}
 	t.evaluateLocked(now)
