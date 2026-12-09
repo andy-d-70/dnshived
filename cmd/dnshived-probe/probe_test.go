@@ -1494,3 +1494,56 @@ func TestLegitimateScopeServers_AcceptsScopeVIP(t *testing.T) {
 		t.Errorf("a foreign server was not flagged: %v", got)
 	}
 }
+
+func ownServerScopes() map[string]probeConfigResponse {
+	return map[string]probeConfigResponse{
+		"node-a": {NodeID: "node-a", Scopes: map[string]remoteScope{
+			"office": {NodeIP: "192.168.2.52/24", VIP: "192.168.2.254/24"},
+		}},
+		"node-b": {NodeID: "node-b", Scopes: map[string]remoteScope{
+			"office": {NodeIP: "192.168.2.51/24", VIP: "192.168.2.254/24"},
+		}},
+	}
+}
+
+func TestValidateDHCPAnswer_OwnServerAnswersAsVIPFromOwner(t *testing.T) {
+	tokens := map[string]tokenInfo{"office": {Owner: "node-a"}}
+	dhcpResult := dhcpprobe.Result{
+		Verdict: dhcpprobe.VerdictOK,
+		Servers: []string{"192.168.2.254"},
+		Offers: []dhcpprobe.Offer{{ServerID: net.ParseIP("192.168.2.254"), GIAddr: net.IPv4zero,
+			Source: net.ParseIP("192.168.2.52")}},
+	}
+	if valid, reason := validateDHCPAnswer("office", dhcpResult, ownServerScopes(), tokens); !valid {
+		t.Fatalf("own server answering for the token owner reported invalid: %s", reason)
+	}
+}
+
+func TestValidateDHCPAnswer_OwnServerOnTheOtherCoreIsInvalid(t *testing.T) {
+	tokens := map[string]tokenInfo{"office": {Owner: "node-a"}}
+	dhcpResult := dhcpprobe.Result{
+		Verdict: dhcpprobe.VerdictOK,
+		Servers: []string{"192.168.2.254"},
+		Offers: []dhcpprobe.Offer{{ServerID: net.ParseIP("192.168.2.254"), GIAddr: net.IPv4zero,
+			Source: net.ParseIP("192.168.2.51")}},
+	}
+	valid, reason := validateDHCPAnswer("office", dhcpResult, ownServerScopes(), tokens)
+	if valid {
+		t.Fatal("answer sent by a core that does not hold the token reported valid")
+	}
+	if !strings.Contains(reason, "from [192.168.2.51]") {
+		t.Errorf("reason does not name the sender: %s", reason)
+	}
+}
+
+func TestValidateDHCPAnswer_VIPWithoutSourceStaysUnproven(t *testing.T) {
+	tokens := map[string]tokenInfo{"office": {Owner: "node-a"}}
+	dhcpResult := dhcpprobe.Result{
+		Verdict: dhcpprobe.VerdictOK,
+		Servers: []string{"192.168.2.254"},
+		Offers:  []dhcpprobe.Offer{{ServerID: net.ParseIP("192.168.2.254"), GIAddr: net.IPv4zero}},
+	}
+	if valid, _ := validateDHCPAnswer("office", dhcpResult, ownServerScopes(), tokens); valid {
+		t.Fatal("VIP answer with unknown sender reported valid")
+	}
+}
