@@ -370,3 +370,70 @@ func TestManager_StopPersisting(t *testing.T) {
 		t.Errorf("dataDir = %q, dirty = %v; want no target and nothing pending", m.dataDir, m.dirty)
 	}
 }
+
+func requestAt(t *testing.T, m *Manager, psk []byte, scope, nodeID string, ts int64, nonce string) int {
+	t.Helper()
+	body, _ := json.Marshal(map[string]interface{}{
+		"scope": scope, "node_id": nodeID, "incarnation": 1,
+		"timestamp": ts, "nonce": nonce,
+		"hmac": signRequest(psk, scope, nodeID, 1, ts, nonce),
+	})
+	w := httptest.NewRecorder()
+	m.handleRequest(w, httptest.NewRequest(http.MethodPost, "/api/v1/token/request", bytes.NewReader(body)))
+	return w.Code
+}
+
+func TestHandleRequest_GrantsWithAnUnhealthyClock(t *testing.T) {
+	saved := clockHealthy
+	clockHealthy = func() bool { return false }
+	t.Cleanup(func() { clockHealthy = saved })
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+
+	if !requestGrant(t, m, psk, "rw-100", "core-1") {
+		t.Fatal("grant refused because this core's clock is unhealthy")
+	}
+	if !m.clockBad.Load() {
+		t.Error("unhealthy clock not recorded")
+	}
+	tok := m.tokens["rw-100"]
+	w := httptest.NewRecorder()
+	m.handleRenew(w, renewRequest(tok))
+	if w.Code != http.StatusOK {
+		t.Fatalf("renew refused with an unhealthy clock: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleRequest_TimestampWindow(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+	now := time.Now().Unix()
+	cases := []struct {
+		name   string
+		offset int64
+		want   int
+	}{
+		{"requester 30 s ahead", 30, http.StatusOK},
+		{"requester 30 s behind", -30, http.StatusOK},
+		{"requester at the limit", timestampWindow, http.StatusOK},
+		{"requester past the limit", timestampWindow + 2, http.StatusBadRequest},
+	}
+	for i, c := range cases {
+		scope := fmt.Sprintf("rw-%d", i)
+		if got := requestAt(t, m, psk, scope, "core-1", now+c.offset, "n-"+scope); got != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
+		}
+	}
+	if got := requestAt(t, m, psk, "rw-0", "core-1", now+30, "n-rw-0"); got != http.StatusBadRequest {
+		t.Errorf("replayed nonce: status %d, want %d", got, http.StatusBadRequest)
+	}
+}
+
+func TestNonceOutlivesTheTimestampWindow(t *testing.T) {
+	if nonceMaxAge < 2*timestampWindow {
+		t.Fatalf("nonceMaxAge %d s < 2 x timestampWindow %d s: a request stamped ahead could be replayed after its nonce is dropped",
+			nonceMaxAge, timestampWindow)
+	}
+}
