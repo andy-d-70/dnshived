@@ -20,14 +20,14 @@ import (
 )
 
 const (
-	// relayTimestampWindow bounds how stale a relay envelope's own timestamp
-	// may be — mirrors internal/arbiter's identical window for its
-	// witness-token protocol.
-	relayTimestampWindow = 5 // seconds
+	// relayTimestampWindow bounds how far a relay envelope's timestamp may
+	// differ from this node's clock (same window as internal/arbiter); wide
+	// so that clocks drifting apart do not stop config relays.
+	relayTimestampWindow = 60 // seconds
 
-	// nonceMaxAge is how long a seen relay nonce is remembered before its
-	// entry is dropped.
-	nonceMaxAge = 60 // seconds
+	// nonceMaxAge keeps a seen nonce for as long as its timestamp can be
+	// accepted from either side, so a replay is always caught.
+	nonceMaxAge = 2*relayTimestampWindow + 5 // seconds
 
 	// relayClientTimeout bounds a single peer relay call.
 	relayClientTimeout = 10 * time.Second

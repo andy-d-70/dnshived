@@ -8,7 +8,7 @@ import "time"
 // openTestGates authorizes every client interface of r for an hour, as the daemon would after a successful
 // authorize. Production relays start closed; the packet-path tests are about forwarding, so they open the gate first.
 func openTestGates(r *Relay) {
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	for _, cif := range r.clientIfaces {
 		if cif.gate == nil {
 			cif.gate = r.gates.scope(cif.name)
