@@ -66,9 +66,9 @@ func startProbeSocket(path string) *unixsock.Server {
 	}
 	lim := &probeLimiter{tokens: probeBurst, last: time.Now()}
 	relayIfaces := &relayInterfaces{path: relayConfigPath}
-	nets := func(iface string) ([]netip.Prefix, error) {
+	nets := func(iface string) (*net.Interface, []netip.Prefix, error) {
 		if !relayIfaces.has(iface) {
-			return nil, errors.New("not one of the relay's client interfaces")
+			return nil, nil, errors.New("not one of the relay's client interfaces")
 		}
 		return interfaceNets(iface)
 	}
@@ -143,7 +143,10 @@ func (l *probeLimiter) allow(now time.Time) bool {
 	return true
 }
 
-func handleProbeConn(conn net.Conn, lim *probeLimiter, nets func(string) ([]netip.Prefix, error)) {
+// netsFunc returns a relay client interface and its IPv4 networks.
+type netsFunc func(iface string) (*net.Interface, []netip.Prefix, error)
+
+func handleProbeConn(conn net.Conn, lim *probeLimiter, nets netsFunc) {
 	defer conn.Close()
 	var req addrprobe.Request
 	dec := json.NewDecoder(io.LimitReader(conn, addrprobe.MaxPacket))
@@ -151,59 +154,62 @@ func handleProbeConn(conn net.Conn, lim *probeLimiter, nets func(string) ([]neti
 	var rep addrprobe.Reply
 	if err := dec.Decode(&req); err != nil {
 		rep.Error = "invalid request"
-	} else if !lim.allow(time.Now()) {
+	} else if now := time.Now(); !lim.allow(now) {
 		rep.Error = "rate limited"
 	} else {
-		rep = probeAddress(req, nets, probeRunner)
+		rep = probeAddress(req, now, nets, probeRunner)
 	}
 	_ = json.NewEncoder(conn).Encode(rep)
 }
 
-var probeRunner = func(ctx context.Context, method, iface string, ip [4]byte) (bool, error) {
+type probeRun func(ctx context.Context, method string, ifi *net.Interface, ip [4]byte) (bool, error)
+
+var probeRunner probeRun = func(ctx context.Context, method string, ifi *net.Interface, ip [4]byte) (bool, error) {
 	if method == addrprobe.MethodARP {
-		return addrprobe.ARP(ctx, iface, ip)
+		return addrprobe.ARPOn(ctx, ifi, ip)
 	}
 	return addrprobe.RawICMP(ctx, ip)
 }
 
 // probeAddress checks the request and runs the probe. The address must be a host address inside one of the
-// interface's own IPv4 networks and not one of the interface's own addresses.
-func probeAddress(req addrprobe.Request, nets func(string) ([]netip.Prefix, error), run func(context.Context, string, string, [4]byte) (bool, error)) addrprobe.Reply {
+// interface's own IPv4 networks and not one of the interface's own addresses. The wait counts from received,
+// so the checks before the probe do not make the answer late.
+func probeAddress(req addrprobe.Request, received time.Time, nets netsFunc, run probeRun) addrprobe.Reply {
 	if req.Command != addrprobe.Command {
 		return addrprobe.Reply{Error: "unknown command"}
 	}
 	if req.Method != addrprobe.MethodARP && req.Method != addrprobe.MethodICMP {
 		return addrprobe.Reply{Error: "method must be arp or icmp"}
 	}
-	ip, err := checkProbeTarget(req.Iface, req.IP, nets)
+	wait := min(max(time.Duration(req.TimeoutMS)*time.Millisecond, addrprobe.MinWait), addrprobe.MaxWait)
+	ctx, cancel := context.WithDeadline(context.Background(), received.Add(wait))
+	defer cancel()
+	ifi, ip, err := checkProbeTarget(req.Iface, req.IP, nets)
 	if err != nil {
 		return addrprobe.Reply{Error: err.Error()}
 	}
-	wait := min(max(time.Duration(req.TimeoutMS)*time.Millisecond, addrprobe.MinWait), addrprobe.MaxWait)
-	ctx, cancel := context.WithTimeout(context.Background(), wait)
-	defer cancel()
-	inUse, err := run(ctx, req.Method, req.Iface, ip.As4())
+	inUse, err := run(ctx, req.Method, ifi, ip.As4())
 	if err != nil {
 		return addrprobe.Reply{Error: err.Error()}
 	}
 	return addrprobe.Reply{OK: true, InUse: inUse}
 }
 
-func checkProbeTarget(iface, addr string, nets func(string) ([]netip.Prefix, error)) (netip.Addr, error) {
+func checkProbeTarget(iface, addr string, nets netsFunc) (*net.Interface, netip.Addr, error) {
 	if !probeIfacePattern.MatchString(iface) {
-		return netip.Addr{}, errors.New("invalid interface name")
+		return nil, netip.Addr{}, errors.New("invalid interface name")
 	}
 	ip, err := netip.ParseAddr(addr)
 	if err != nil || !ip.Is4() {
-		return netip.Addr{}, errors.New("address must be IPv4")
+		return nil, netip.Addr{}, errors.New("address must be IPv4")
 	}
-	prefixes, err := nets(iface)
+	ifi, prefixes, err := nets(iface)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("interface %s: %w", iface, err)
+		return nil, netip.Addr{}, fmt.Errorf("interface %s: %w", iface, err)
 	}
 	for _, p := range prefixes {
 		if ip == p.Addr() {
-			return netip.Addr{}, errors.New("address is the interface's own")
+			return nil, netip.Addr{}, errors.New("address is the interface's own")
 		}
 	}
 	for _, p := range prefixes {
@@ -213,11 +219,11 @@ func checkProbeTarget(iface, addr string, nets func(string) ([]netip.Prefix, err
 		}
 		last := broadcastOf(n)
 		if ip == n.Addr() || ip == last {
-			return netip.Addr{}, errors.New("address is the network or broadcast address")
+			return nil, netip.Addr{}, errors.New("address is the network or broadcast address")
 		}
-		return ip, nil
+		return ifi, ip, nil
 	}
-	return netip.Addr{}, errors.New("address is not on the interface's networks")
+	return nil, netip.Addr{}, errors.New("address is not on the interface's networks")
 }
 
 func broadcastOf(n netip.Prefix) netip.Addr {
@@ -227,14 +233,14 @@ func broadcastOf(n netip.Prefix) netip.Addr {
 	return netip.AddrFrom4([4]byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)})
 }
 
-func interfaceNets(iface string) ([]netip.Prefix, error) {
+func interfaceNets(iface string) (*net.Interface, []netip.Prefix, error) {
 	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	addrs, err := ifi.Addrs()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var out []netip.Prefix
 	for _, a := range addrs {
@@ -244,5 +250,5 @@ func interfaceNets(iface string) ([]netip.Prefix, error) {
 			}
 		}
 	}
-	return out, nil
+	return ifi, out, nil
 }
