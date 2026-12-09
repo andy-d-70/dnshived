@@ -217,7 +217,8 @@ func TestClockHealthyRules(t *testing.T) {
 	}{
 		{"synchronised", 0, syscall.Timex{Maxerror: 1000}, true},
 		{"unsynced flag", 0, syscall.Timex{Status: clockUnsynced, Maxerror: 1000}, false},
-		{"maxerror over 2 s", 0, syscall.Timex{Maxerror: 2_000_001}, false},
+		{"maxerror over 2 s is not judged", 0, syscall.Timex{Maxerror: 2_000_500}, true},
+		{"maxerror at the kernel limit is not judged", 0, syscall.Timex{Maxerror: 16_000_000}, true},
 		{"TIME_ERROR state", clockStateError, syscall.Timex{Maxerror: 1000}, false},
 	}
 	for _, c := range cases {
@@ -277,5 +278,104 @@ func TestRelayUnitAllowsClockRead(t *testing.T) {
 	}
 	if !allowed {
 		t.Error("adjtimex is not allowed after the last SystemCallFilter deny line")
+	}
+}
+
+func clockGateTable(t *testing.T) *gateTable {
+	t.Helper()
+	silenceLog(t)
+	return newGateTable()
+}
+
+func TestClockCheckKeepsScopesOpenWhileTheErrorBoundGrows(t *testing.T) {
+	g := clockGateTable(t)
+	now := time.Now()
+	g.applyClock(now, 0, syscall.Timex{Maxerror: 1000}, nil)
+	for i := 1; i <= 4000; i += 400 {
+		g.applyClock(now.Add(time.Duration(i)*time.Second), 0, syscall.Timex{Maxerror: 500 * int64(i)}, nil)
+		if !g.clockOK.Load() {
+			t.Fatalf("clock closed at maxerror %d µs with the kernel reporting it synchronised", 500*i)
+		}
+	}
+	if got := g.clockMaxErr.Load(); got != 500*3601 {
+		t.Fatalf("status maxerror %d, want the last reported bound", got)
+	}
+}
+
+func TestClockCheckGraceBeforeClosing(t *testing.T) {
+	g := clockGateTable(t)
+	now := time.Now()
+	unsynced := syscall.Timex{Status: clockUnsynced}
+	g.applyClock(now, 0, syscall.Timex{}, nil)
+	if !g.clockOK.Load() {
+		t.Fatal("synchronised clock not healthy")
+	}
+	g.applyClock(now.Add(time.Second), clockStateError, unsynced, nil)
+	g.applyClock(now.Add(clockGrace-time.Second), clockStateError, unsynced, nil)
+	if !g.clockOK.Load() {
+		t.Fatal("closed before the grace ran out")
+	}
+	g.applyClock(now.Add(clockGrace+time.Second), clockStateError, unsynced, nil)
+	if g.clockOK.Load() {
+		t.Fatal("still open after the grace")
+	}
+	g.applyClock(now.Add(clockGrace+2*time.Second), 0, syscall.Timex{}, nil)
+	if !g.clockOK.Load() {
+		t.Fatal("did not reopen when the kernel reported synchronised")
+	}
+}
+
+func TestClockCheckRecoveryInsideTheGraceRestartsIt(t *testing.T) {
+	g := clockGateTable(t)
+	now := time.Now()
+	unsynced := syscall.Timex{Status: clockUnsynced}
+	g.applyClock(now, 0, syscall.Timex{}, nil)
+	g.applyClock(now.Add(time.Second), clockStateError, unsynced, nil)
+	g.applyClock(now.Add(5*time.Second), 0, syscall.Timex{}, nil)
+	g.applyClock(now.Add(20*time.Second), clockStateError, unsynced, nil)
+	g.applyClock(now.Add(20*time.Second+clockGrace-time.Second), clockStateError, unsynced, nil)
+	if !g.clockOK.Load() {
+		t.Fatal("an earlier episode counted towards the new one")
+	}
+}
+
+func TestClockCheckStartsClosedWhenUnsynchronised(t *testing.T) {
+	g := clockGateTable(t)
+	g.applyClock(time.Now(), clockStateError, syscall.Timex{Status: clockUnsynced}, nil)
+	if g.clockOK.Load() {
+		t.Fatal("started open on an unsynchronised clock")
+	}
+	g.applyClock(time.Now(), 0, syscall.Timex{}, syscall.EPERM)
+	if g.clockOK.Load() {
+		t.Fatal("an adjtimex error counted as healthy")
+	}
+}
+
+func TestClosedGateStaysClosedWhileUnsynchronised(t *testing.T) {
+	g := clockGateTable(t)
+	now := time.Now()
+	unsynced := syscall.Timex{Status: clockUnsynced}
+	g.applyClock(now, 0, syscall.Timex{}, nil)
+	g.applyClock(now.Add(time.Second), clockStateError, unsynced, nil)
+	g.applyClock(now.Add(clockGrace+2*time.Second), clockStateError, unsynced, nil)
+	g.applyClock(now.Add(clockGrace+3*time.Second), clockStateError, unsynced, nil)
+	if g.clockOK.Load() {
+		t.Fatal("reopened while the kernel still reports the clock unsynchronised")
+	}
+}
+
+func TestAuthorizeRefusesTokensFromAnArbiterAheadOfTheRelayClock(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	r.gates.clockOK.Store(true)
+	toks := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", now.Add(4*time.Second), now.Add(19*time.Second)),
+		signedToken(t, "office", "core-1", "b", now.Add(4*time.Second), now.Add(19*time.Second)),
+	}
+	if _, err := r.gates.authorize("office", toks, 7, 0, "test", now); err == nil || !strings.Contains(err.Error(), "granted in the future") {
+		t.Fatalf("got %v, want a refusal naming the clock", err)
+	}
+	if r.gates.allows(r.clientIfaces[0].gate, now) {
+		t.Fatal("scope open on tokens granted in the relay's future")
 	}
 }
