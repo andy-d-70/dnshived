@@ -39,6 +39,18 @@ gotchas).
   `dnshived-preflight` runs at install time and reports anything
   missing, and stops a conflicting `dnsmasq.service`.
 
+**Time synchronisation (required on every core and probe host):**
+- Run chrony (recommended) or ntpd/ntpsec with at least three time
+  sources. The cores compare times with each other: DHCP lease times,
+  the permissions the cores grant each other to serve a scope, the logs
+  and the audit log.
+- systemd-timesyncd is not enough: it follows a single server and checks
+  it at most every 34 minutes.
+- Debian/Ubuntu: `apt install chrony` (it replaces systemd-timesyncd).
+  CentOS Stream and Rocky Linux run chrony by default.
+- Check with `chronyc tracking` (`Leap status : Normal`) or
+  `timedatectl` (`System clock synchronized: yes`).
+
 ## Get the source
 
 ```sh
