@@ -69,6 +69,7 @@ func fetchProbeConfig(n ClusterNode, token string) (probeConfigResponse, error) 
 
 type remoteStatus struct {
 	ConfiguredScopes []string `json:"configured_scopes"`
+	DisabledScopes   []string `json:"disabled_scopes"`
 	Serving          []string `json:"serving"`
 }
 

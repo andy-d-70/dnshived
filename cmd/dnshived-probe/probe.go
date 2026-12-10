@@ -721,6 +721,15 @@ func clusterConvergence(cfg *ProbeConfig) (converged bool, served, total int) {
 			servingSet[s] = true
 		}
 	}
+	for _, r := range results {
+		if r.err != nil {
+			continue
+		}
+		// A disabled scope is never served, so it must not be waited for.
+		for _, s := range r.resp.DisabledScopes {
+			delete(configuredSet, s)
+		}
+	}
 	total = len(configuredSet)
 	for s := range configuredSet {
 		if servingSet[s] {
