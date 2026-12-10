@@ -203,6 +203,19 @@ the activation state, the list and the relay reports. The web interface gains
 `/config/access`, `/config/access/hosts`, `/config/access/report` and
 `POST /config/access/save`.
 
+Additions in 0.9.8.11 (new, same rules; a node on an older version ignores the optional
+keys and answers 404 on the new routes). Daemon API: `GET /api/v1/dhcp/cutover/{scope}`,
+`POST /api/v1/leases/{scope}/ping`, `POST /api/v1/token/release`, `POST /api/v1/reach-targets`,
+`GET /api/v1/journal/docs/{name}` and `POST .../changes`, `POST /api/v1/pending/stage` and
+`/commit`, `GET`/`POST /api/v1/dnsstore/{status,hosts,records,commit,settings,import}` and
+`/api/v1/migration/check`. Between nodes only: `/internal/audit/{hashes,ids,fetch,push}` and the
+journal and lease propose routes. Config keys: `parked_note` (parked scopes), `dhcp_local_server`
+(scope), `lease_time` (reservation), `disabled` (domain record), `reach_targets` and
+`scope_start_batch` (cluster). `dnsrelay.json` gains `interface_rate_limit`/`_burst`,
+`forward_rate_limit`/`_burst`, `table_file` and `feed_socket`; its `stats.json` gains `queries`,
+`dropped`, `rate_limited` and `forward_limited`. The relay's gate status gains
+`clock_maxerror_us` and `clock_unsynced_since`; the clock state no longer closes any scope.
+
 **Contract break, 0.9.8.1:** dry-run was removed. `dry_run` is gone
 from `/api/v1/status` and `/api/v1/agent` and from cluster.json (the
 daemon strips an existing key on startup and serves). `psk` is
