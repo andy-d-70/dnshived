@@ -111,7 +111,7 @@ func (t *gateTable) setPSK(psk []byte) {
 	t.psk = psk
 }
 
-// authorize verifies tokens for scope and opens its gate until the earliest counted expiry minus the margin.
+// authorize verifies tokens for scope and opens its gate until gate.Authorize's deadline, shortened by the clock lag.
 func (t *gateTable) authorize(scope string, tokens []json.RawMessage, incarnation uint64, requested int, daemonReason string, now time.Time) (time.Time, error) {
 	toks := make([]arbiter.Token, 0, len(tokens))
 	for _, raw := range tokens {

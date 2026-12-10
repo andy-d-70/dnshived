@@ -74,7 +74,7 @@ func (c *Client) SetPSK(psk string) error {
 	return err
 }
 
-// Authorize opens scope on the relay until the tokens' earliest expiry minus the relay's margin. It returns the
+// Authorize opens scope on the relay until a quorum of the tokens' expiries has passed, minus the relay's margin. It returns the
 // deadline the relay set. A quorum above 0 lowers the number of distinct arbiters the relay requires (never below 1,
 // never above its configured majority); reason is logged by the relay.
 func (c *Client) Authorize(scope string, incarnation uint64, tokens []json.RawMessage, quorum int, reason string) (string, error) {
