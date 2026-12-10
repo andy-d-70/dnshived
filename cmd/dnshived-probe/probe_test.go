@@ -1547,3 +1547,15 @@ func TestValidateDHCPAnswer_VIPWithoutSourceStaysUnproven(t *testing.T) {
 		t.Fatal("VIP answer with unknown sender reported valid")
 	}
 }
+
+func TestClusterConvergence_DisabledScopesAreNotWaitedFor(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(remoteStatus{ConfiguredScopes: []string{"rw-100", "rw-101"}, DisabledScopes: []string{"rw-101"}, Serving: []string{"rw-100"}})
+	}))
+	defer srv.Close()
+	cfg := &ProbeConfig{ClusterNodes: []ClusterNode{{Name: "core-1", Addr: strings.TrimPrefix(srv.URL, "http://")}}}
+	converged, served, total := clusterConvergence(cfg)
+	if !converged || served != 1 || total != 1 {
+		t.Fatalf("converged %v served %d total %d, want true 1 1", converged, served, total)
+	}
+}
