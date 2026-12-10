@@ -17,6 +17,7 @@
 
 **Fixed**
 
+- Probe host: after a restart the probe waited up to five minutes before it started checking when the cluster has disabled scopes, because it waited for them to be served.
 - The domain editor marks existing wildcard records as "not answered".
 - With the configuration journal on, automated backups could not be enabled: the change was refused as "backup_password is empty" although a password was entered.
 - DHCP relay: the address check before an offer (ARP through the privileged helper) no longer times out on every offer. The helper looked up the interface twice before it started to wait, and its ARP wait could run up to 50 ms past the deadline, so its answer arrived after the relay had given up and every offer went out unchecked. The wait now starts when the request arrives, the interface is looked up once, the wait ends on time, and the warning about failed checks says how many failed since the last one.
