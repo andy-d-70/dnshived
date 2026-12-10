@@ -138,7 +138,6 @@ func (t *gateTable) authorize(scope string, tokens []json.RawMessage, incarnatio
 		return time.Time{}, fmt.Errorf("unknown scope %q", scope)
 	}
 
-	t.warnSkewLocked(scope, toks, now)
 	res, err := gate.Authorize(toks, t.psk, scope, t.nodeID, incarnation, t.coreCount/2+1, requested, now)
 	if err != nil {
 		log.Printf("[RELAY:GATE] authorize scope %s rejected: %v (daemon reason: %s)", scope, err, daemonReason)
@@ -147,6 +146,7 @@ func (t *gateTable) authorize(scope string, tokens []json.RawMessage, incarnatio
 	if res.Lowered {
 		log.Printf("[RELAY:GATE] quorum lowered to %d for scope %s (daemon reason: %s)", requested, scope, daemonReason)
 	}
+	t.warnSkewLocked(scope, toks, now)
 	g.deadline.Store(res.Deadline.UnixNano())
 	g.reason = fmt.Sprintf("authorized by %d arbiter(s)", res.Arbiters)
 	t.evaluateLocked(now)
@@ -237,16 +237,20 @@ func (t *gateTable) applyClock(now time.Time, state int, tx syscall.Timex, err e
 	t.evaluateLocked(now)
 }
 
-// warnSkewLocked reports a token granted ahead of the relay's clock, at most once per skewWarnInterval. Caller holds t.mu.
+// warnSkewLocked reports a signed token granted ahead of the relay's clock, at most once per skewWarnInterval.
+// Caller holds t.mu.
 func (t *gateTable) warnSkewLocked(scope string, toks []arbiter.Token, now time.Time) {
-	var ahead time.Duration
-	arb := ""
+	if now.Sub(t.lastSkewWarn) < skewWarnInterval {
+		return
+	}
+	ahead := skewWarnAhead
+	arb, found := "", false
 	for _, tok := range toks {
-		if d := tok.GrantedAt.Sub(now); d > ahead {
-			ahead, arb = d, tok.Arbiter
+		if d := tok.GrantedAt.Sub(now); d > ahead && tok.Verify(t.psk) {
+			ahead, arb, found = d, tok.Arbiter, true
 		}
 	}
-	if ahead <= skewWarnAhead || now.Sub(t.lastSkewWarn) < skewWarnInterval {
+	if !found {
 		return
 	}
 	t.lastSkewWarn = now
