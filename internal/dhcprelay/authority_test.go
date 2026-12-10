@@ -339,3 +339,16 @@ func TestAuthorizeOpensOnTokensGrantedAheadOfTheRelayClock(t *testing.T) {
 		t.Error("clock behind the arbiters not reported")
 	}
 }
+
+func TestSkewWarningIgnoresUnsignedTokens(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	forged := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7, GrantedAt: now.Add(30 * time.Second),
+		ExpiresAt: now.Add(45 * time.Second), Arbiter: "x"}
+	r.gates.mu.Lock()
+	r.gates.warnSkewLocked("office", []arbiter.Token{forged}, now)
+	r.gates.mu.Unlock()
+	if !r.gates.lastSkewWarn.IsZero() {
+		t.Error("an unsigned token was reported as clock skew")
+	}
+}

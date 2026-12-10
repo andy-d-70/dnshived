@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -410,6 +411,7 @@ func TestHandleRequest_TimestampWindow(t *testing.T) {
 	m := New(psk, func() bool { return true }, t.TempDir())
 	m.grantsPausedUntil = time.Now().Add(-time.Second)
 	now := time.Now().Unix()
+	m.started = now - nonceMaxAge
 	cases := []struct {
 		name   string
 		offset int64
@@ -435,5 +437,38 @@ func TestNonceOutlivesTheTimestampWindow(t *testing.T) {
 	if nonceMaxAge < 2*timestampWindow {
 		t.Fatalf("nonceMaxAge %d s < 2 x timestampWindow %d s: a request stamped ahead could be replayed after its nonce is dropped",
 			nonceMaxAge, timestampWindow)
+	}
+}
+
+func TestHandleRequest_RefusesRequestsSignedBeforeStart(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+	now := time.Now().Unix()
+	m.started = now - 20
+
+	if got := requestAt(t, m, psk, "rw-1", "core-1", now-30, "n-old"); got != http.StatusBadRequest {
+		t.Errorf("request signed before the restart: status %d, want %d", got, http.StatusBadRequest)
+	}
+	if got := requestAt(t, m, psk, "rw-2", "core-1", now-10, "n-new"); got != http.StatusOK {
+		t.Errorf("request signed after the start: status %d, want %d", got, http.StatusOK)
+	}
+	m.started = now - nonceMaxAge
+	if got := requestAt(t, m, psk, "rw-3", "core-1", now-30, "n-late"); got != http.StatusOK {
+		t.Errorf("request from a peer 30 s behind, long after the start: status %d, want %d", got, http.StatusOK)
+	}
+}
+
+func TestHandleRenew_RefusesRequestsSignedBeforeStart(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.started = time.Now().Unix() + 5
+	tok := &Token{Scope: "rw-100", Owner: "core-2", Incarnation: 1, GrantedAt: time.Now(), ExpiresAt: time.Now().Add(tokenTTL), Arbiter: "a"}
+	tok.Signature = tok.Sign(psk)
+	m.tokens["rw-100"] = tok
+	w := httptest.NewRecorder()
+	m.handleRenew(w, renewRequest(tok))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "signed before restart") {
+		t.Fatalf("renew signed before the start: status %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body.String())
 	}
 }
