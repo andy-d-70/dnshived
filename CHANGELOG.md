@@ -1,6 +1,6 @@
 # dnshived Changelog
 
-## 0.9.8.11 — in development
+## 0.9.8.11 — released
 
 **Fixed**
 
