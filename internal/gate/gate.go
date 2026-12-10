@@ -8,12 +8,13 @@ package gate
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"dnshived/internal/arbiter"
 )
 
-// DeadlineMargin is subtracted from the earliest expiry of the counted tokens.
+// DeadlineMargin is subtracted from the expiry that still leaves a quorum of counted arbiters.
 const DeadlineMargin = 3 * time.Second
 
 // MaxAhead is how far in the future a token's expiry may be.
@@ -72,7 +73,9 @@ type Result struct {
 }
 
 // Authorize verifies every token, counts distinct non-empty arbiters among the valid ones, and sets the deadline
-// from the earliest expiry among the counted tokens minus DeadlineMargin. A token that fails any check is
+// from the latest time a quorum of the counted arbiters still holds a grant (with a quorum of 2: the second-latest
+// arbiter expiry) minus DeadlineMargin; until then no other owner can gather a quorum. An arbiter's own expiry is the
+// earliest of its tokens. A token that fails any check is
 // ignored and reported in the error only if the quorum is not reached.
 func Authorize(tokens []arbiter.Token, psk []byte, scope, owner string, incarnation uint64, configured, requested int, now time.Time) (Result, error) {
 	required, lowered, err := RequiredQuorum(configured, requested)
@@ -101,11 +104,11 @@ func Authorize(tokens []arbiter.Token, psk []byte, scope, owner string, incarnat
 		}
 		return Result{}, &CheckError{Reason: "quorum"}
 	}
-	var earliest time.Time
+	expiries := make([]time.Time, 0, len(distinct))
 	for _, exp := range distinct {
-		if earliest.IsZero() || exp.Before(earliest) {
-			earliest = exp
-		}
+		expiries = append(expiries, exp)
 	}
-	return Result{Deadline: earliest.Add(-DeadlineMargin), Arbiters: len(distinct), Lowered: lowered}, nil
+	slices.SortFunc(expiries, func(x, y time.Time) int { return y.Compare(x) })
+	held := expiries[required-1]
+	return Result{Deadline: held.Add(-DeadlineMargin), Arbiters: len(distinct), Lowered: lowered}, nil
 }
