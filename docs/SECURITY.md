@@ -96,6 +96,9 @@ tokens, because they carry their own authentication:
   PSK-HMAC with nonce and timestamp window.
 - `/api/v1/coord/config/relay`: coordination-plane relay, PSK-HMAC with
   nonce and timestamp window.
+  Both accept timestamps up to 60 s apart; seen nonces are kept in
+  memory, so for about two minutes after a start a request signed before
+  it is refused.
 - `/api/v1/leasesync`, `/fingerprint`, `/snapshot`: peer lease sync.
 
 Ping, the witness endpoints and lease sync also only accept callers
