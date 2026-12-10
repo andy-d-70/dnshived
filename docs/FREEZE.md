@@ -261,9 +261,12 @@ Because Tiers 1–2 are fixed, one routine works for every version:
 
 State and config survive upgrades; only the binaries change.
 
-Stopping `dnshived` closes every DHCP gate it holds (`ExecStopPost`), so
-upgrading the node that currently owns a scope gives that scope a
-bounded gap (~15-20 s) until the new process earns STABLE again.
+Stopping `dnshived` leaves the DHCP gates open until their permission
+runs out (about 12 s; until 0.9.8.12 the unit closed them at once). An
+upgrade also restarts the relay, whose gates start closed, so upgrading
+the node that currently owns a scope still gives that scope a bounded
+gap (~15-20 s) until the new process earns STABLE again; a plain daemon
+restart within the permission's lifetime does not.
 
 Upgrade every node, including probe hosts, in one window. Do not roll
 the upgrade one node at a time: a node on this release refuses the

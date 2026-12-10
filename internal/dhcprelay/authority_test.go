@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dnshived/internal/arbiter"
+	"dnshived/internal/gate"
 )
 
 const testPSK = "test-psk-not-secret"
@@ -340,15 +341,87 @@ func TestAuthorizeOpensOnTokensGrantedAheadOfTheRelayClock(t *testing.T) {
 	}
 }
 
-func TestSkewWarningIgnoresUnsignedTokens(t *testing.T) {
+func TestDeadlineShortenedByClockLag(t *testing.T) {
 	r := gateRelay(t, t.TempDir())
 	now := time.Now()
-	forged := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7, GrantedAt: now.Add(30 * time.Second),
-		ExpiresAt: now.Add(45 * time.Second), Arbiter: "x"}
-	r.gates.mu.Lock()
-	r.gates.warnSkewLocked("office", []arbiter.Token{forged}, now)
-	r.gates.mu.Unlock()
+	toks := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", now.Add(4*time.Second), now.Add(19*time.Second)),
+		signedToken(t, "office", "core-1", "b", now.Add(4*time.Second), now.Add(19*time.Second)),
+	}
+	dl, err := r.gates.authorize("office", toks, 7, 0, "test", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := now.Add(19*time.Second - gate.DeadlineMargin - 4*time.Second); !dl.Equal(want) {
+		t.Fatalf("deadline %s, want %s (expiry - margin - lag)", dl.Sub(now), want.Sub(now))
+	}
+
+	later := now.Add(5 * time.Second)
+	old := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", later, later.Add(15*time.Second)),
+		signedToken(t, "office", "core-1", "b", later, later.Add(15*time.Second)),
+	}
+	dl, err = r.gates.authorize("office", old, 7, 0, "test", later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := later.Add(15*time.Second - gate.DeadlineMargin - 4*time.Second); !dl.Equal(want) {
+		t.Fatalf("lag not remembered: deadline %s, want %s", dl.Sub(later), want.Sub(later))
+	}
+
+	muchLater := now.Add(lagWindow + 6*time.Second)
+	fresh := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", muchLater, muchLater.Add(15*time.Second)),
+		signedToken(t, "office", "core-1", "b", muchLater, muchLater.Add(15*time.Second)),
+	}
+	dl, err = r.gates.authorize("office", fresh, 7, 0, "test", muchLater)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := muchLater.Add(15*time.Second - gate.DeadlineMargin); !dl.Equal(want) {
+		t.Fatalf("lag kept past the window: deadline %s, want %s", dl.Sub(muchLater), want.Sub(muchLater))
+	}
+}
+
+func TestUnsignedTokenDoesNotCountAsClockLag(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	forged, err := json.Marshal(arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7, GrantedAt: now.Add(30 * time.Second),
+		ExpiresAt: now.Add(45 * time.Second), Arbiter: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	toks := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", now, now.Add(15*time.Second)),
+		signedToken(t, "office", "core-1", "b", now, now.Add(15*time.Second)),
+		forged,
+	}
+	dl, err := r.gates.authorize("office", toks, 7, 0, "test", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := now.Add(15*time.Second - gate.DeadlineMargin); !dl.Equal(want) {
+		t.Fatalf("deadline %s, want %s: an unsigned token moved it", dl.Sub(now), want.Sub(now))
+	}
 	if !r.gates.lastSkewWarn.IsZero() {
 		t.Error("an unsigned token was reported as clock skew")
+	}
+}
+
+func TestLagLargerThanThePermissionRefuses(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	r.gates.mu.Lock()
+	r.gates.lag, r.gates.lagAt = 20*time.Second, now
+	r.gates.mu.Unlock()
+	toks := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", now, now.Add(15*time.Second)),
+		signedToken(t, "office", "core-1", "b", now, now.Add(15*time.Second)),
+	}
+	if _, err := r.gates.authorize("office", toks, 7, 0, "test", now); err == nil {
+		t.Fatal("opened although the permission is over by this core's clock")
+	}
+	if r.gates.allows(r.clientIfaces[0].gate, now) {
+		t.Fatal("scope open")
 	}
 }

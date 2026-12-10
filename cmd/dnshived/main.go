@@ -190,7 +190,7 @@ func main() {
 	printConfig := flag.Bool("print-config", false, "print the configuration as one JSON document and exit, whatever the storage format (single file or split directory); root or the dnshived user")
 	configFormat := flag.String("config-format", "auto", "how the configuration is stored: auto and split keep it as a manifest plus one part per domain and scope (a single cluster.json is migrated at start, keeping a copy as cluster.json.pre-split); single keeps one cluster.json (a split directory is turned back at start)")
 	emergencyCloseGates := flag.Bool("emergency-close-gates", false,
-		"close every configured scope's DHCP gate and exit — for ExecStopPost, not for manual use")
+		"close every DHCP gate on this node's relay at once and exit (otherwise each gate closes when its permission runs out)")
 	bootstrapAddr := flag.String("bootstrap-addr", ":80",
 		"plain-HTTP listen address for bootstrap mode — only used when no config file "+
 			"exists yet. Port 80 (not 9443, the real API's own port once configured) is "+

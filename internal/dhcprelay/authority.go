@@ -28,6 +28,9 @@ const (
 	// behind the arbiter's. It is reported, never refused: a clock error must not stop serving.
 	skewWarnAhead    = time.Second
 	skewWarnInterval = time.Minute
+
+	// lagWindow is how long a measured clock lag is kept; fresh grants arrive every few seconds.
+	lagWindow = 20 * time.Second
 )
 
 // scopeGate is one scope's authority. deadline is unix nanoseconds, 0 when closed; the packet path reads it
@@ -50,9 +53,12 @@ type gateTable struct {
 	// The clock state is reported in the status and the log only; no gate depends on it.
 	clockSynced   atomic.Bool
 	clockSeen     bool
-	clockMaxErr   atomic.Int64 // µs, the kernel's last reported bound
-	clockBadSince time.Time    // when the kernel first reported the clock unsynchronised; guarded by mu
-	lastSkewWarn  time.Time    // guarded by mu
+	clockMaxErr   atomic.Int64  // µs, the kernel's last reported bound
+	clockBadSince time.Time     // when the kernel first reported the clock unsynchronised; guarded by mu
+	lastSkewWarn  time.Time     // guarded by mu
+	lag           time.Duration // guarded by mu
+	lagAt         time.Time     // guarded by mu
+	lagNow        atomic.Int64  // lag in ns, for the status
 }
 
 func newGateTable() *gateTable {
@@ -146,11 +152,35 @@ func (t *gateTable) authorize(scope string, tokens []json.RawMessage, incarnatio
 	if res.Lowered {
 		log.Printf("[RELAY:GATE] quorum lowered to %d for scope %s (daemon reason: %s)", requested, scope, daemonReason)
 	}
-	t.warnSkewLocked(scope, toks, now)
-	g.deadline.Store(res.Deadline.UnixNano())
+	lag := t.lagLocked(res.Ahead, now)
+	deadline := res.Deadline.Add(-lag)
+	if !deadline.After(now) {
+		log.Printf("[RELAY:GATE] authorize scope %s rejected: this core's clock runs about %s behind arbiter %s, so the permission is already over (daemon reason: %s)",
+			scope, lag.Round(100*time.Millisecond), res.AheadArbiter, daemonReason)
+		return time.Time{}, &gate.CheckError{Reason: "expired"}
+	}
+	t.warnSkewLocked(scope, res, now)
+	g.deadline.Store(deadline.UnixNano())
 	g.reason = fmt.Sprintf("authorized by %d arbiter(s)", res.Arbiters)
+	if lag > 0 {
+		g.reason += fmt.Sprintf(", %s earlier for this core's clock lag", lag.Round(time.Millisecond))
+	}
 	t.evaluateLocked(now)
-	return res.Deadline, nil
+	return deadline, nil
+}
+
+// lagLocked returns how far this core's clock runs behind the arbiters: the largest lag seen in the last lagWindow,
+// ahead included. A gate closes that much earlier, so it never stays open past the arbiters' own expiry, even when
+// no daemon is left to close it. Caller holds t.mu.
+func (t *gateTable) lagLocked(ahead time.Duration, now time.Time) time.Duration {
+	if now.Sub(t.lagAt) > lagWindow {
+		t.lag = 0
+	}
+	if ahead > 0 && ahead >= t.lag {
+		t.lag, t.lagAt = ahead, now
+	}
+	t.lagNow.Store(int64(t.lag))
+	return t.lag
 }
 
 func parseToken(raw json.RawMessage) (arbiter.Token, error) {
@@ -237,25 +267,15 @@ func (t *gateTable) applyClock(now time.Time, state int, tx syscall.Timex, err e
 	t.evaluateLocked(now)
 }
 
-// warnSkewLocked reports a signed token granted ahead of the relay's clock, at most once per skewWarnInterval.
+// warnSkewLocked reports a counted token granted ahead of the relay's clock, at most once per skewWarnInterval.
 // Caller holds t.mu.
-func (t *gateTable) warnSkewLocked(scope string, toks []arbiter.Token, now time.Time) {
-	if now.Sub(t.lastSkewWarn) < skewWarnInterval {
-		return
-	}
-	ahead := skewWarnAhead
-	arb, found := "", false
-	for _, tok := range toks {
-		if d := tok.GrantedAt.Sub(now); d > ahead && tok.Verify(t.psk) {
-			ahead, arb, found = d, tok.Arbiter, true
-		}
-	}
-	if !found {
+func (t *gateTable) warnSkewLocked(scope string, res gate.Result, now time.Time) {
+	if res.Ahead <= skewWarnAhead || now.Sub(t.lastSkewWarn) < skewWarnInterval {
 		return
 	}
 	t.lastSkewWarn = now
-	log.Printf("[RELAY:GATE] WARNING this core's clock runs about %s behind arbiter %s (token for scope %s granted in the future); serving continues, check the time service",
-		ahead.Round(100*time.Millisecond), arb, scope)
+	log.Printf("[RELAY:GATE] WARNING this core's clock runs about %s behind arbiter %s (token for scope %s granted in the future); gates close that much earlier, serving continues, check the time service",
+		res.Ahead.Round(100*time.Millisecond), res.AheadArbiter, scope)
 }
 
 // evaluateLocked closes gates whose deadline has passed and writes the track file on every change. Caller holds t.mu.
