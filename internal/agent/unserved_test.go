@@ -106,3 +106,43 @@ func TestTrackUnserved_GapFromThisNodesStartIsNotAHandover(t *testing.T) {
 		t.Fatalf("a gap that began before this node looked must not be logged as a handover: %q", buf.String())
 	}
 }
+
+func TestTrackUnserved_HeldGrantCoversARestartingOwnerButNotForever(t *testing.T) {
+	var buf bytes.Buffer
+	w, f := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(w); log.SetFlags(f) })
+
+	a := &Agent{role: "core-1", unserved: make(map[string]*unservedState), unservedKnown: map[string]bool{"office": true},
+		lastServed: make(map[string]time.Time)}
+	start := time.Unix(1_800_000_000, 0)
+	served := ReconcileInputs{ServedBy: map[string]string{"office": "core-2"}}
+	quiet := ReconcileInputs{Granted: map[string]bool{"office": true}}
+
+	a.trackUnserved("office", false, "x", served, start)
+	a.trackUnserved("office", false, "x", quiet, start.Add(5*time.Second))
+	a.trackUnserved("office", false, "x", quiet, start.Add(15*time.Second))
+	a.trackUnserved("office", false, "x", served, start.Add(18*time.Second))
+	if buf.Len() != 0 || len(a.unserved) != 0 {
+		t.Fatalf("a restart covered by a held grant was reported: %q", buf.String())
+	}
+
+	// An owner that keeps renewing but never serves is still reported.
+	a.trackUnserved("office", false, "x", quiet, start.Add(39*time.Second))
+	a.trackUnserved("office", false, "x", quiet, start.Add(70*time.Second))
+	if !strings.Contains(buf.String(), "WARNING scope office") {
+		t.Fatalf("grant held past the grace hid a real outage: %q", buf.String())
+	}
+}
+
+func TestTrackUnserved_NoGrantMeansTheGapStartsAtOnce(t *testing.T) {
+	a := &Agent{role: "core-1", unserved: make(map[string]*unservedState), unservedKnown: map[string]bool{"office": true},
+		lastServed: make(map[string]time.Time)}
+	start := time.Unix(1_800_000_000, 0)
+	a.trackUnserved("office", false, "x", ReconcileInputs{ServedBy: map[string]string{"office": "core-2"}}, start)
+	a.trackUnserved("office", false, "x", ReconcileInputs{}, start.Add(time.Second))
+	if len(a.unserved) != 1 {
+		t.Fatal("no gap started without a grant")
+	}
+}

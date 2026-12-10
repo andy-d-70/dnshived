@@ -757,6 +757,7 @@ func main() {
 		arbiterMgr.SetTrustedHosts(trustedHostsWithFallback)
 		arbiterMgr.SetNodeID(self.NodeID)
 		arbiterMgr.AddRoutes(mux)
+		rl.grants.Store(arbiterMgr)
 		persistStoppers = append(persistStoppers, arbiterMgr.StopPersisting)
 	}
 
@@ -1669,6 +1670,15 @@ type reconcileLoop struct {
 	hash, hashV2 string
 	lastHoldKey  string
 	seedDone     bool
+
+	grants atomic.Pointer[arbiter.Manager] // set once the token manager exists
+}
+
+func (rl *reconcileLoop) grantedScopes() map[string]bool {
+	if mgr := rl.grants.Load(); mgr != nil {
+		return mgr.GrantedScopes()
+	}
+	return nil
 }
 
 // configHashes returns cur's two content hashes, recomputed only when the live
@@ -1788,6 +1798,7 @@ func (rl *reconcileLoop) once(reason string) {
 
 		DesiredOwners: desiredOwners,
 		ServedBy:      observedServing,
+		Granted:       rl.grantedScopes(),
 
 		MembershipHold: memberHold,
 		StartHold:      startHold,
