@@ -63,17 +63,19 @@ old PSK cannot be recovered, and a new cluster gets a new one.
 ## Daemon killed or crashed, host still up
 
 **What happens:** the network plane (VLAN interfaces, relays,
-keepalived) keeps running without the daemon. `ExecStopPost` closes
-the node's DHCP gates on the way out, also on a crash. On restart the
+keepalived) keeps running without the daemon. The relay keeps answering
+DHCP until each scope's permission runs out (about 12 s, earlier if this
+core's clock runs behind the others); a daemon back by then renews it
+and the scope never stops answering, otherwise the scope closes and
+moves as usual. On restart the
 daemon finds the plane in place and only confirms it; anything
 disturbed while it was down is detected and rebuilt by the plane-health
 check within seconds (`AGENT:DRIFT`, then `AGENT:HEALED` in the event
 log).
 
-**No action needed.** To force-kill and keep the gate safety net, use
-`systemctl kill --kill-who=main -s KILL dnshived`, not a plain
-`systemctl kill -s KILL` (see `docs/DESIGN_DECISIONS.md`, "A stopped
-daemon closes its gates").
+**No action needed.** To stop DHCP on this node at once, run
+`dnshived --emergency-close-gates` as root (see `docs/DESIGN_DECISIONS.md`,
+"A stopped daemon's gates run out by themselves").
 
 ## Total node death (power loss, kernel panic)
 

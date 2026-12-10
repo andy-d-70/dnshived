@@ -45,10 +45,13 @@ type gateReply struct {
 	// does not close any scope.
 	ClockMaxErrorUS int64 `json:"clock_maxerror_us,omitempty"`
 	// ClockUnsyncedSince is when the kernel began to report the clock unsynchronised; empty while synchronised.
-	ClockUnsyncedSince string                  `json:"clock_unsynced_since,omitempty"`
-	Scopes             []scopeStatus           `json:"scopes,omitempty"`
-	Counters           *Metrics                `json:"counters,omitempty"`
-	VLANs              map[string]VLANSnapshot `json:"vlans,omitempty"`
+	ClockUnsyncedSince string `json:"clock_unsynced_since,omitempty"`
+	// ClockLagMS is how far this core's clock runs behind the arbiters, measured from grant times; every gate
+	// closes that much earlier.
+	ClockLagMS int64                   `json:"clock_lag_ms,omitempty"`
+	Scopes     []scopeStatus           `json:"scopes,omitempty"`
+	Counters   *Metrics                `json:"counters,omitempty"`
+	VLANs      map[string]VLANSnapshot `json:"vlans,omitempty"`
 }
 
 // ConfigureGate sets the gate socket path, the track-file directory and the version status reports. Call before Start.
@@ -143,6 +146,7 @@ func (r *Relay) gateStatus(now time.Time) gateReply {
 		UptimeS:         int64(now.Sub(r.startedAt).Seconds()),
 		Clock:           clock,
 		ClockMaxErrorUS: r.gates.clockMaxErr.Load(),
+		ClockLagMS:      time.Duration(r.gates.lagNow.Load()).Milliseconds(),
 		Counters:        &counters,
 		VLANs:           r.VLANSnapshots(),
 	}

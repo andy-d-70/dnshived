@@ -169,23 +169,27 @@ new allocation. Dynamic leases are therefore shadowed across the cores
 optional per-scope setting for networks that prefer speed over the
 ping check.
 
-## A stopped daemon closes its gates
+## A stopped daemon's gates run out by themselves
 
-`dnshived.service` runs `dnshived --emergency-close-gates` as
-`ExecStopPost`, revoking every scope on the relay on any stop, clean or
-crash, so a dead daemon never leaves a gate open. The relay's own
-deadline is the backstop if that call does not reach it.
-The cost is a short serving gap (~15-20 s) on a routine restart of the
-current owner, accepted as silence over contradiction.
+Stopping or restarting `dnshived`, or a crash, leaves the relay's gates
+as they are; each closes at its own deadline. Until 0.9.8.12 the unit
+closed every gate on any stop (`ExecStopPost`), which gave every routine
+restart of the current owner a 15-20 s gap without making anything
+safer: the other cores keep their grant for this core until it expires,
+so none of them can serve the scope before then anyway.
 
-Caveat: `systemctl kill -s KILL dnshived` kills every process in the
-unit's cgroup, `ExecStopPost` included. To force-kill and keep the
-safety net, use `systemctl kill --kill-who=main -s KILL dnshived` or
-`kill -9 <pid>`.
+What keeps it safe is the deadline itself: the earliest witness-token
+expiry minus a 3 s margin, and minus how far the relay's clock runs
+behind the arbiters. The relay measures that lag from the tokens' grant
+times (a token granted "in the future" by its clock means its clock is
+behind) and keeps the largest lag of the last 20 s. So a gate closes
+before the arbiters' own expiry even with a wrong clock and no daemon
+left, and silence still wins over contradiction. A daemon back before
+the deadline renews and the scope never stops answering.
+`dnshived --emergency-close-gates` closes every gate at once.
 
-**Total node death** (power loss, kernel panic) cannot run
-`ExecStopPost`, and needs nothing: the dead node's DHCP is gone with
-it. The survivor takes over once the dead node's witness token expires
+**Total node death** (power loss, kernel panic) needs nothing: the dead
+node's DHCP is gone with it. The survivor takes over once the dead node's witness token expires
 (~15 s), the same bound as for any node that goes silent. Faster
 failover for confirmed-dead nodes would need real external fencing
 (hypervisor/IPMI); "nobody can reach it" is the same signal a partition

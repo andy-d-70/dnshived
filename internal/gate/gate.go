@@ -69,6 +69,10 @@ type Result struct {
 	Deadline time.Time
 	Arbiters int
 	Lowered  bool
+	// Ahead is how far the latest grant time among the counted tokens lies ahead of now (0 if none does): about
+	// how far the caller's clock runs behind the arbiters'. Deadline is not corrected for it.
+	Ahead        time.Duration
+	AheadArbiter string
 }
 
 // Authorize verifies every token, counts distinct non-empty arbiters among the valid ones, and sets the deadline
@@ -81,6 +85,8 @@ func Authorize(tokens []arbiter.Token, psk []byte, scope, owner string, incarnat
 	}
 	distinct := make(map[string]time.Time)
 	var firstFailure error
+	var ahead time.Duration
+	aheadArb := ""
 	for _, tok := range tokens {
 		if err := Verify(tok, psk, scope, owner, incarnation, now); err != nil {
 			if firstFailure == nil {
@@ -93,6 +99,9 @@ func Authorize(tokens []arbiter.Token, psk []byte, scope, owner string, incarnat
 		}
 		if prev, seen := distinct[tok.Arbiter]; !seen || tok.ExpiresAt.Before(prev) {
 			distinct[tok.Arbiter] = tok.ExpiresAt
+		}
+		if d := tok.GrantedAt.Sub(now); d > ahead {
+			ahead, aheadArb = d, tok.Arbiter
 		}
 	}
 	if len(distinct) < required {
@@ -107,5 +116,6 @@ func Authorize(tokens []arbiter.Token, psk []byte, scope, owner string, incarnat
 			earliest = exp
 		}
 	}
-	return Result{Deadline: earliest.Add(-DeadlineMargin), Arbiters: len(distinct), Lowered: lowered}, nil
+	return Result{Deadline: earliest.Add(-DeadlineMargin), Arbiters: len(distinct), Lowered: lowered,
+		Ahead: ahead, AheadArbiter: aheadArb}, nil
 }

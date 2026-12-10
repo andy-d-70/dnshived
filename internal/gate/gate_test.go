@@ -163,3 +163,26 @@ func TestVerifyAcceptsGrantTimeAheadOfTheRelayClock(t *testing.T) {
 		}
 	}
 }
+
+func TestAuthorizeReportsAheadOfCountedTokensOnly(t *testing.T) {
+	psk := []byte("psk")
+	now := time.Unix(1_000_000, 0)
+	mk := func(arb string, granted time.Time, sign bool) arbiter.Token {
+		tok := arbiter.Token{Scope: "s", Owner: "n", Incarnation: 1, GrantedAt: granted, ExpiresAt: granted.Add(15 * time.Second), Arbiter: arb}
+		if sign {
+			tok.Signature = tok.Sign(psk)
+		}
+		return tok
+	}
+	toks := []arbiter.Token{mk("a", now.Add(2*time.Second), true), mk("b", now, true), mk("c", now.Add(9*time.Second), false)}
+	res, err := Authorize(toks, psk, "s", "n", 1, 2, 0, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Ahead != 2*time.Second || res.AheadArbiter != "a" {
+		t.Fatalf("ahead %s from %q, want 2s from a (the unsigned c must not count)", res.Ahead, res.AheadArbiter)
+	}
+	if want := now.Add(15*time.Second - DeadlineMargin); !res.Deadline.Equal(want) {
+		t.Fatalf("deadline %s, want %s (not corrected here)", res.Deadline, want)
+	}
+}
