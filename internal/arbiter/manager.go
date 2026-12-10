@@ -53,6 +53,7 @@ type Manager struct {
 	// grantsPausedUntil: grants are flushed to disk asynchronously, so after a restart this
 	// arbiter may have forgotten a grant that is still valid; it grants nothing new until that has expired.
 	grantsPausedUntil time.Time
+	started           int64 // unix seconds
 
 	clockBad atomic.Bool
 }
@@ -67,6 +68,7 @@ func New(psk []byte, quorumFunc func() bool, dataDir string) *Manager {
 		dataDir:    dataDir,
 
 		grantsPausedUntil: time.Now().Add(tokenTTL),
+		started:           time.Now().Unix(),
 	}
 }
 
@@ -199,6 +201,21 @@ func (m *Manager) inWindow(w http.ResponseWriter, now, ts int64, node string) bo
 	return false
 }
 
+// signedBeforeStart: the nonce cache is empty after a restart, so a request signed before it could be replayed while
+// its timestamp is still in the window.
+func signedBeforeStart(now, ts, started int64) bool {
+	return now-started < nonceMaxAge && ts < started
+}
+
+func (m *Manager) freshSinceStart(w http.ResponseWriter, now, ts int64, node string) bool {
+	if !signedBeforeStart(now, ts, m.started) {
+		return true
+	}
+	loglevel.Warnf("[ARBITER:REPLAY] request from %s refused: signed %d s before this core started", node, m.started-ts)
+	http.Error(w, "signed before restart", http.StatusBadRequest)
+	return false
+}
+
 // handleRequest handles POST /api/v1/token/request — a worker asks to
 // own a scope.
 func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -232,7 +249,7 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().Unix()
-	if !m.inWindow(w, now, req.Timestamp, req.NodeID) {
+	if !m.inWindow(w, now, req.Timestamp, req.NodeID) || !m.freshSinceStart(w, now, req.Timestamp, req.NodeID) {
 		return
 	}
 
@@ -321,7 +338,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().Unix()
-	if !m.inWindow(w, now, req.Timestamp, req.Token.Owner) {
+	if !m.inWindow(w, now, req.Timestamp, req.Token.Owner) || !m.freshSinceStart(w, now, req.Timestamp, req.Token.Owner) {
 		return
 	}
 
