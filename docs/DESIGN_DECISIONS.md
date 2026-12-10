@@ -178,8 +178,9 @@ restart of the current owner a 15-20 s gap without making anything
 safer: the other cores keep their grant for this core until it expires,
 so none of them can serve the scope before then anyway.
 
-What keeps it safe is the deadline itself: the earliest witness-token
-expiry minus a 3 s margin, and minus how far the relay's clock runs
+What keeps it safe is the deadline itself: the moment fewer than a
+majority of the cores still hold a witness grant for this core (with
+three cores: the second-latest expiry), minus a 3 s margin, and minus how far the relay's clock runs
 behind the arbiters. The relay measures that lag from the tokens' grant
 times (a token granted "in the future" by its clock means its clock is
 behind) and keeps the largest lag of the last 20 s. So a gate closes

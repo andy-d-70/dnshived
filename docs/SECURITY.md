@@ -280,8 +280,9 @@ The helper opens a second socket, `/run/dnshived/addr-probe.sock` (`root:dnshive
 
 `dnshived --emergency-close-gates` (run as root) asks the relay to
 revoke every scope over its gate socket. Stopping the daemon does not
-call it: each scope closes at its authorization deadline, the earliest
-witness-token expiry minus a 3 s margin and minus how far the relay's
+call it: each scope closes at its authorization deadline, the moment
+fewer than a majority of the cores still hold a witness grant for this
+core (with three cores: the second-latest expiry), minus a 3 s margin and minus how far the relay's
 clock runs behind the arbiters (measured from the tokens' grant times),
 so a gate never outlives the permission the other cores hold.
 
