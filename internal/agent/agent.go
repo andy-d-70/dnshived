@@ -187,6 +187,9 @@ type ReconcileInputs struct {
 	// only feed the unserved-scope warning.
 	DesiredOwners map[string]string
 	ServedBy      map[string]string
+	// Granted holds the scopes for which this core's token manager has an unexpired grant: their owner's relay
+	// may still serve while its daemon announces nothing.
+	Granted map[string]bool
 
 	// MembershipHold and StartHold: see AuthorityInputs.
 	MembershipHold string
@@ -521,6 +524,7 @@ type Agent struct {
 	antiFlap       map[string]*AntiFlap
 	unserved       map[string]*unservedState
 	unservedKnown  map[string]bool
+	lastServed     map[string]time.Time
 
 	quickReclaimDelay   time.Duration
 	antiFlapQuietWindow time.Duration
@@ -611,6 +615,7 @@ func New(role, nodeID string, incarnation uint64, psk string, dataDir string, sc
 		antiFlap:            make(map[string]*AntiFlap),
 		unserved:            make(map[string]*unservedState),
 		unservedKnown:       make(map[string]bool),
+		lastServed:          make(map[string]time.Time),
 		vrrpPriority:        make(map[string]int),
 		lastAppliedGate:     make(map[string]string),
 		witnessClient:       newWitnessClient(false),
@@ -3581,6 +3586,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	for scope := range a.unservedKnown {
 		if _, ok := currentScopes[scope]; !ok {
 			delete(a.unservedKnown, scope)
+			delete(a.lastServed, scope)
 		}
 	}
 
@@ -3607,6 +3613,9 @@ const (
 	unservedWarnAfter = 30 * time.Second
 	unservedRepeat    = 5 * time.Minute
 	unservedGapLog    = 5 * time.Second
+	// grantedGrace bounds how long a held grant stands in for an announced server: one token lifetime plus one
+	// peer exchange.
+	grantedGrace = 20 * time.Second
 )
 
 type unservedState struct {
@@ -3629,6 +3638,9 @@ func (a *Agent) trackUnserved(scope string, servingHere bool, reason string, in 
 	a.unservedKnown[scope] = true
 	st := a.unserved[scope]
 	if servedBy != "" {
+		if a.lastServed != nil {
+			a.lastServed[scope] = now
+		}
 		switch {
 		case st == nil:
 		case !st.lastLog.IsZero():
@@ -3644,6 +3656,9 @@ func (a *Agent) trackUnserved(scope string, servingHere bool, reason string, in 
 		return
 	}
 	if st == nil {
+		if last, seen := a.lastServed[scope]; seen && in.Granted[scope] && now.Sub(last) <= grantedGrace {
+			return
+		}
 		a.unserved[scope] = &unservedState{since: now, atStart: !known}
 		return
 	}

@@ -80,6 +80,19 @@ func (m *Manager) StopPersisting() {
 	m.dirty = false
 }
 
+// GrantedScopes returns the scopes with an unexpired grant.
+func (m *Manager) GrantedScopes() map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]bool, len(m.tokens))
+	for scope, tok := range m.tokens {
+		if !tok.Expired() {
+			out[scope] = true
+		}
+	}
+	return out
+}
+
 // ReleaseOwner drops every grant held by nodeID and returns the released scopes, sorted. Only the holder itself may
 // ask for this, after it has stopped serving: a grant dropped while its holder still serves allows two servers.
 func (m *Manager) ReleaseOwner(nodeID string) []string {
