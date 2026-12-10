@@ -80,8 +80,9 @@ type Server struct {
 	// settleWait is dhcpStaggerSettle's own actual wait mechanism.
 	settleWait func(time.Duration)
 
-	mu    sync.Mutex
-	nonce map[string]int64 // nonce → seen-at unix time, for relay replay protection
+	mu      sync.Mutex
+	nonce   map[string]int64 // nonce → seen-at unix time, for relay replay protection
+	started int64            // unix seconds; the nonce map is empty before it
 }
 
 // NewServer constructs a Server.
@@ -115,6 +116,7 @@ func NewServer(role, nodeID, selfAddr string, psk []byte, peers []string, useTLS
 		scheme:   scheme,
 		apply:    apply,
 		nonce:    make(map[string]int64),
+		started:  time.Now().Unix(),
 		httpClient: &http.Client{
 			Timeout: relayClientTimeout,
 		},
@@ -333,6 +335,11 @@ func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "timestamp out of window"})
 		return
 	}
+	if signedBeforeStart(now, env.Timestamp, s.started) {
+		loglevel.Warnf("[COORDPLANE:REPLAY] relay from %s refused: signed %d s before this node started", env.NodeID, s.started-env.Timestamp)
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "signed before restart"})
+		return
+	}
 
 	s.mu.Lock()
 	if _, seen := s.nonce[env.Nonce]; seen {
@@ -356,6 +363,12 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
+}
+
+// signedBeforeStart: the nonce map is empty after a restart, so an envelope signed before it could be replayed while
+// its timestamp is still in the window.
+func signedBeforeStart(now, ts, started int64) bool {
+	return now-started < nonceMaxAge && ts < started
 }
 
 func abs64(x int64) int64 {
