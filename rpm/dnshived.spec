@@ -92,6 +92,7 @@ done
 rm -rf %{buildroot}
 install -D -m 0644 debian/dnshived.tmpfiles %{buildroot}%{_tmpfilesdir}/dnshived.conf
 install -D -m 0644 packaging/sysctl/90-dnshived-neigh.conf %{buildroot}%{_sysctldir}/90-dnshived-neigh.conf
+install -D -m 0644 packaging/selinux/dnshived.cil %{buildroot}/usr/share/selinux/packages/dnshived.cil
 install -d %{buildroot}%{_prefix}/bin
 for b in %{core_binaries} %{probe_binaries} dnshived-dnsrelay; do
     install -m 0755 builds/$b %{buildroot}%{_prefix}/bin/$b
@@ -182,6 +183,13 @@ if command -v semanage >/dev/null 2>&1 && command -v restorecon >/dev/null 2>&1;
     restorecon -R /var/lib/dnshived/ >/dev/null 2>&1 || :
 fi
 
+# SELinux: lets dnsmasq's lease script reach the daemon. Loaded before the
+# daemon restarts below, so that it creates its socket with the new type.
+if command -v semodule >/dev/null 2>&1; then
+    semodule -X 200 -i /usr/share/selinux/packages/dnshived.cil ||
+        echo "dnshived: SELinux module not loaded; DHCP client names will not resolve while SELinux is enforcing" >&2
+fi
+
 systemctl daemon-reload >/dev/null 2>&1 || :
 
 if [ "$1" -eq 1 ]; then
@@ -251,11 +259,15 @@ exit 0
 
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then
+    semodule -X 200 -r dnshived >/dev/null 2>&1 || :
+fi
 exit 0
 
 %files
 %{_tmpfilesdir}/dnshived.conf
 %{_sysctldir}/90-dnshived-neigh.conf
+/usr/share/selinux/packages/dnshived.cil
 %{_prefix}/bin/dnshived
 %{_prefix}/bin/dnshived-helper
 %{_prefix}/bin/dnshived-web
