@@ -22,8 +22,8 @@ gotchas).
 - Ubuntu 24.04's `golang-go` is only 1.22: install Go 1.24+ from
   [go.dev/dl](https://go.dev/dl/) there.
 - The DNS relay module needs Go 1.26 (with `GOTOOLCHAIN=auto` Go downloads it).
-- Go 1.24 builds the rest, but Go 1.24 and older no longer get security fixes; use 1.26.11,
-  1.25.13 or newer (see [SECURITY.md](SECURITY.md)).
+- Go 1.24 builds the rest, but Go 1.24 and older no longer get security fixes; use 1.26.12,
+  a current 1.27 or newer (see [SECURITY.md](SECURITY.md)).
 
 **To run** (installed automatically as package dependencies):
 - `systemd`, `iproute2` (`iproute` on RHEL-family), `adduser`

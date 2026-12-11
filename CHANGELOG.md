@@ -237,7 +237,7 @@
 
 **Security**
 
-- Release builds must use a patched Go toolchain: 1.26.11, 1.25.13 or newer. A scan with `govulncheck` found 50 known vulnerabilities in the standard library of Go 1.24.4 (net/http, crypto/tls, crypto/x509, html/template, net/url, net/mail and others) in code paths the daemon and the web UI use, and the 1.24 line is no longer maintained. With Go 1.26.11 the scan reports none. The CI now builds with Go 1.26 and runs `govulncheck` on every change, and the development packages for the lab are built with 1.26.11. A package built with the distribution's own, older Go (Build-Depends only asks for 1.21) carries the vulnerabilities of that Go until the distribution patches it.
+- Release builds must use a patched Go toolchain: 1.26.12, a current 1.27 or newer. A scan with `govulncheck` found 50 known vulnerabilities in the standard library of Go 1.24.4 (net/http, crypto/tls, crypto/x509, html/template, net/url, net/mail and others) in code paths the daemon and the web UI use, and the 1.24 line is no longer maintained. With Go 1.26.12 the scan reports none (1.26.11 still had five in net/http and mime/multipart). The CI now builds with Go 1.26 and runs `govulncheck` on every change, and the release packages are built with 1.26.12. A package built with the distribution's own, older Go (Build-Depends only asks for 1.21) carries the vulnerabilities of that Go until the distribution patches it.
 
 **Added**
 
