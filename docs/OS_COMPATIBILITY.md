@@ -62,6 +62,8 @@ semanage fcontext -a -t dnsmasq_etc_t "/var/lib/dnshived/reservations-.*\.conf"
 semanage fcontext -a -t dnsmasq_lease_t "/var/lib/dnshived/leases-.*"
 semanage fcontext -a -t dnsmasq_var_log_t "/var/lib/dnshived/dnsmasq-.*\.log"
 restorecon -R /var/lib/dnshived/
+semodule -X 200 -i packaging/selinux/dnshived.cil
+systemctl restart dnshived
 ```
 
 A host with no `cluster.json` then starts in bootstrap mode: join code
@@ -101,6 +103,12 @@ freshly rendered file under `/var/lib/dnshived` labelled `var_lib_t`,
 and no AVC is logged. The symptom is "Config files missing" for a file
 that exists. The `.rpm` adds persistent fcontext rules and relabels at
 install; from source, use step 4 above.
+
+A second gap, also handled by the `.rpm` since 0.9.8.11: dnsmasq's lease
+script may not connect to the daemon's socket, so DHCP client names do not
+resolve and leases are not shared with the other cores. The package loads
+`packaging/selinux/dnshived.cil`, which gives that one socket its own type
+and lets dnsmasq use it; tested on Rocky Linux 10 under Enforcing.
 
 Not separately tested under Enforcing: the relays' raw-socket paths and
 the probe host's VLAN handling. dnsmasq 2.85 is older than Debian's

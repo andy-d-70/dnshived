@@ -4,6 +4,7 @@
 
 **Fixed**
 
+- RPM, SELinux enforcing: the names of DHCP clients did not resolve and their leases were not shared with the other cores, because dnsmasq was not allowed to report a lease to the daemon. The package now loads a small SELinux module for that one socket.
 - DHCP no longer pauses on the other cores while one core's daemon restarts: a scope stayed open only until the earliest of all the permissions it was given, so a last, no longer renewed permission from the restarting core closed the other cores' scopes for a few seconds although the remaining cores' permissions were still valid. A scope now stays open as long as a majority of the cores' permissions are valid.
 - Probe host: after a restart the probe waited up to five minutes before it started checking when the cluster has disabled scopes, because it waited for them to be served.
 - DHCP relay: the address check before an offer (ARP through the privileged helper) no longer times out on every offer. The helper looked up the interface twice before it started to wait, and its ARP wait could run up to 50 ms past the deadline, so its answer arrived after the relay had given up and every offer went out unchecked. The wait now starts when the request arrives, the interface is looked up once, the wait ends on time, and the warning about failed checks says how many failed since the last one.
