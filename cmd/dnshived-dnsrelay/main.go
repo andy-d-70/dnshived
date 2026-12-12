@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"dnsrelay/access"
+	"dnsrelay/dnsanswer"
 	"dnsrelay/netsnap"
 )
 
@@ -61,8 +62,11 @@ type Config struct {
 	// InterfaceRateLimit/InterfaceRateBurst are a second, AGGREGATE ceiling
 	// per interface, checked before RateLimit/RateBurst's own per-source
 	// buckets.
-	InterfaceRateLimit     int `json:"interface_rate_limit"`
-	InterfaceRateBurst     int `json:"interface_rate_burst"`
+	InterfaceRateLimit int `json:"interface_rate_limit"`
+	InterfaceRateBurst int `json:"interface_rate_burst"`
+	// ForwardRateLimit limits, per client address, the queries sent on to the resolver. Negative turns it off.
+	ForwardRateLimit       int `json:"forward_rate_limit"`
+	ForwardRateBurst       int `json:"forward_rate_burst"`
 	UpstreamSocketPoolSize int `json:"upstream_socket_pool_size"` // default 16
 	CacheSize              int `json:"cache_size"`
 	// CacheMaxBytes is an OPTIONAL second ceiling on top of CacheSize's own
@@ -89,6 +93,12 @@ type Config struct {
 	// no matter what. Both are absent until every core can enforce the list.
 	Access       *access.Config `json:"access,omitempty"`
 	AccessAlways []string       `json:"access_always,omitempty"`
+	// TableFile is the answer table the daemon publishes; names in it are answered here instead of being forwarded.
+	// Empty means the relay only forwards. A reload picks up a change.
+	TableFile string `json:"table_file,omitempty"`
+	// FeedSocket is the unix socket the daemon publishes the table and its changes on. While a table arrives through
+	// it, TableFile is not read; the file is only the copy to start from.
+	FeedSocket string `json:"feed_socket,omitempty"`
 }
 
 // ACLConfig is one interface's policy override.
@@ -215,14 +225,12 @@ func logThrottled(category string, format string, v ...any) {
 }
 
 var (
-	cfg Config
+	// cfgPtr is the running configuration, replaced as a whole on every (re)load and never modified in place.
+	cfgPtr atomic.Pointer[Config]
 
-	// raw upstream addresses (used during init)
-	upstreams []*net.UDPAddr
-
-	// upstream pools (one per upstream address, each containing multiple
-	// sockets)
-	upstreamPools []*upstreamPool
+	// upstream pools (one per upstream address, each containing multiple sockets), replaced as a whole when the
+	// upstream list or the pool size changes
+	upstreamPools atomic.Pointer[[]*upstreamPool]
 
 	allowedIfaces atomic.Pointer[map[int]*ifaceInfo]
 
@@ -247,7 +255,6 @@ var (
 	// rate limiter: fixed shards, keyed by first byte
 	rateShards [256]*rateShard
 
-	outstandingSem     chan struct{}
 	outstandingQueries atomic.Int64
 
 	logger *log.Logger
@@ -369,20 +376,20 @@ func domainListMatches(domains []string, qnameLower string) bool {
 // ready-to-enforce resolvedACL.
 func resolveACL(name string) (*resolvedACL, error) {
 	acl := &resolvedACL{
-		rateLimit:          cfg.RateLimit,
-		rateBurst:          cfg.RateBurst,
-		rateLimitScope:     cfg.RateLimitScope,
-		interfaceRateLimit: cfg.InterfaceRateLimit,
-		interfaceRateBurst: cfg.InterfaceRateBurst,
-		maxTCPConnections:  cfg.MaxTCPConnections,
-		maxTCPPerSource:    cfg.MaxTCPPerSource,
+		rateLimit:          conf().RateLimit,
+		rateBurst:          conf().RateBurst,
+		rateLimitScope:     conf().RateLimitScope,
+		interfaceRateLimit: conf().InterfaceRateLimit,
+		interfaceRateBurst: conf().InterfaceRateBurst,
+		maxTCPConnections:  conf().MaxTCPConnections,
+		maxTCPPerSource:    conf().MaxTCPPerSource,
 	}
-	globalRewrites, err := resolveRewriteRules(cfg.Rewrites)
+	globalRewrites, err := resolveRewriteRules(conf().Rewrites)
 	if err != nil {
 		return nil, fmt.Errorf("cluster-wide rewrites: %w", err)
 	}
 	acl.rewrites = globalRewrites
-	override, ok := cfg.InterfaceACLs[name]
+	override, ok := conf().InterfaceACLs[name]
 	if !ok {
 		return acl, nil
 	}
@@ -516,7 +523,7 @@ func (rs *rateShard) allow(ip net.IP, rate, burst int, scope string) bool {
 		bucket = &tokenBucket{tokens: float64(burst), last: time.Now()}
 		rs.buckets[key] = bucket
 		rs.order = append(rs.order, key)
-		const maxBucketsPerShard = 1000
+		const maxBucketsPerShard = 1024
 		if len(rs.order) > maxBucketsPerShard {
 			oldestKey := rs.order[0]
 			rs.order = rs.order[1:]
@@ -531,7 +538,8 @@ func isAllowed(ip net.IP, rateLimit, rateBurst int, rateLimitScope string) bool 
 	if ip.To4() == nil {
 		return false
 	}
-	shardIdx := ip.To4()[0]
+	v4 := ip.To4()
+	shardIdx := v4[0] ^ v4[1] ^ v4[2] ^ v4[3]
 	return rateShards[shardIdx].allow(ip, rateLimit, rateBurst, rateLimitScope)
 }
 
@@ -639,7 +647,7 @@ func cacheSet(key cacheKey, resp []byte, ttl uint32) {
 		removeCacheEntryFromShard(shard, key, entry)
 	}
 
-	if shard.order.Len() >= cfg.CacheSize/cacheShardCount {
+	if shard.order.Len() >= conf().CacheSize/cacheShardCount {
 		oldest := shard.order.Front()
 		if oldest != nil {
 			oldEntry := oldest.Value.(*cacheEntry)
@@ -647,11 +655,11 @@ func cacheSet(key cacheKey, resp []byte, ttl uint32) {
 		}
 	}
 
-	if cfg.CacheMaxBytes > 0 {
-		if len(resp) > cfg.CacheMaxBytes {
+	if conf().CacheMaxBytes > 0 {
+		if len(resp) > conf().CacheMaxBytes {
 			return
 		}
-		for cacheBytesUsed.Load()+int64(len(resp)) > int64(cfg.CacheMaxBytes) {
+		for cacheBytesUsed.Load()+int64(len(resp)) > int64(conf().CacheMaxBytes) {
 			oldest := shard.order.Front()
 			if oldest == nil {
 				break
@@ -782,6 +790,10 @@ type cacheStatsSnapshot struct {
 	Hits          uint64  `json:"hits"`
 	Misses        uint64  `json:"misses"`
 	HitRatePct    float64 `json:"hit_rate_pct"`
+	Queries       uint64  `json:"queries"`
+	Dropped       uint64  `json:"dropped"`
+	RateLimited   uint64  `json:"rate_limited"`
+	ForwardLimit  uint64  `json:"forward_limited"`
 	UpdatedAt     string  `json:"updated_at"`
 }
 
@@ -795,12 +807,16 @@ func buildCacheStatsSnapshot() cacheStatsSnapshot {
 	}
 	return cacheStatsSnapshot{
 		Entries:       entries,
-		CacheSize:     cfg.CacheSize,
-		CacheMaxBytes: cfg.CacheMaxBytes,
+		CacheSize:     conf().CacheSize,
+		CacheMaxBytes: conf().CacheMaxBytes,
 		BytesUsed:     bytesUsed,
 		Hits:          hits,
 		Misses:        misses,
 		HitRatePct:    hitRate,
+		Queries:       queriesTotal.Load(),
+		Dropped:       droppedTotal.Load(),
+		RateLimited:   rateLimitedTotal.Load(),
+		ForwardLimit:  forwardLimitedTotal.Load(),
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -875,21 +891,22 @@ func newUpstreamClient(addr *net.UDPAddr) (*upstreamClient, error) {
 }
 
 func (uc *upstreamClient) readLoop() {
-	buf := make([]byte, cfg.MaxPacketSize)
+	buf := make([]byte, conf().MaxPacketSize)
 	for {
 		n, err := uc.conn.Read(buf)
 		if err != nil {
-			uc.healthy.Store(false)
-			uc.conn.Close() // prevent FD leak
-			uc.markFailure()
-			uc.pendMu.Lock()
-			for id, ch := range uc.pending {
-				ch <- &dnsResponse{err: err}
-				close(ch)
-				delete(uc.pending, id)
+			closed := errors.Is(err, net.ErrClosed)
+			if closed {
+				uc.healthy.Store(false)
+				uc.markFailure()
 			}
-			uc.pendMu.Unlock()
-			return
+			uc.failPending(err)
+			if closed {
+				return
+			}
+			// ICMP refused while the resolver restarts: the socket stays usable.
+			time.Sleep(10 * time.Millisecond)
+			continue
 		}
 		resp := make([]byte, n)
 		copy(resp, buf[:n])
@@ -907,6 +924,16 @@ func (uc *upstreamClient) readLoop() {
 		} else {
 			uc.pendMu.Unlock()
 		}
+	}
+}
+
+func (uc *upstreamClient) failPending(err error) {
+	uc.pendMu.Lock()
+	defer uc.pendMu.Unlock()
+	for id, ch := range uc.pending {
+		ch <- &dnsResponse{err: err}
+		close(ch)
+		delete(uc.pending, id)
 	}
 }
 
@@ -929,28 +956,31 @@ func (uc *upstreamClient) query(modified []byte, timeout time.Duration) ([]byte,
 
 	uc.mu.Lock()
 	_, err := uc.conn.Write(modified)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		// A refusal left over from an earlier packet; this one was not sent.
+		_, err = uc.conn.Write(modified)
+	}
 	uc.mu.Unlock()
 	if err != nil {
 		uc.pendMu.Lock()
 		delete(uc.pending, id)
 		uc.pendMu.Unlock()
-		uc.markFailure()
 		return nil, id, err
 	}
 
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case resp := <-ch:
 		if resp.err != nil {
-			uc.markFailure()
 			return nil, id, resp.err
 		}
 		return resp.packet, id, nil
-	case <-time.After(timeout):
+	case <-timer.C:
 		// Before giving up, check if response just arrived
 		select {
 		case resp := <-ch:
 			if resp.err != nil {
-				uc.markFailure()
 				return nil, id, resp.err
 			}
 			return resp.packet, id, nil
@@ -959,8 +989,7 @@ func (uc *upstreamClient) query(modified []byte, timeout time.Duration) ([]byte,
 		uc.pendMu.Lock()
 		delete(uc.pending, id)
 		uc.pendMu.Unlock()
-		uc.markFailure()
-		return nil, id, fmt.Errorf("timeout")
+		return nil, id, errUpstreamTimeout
 	}
 }
 
@@ -969,26 +998,39 @@ func (uc *upstreamClient) markFailure() {
 	uc.lastFail.Store(time.Now().Unix())
 }
 
-func (uc *upstreamClient) isHealthy() bool {
-	if uc.healthy.Load() {
-		return true
-	}
-	return time.Now().Unix()-uc.lastFail.Load() > 30
-}
+func (uc *upstreamClient) isHealthy() bool { return uc.healthy.Load() }
 
 // ------------------------- Upstream Pool -------------------------
 
 type upstreamPool struct {
 	addr    *net.UDPAddr
+	size    int
 	clients []*upstreamClient
 	mu      sync.RWMutex
+	cancel  context.CancelFunc
+
+	silent    atomic.Int32 // timeouts since the last reply
+	lastProbe atomic.Int64
 }
 
-func newUpstreamPool(addr *net.UDPAddr, size int, ctx context.Context) (*upstreamPool, error) {
-	pool := &upstreamPool{addr: addr}
+// close stops the pool's reaper and closes every socket; queries still waiting on them fail and the next one goes to
+// the new pool.
+func (p *upstreamPool) close() {
+	p.cancel()
+	p.mu.Lock()
+	for _, c := range p.clients {
+		_ = c.conn.Close()
+	}
+	p.mu.Unlock()
+}
+
+func newUpstreamPool(addr *net.UDPAddr, size int, parent context.Context) (*upstreamPool, error) {
+	ctx, cancel := context.WithCancel(parent)
+	pool := &upstreamPool{addr: addr, size: size, cancel: cancel}
 	for i := 0; i < size; i++ {
 		uc, err := newUpstreamClient(addr)
 		if err != nil {
+			cancel()
 			for _, c := range pool.clients {
 				c.conn.Close()
 			}
@@ -1014,7 +1056,7 @@ func (p *upstreamPool) reaper(ctx context.Context) {
 			p.mu.RLock()
 			var deadIdx []int
 			for i, c := range p.clients {
-				if !c.isHealthy() && time.Since(time.Unix(c.lastFail.Load(), 0)) > 30*time.Second {
+				if !c.isHealthy() && time.Since(time.Unix(c.lastFail.Load(), 0)) > 5*time.Second {
 					deadIdx = append(deadIdx, i)
 				}
 			}
@@ -1036,25 +1078,26 @@ func (p *upstreamPool) reaper(ctx context.Context) {
 
 func (p *upstreamPool) query(modified []byte, timeout time.Duration) ([]byte, uint16, error) {
 	p.mu.RLock()
-	healthyIdx := make([]int, 0, len(p.clients))
-	for i, c := range p.clients {
+	healthy := make([]*upstreamClient, 0, len(p.clients))
+	for _, c := range p.clients {
 		if c.isHealthy() {
-			healthyIdx = append(healthyIdx, i)
+			healthy = append(healthy, c)
 		}
 	}
 	p.mu.RUnlock()
 
-	if len(healthyIdx) == 0 {
+	if len(healthy) == 0 {
 		return nil, 0, fmt.Errorf("no healthy upstream socket")
 	}
 
-	b := make([]byte, 1)
-	if _, err := rand.Read(b); err == nil {
-		idx := healthyIdx[int(b[0])%len(healthyIdx)]
-		return p.clients[idx].query(modified, timeout)
+	resp, id, err := healthy[int(randomUint16())%len(healthy)].query(modified, timeout)
+	switch {
+	case err == nil:
+		p.silent.Store(0)
+	case errors.Is(err, errUpstreamTimeout), errors.Is(err, syscall.ECONNREFUSED):
+		p.silent.Add(1)
 	}
-	idx := healthyIdx[time.Now().UnixNano()%int64(len(healthyIdx))]
-	return p.clients[idx].query(modified, timeout)
+	return resp, id, err
 }
 
 func (p *upstreamPool) isHealthy() bool {
@@ -1744,9 +1787,9 @@ func reuseAddrControl(network, address string, c syscall.RawConn) error {
 
 // listenPort extracts just the :port suffix of cfg.ListenAddr.
 func listenPort() (int, error) {
-	_, portStr, err := net.SplitHostPort(cfg.ListenAddr)
+	_, portStr, err := net.SplitHostPort(conf().ListenAddr)
 	if err != nil {
-		return 0, fmt.Errorf("parse listen_addr %q: %w", cfg.ListenAddr, err)
+		return 0, fmt.Errorf("parse listen_addr %q: %w", conf().ListenAddr, err)
 	}
 	port, err := net.LookupPort("udp", portStr)
 	if err != nil {
@@ -1869,16 +1912,14 @@ func reconcileAddrSocketsLocked() {
 	}
 }
 
-// addrSocketReconcileLoop drives reconcileAddrSockets on a fixed interval
+// addrSocketReconcileLoop drives reconcileAddrSockets, reading the interval from the running configuration each round
 // until ctx is done.
-func addrSocketReconcileLoop(ctx context.Context, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
+func addrSocketReconcileLoop(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(conf().AddrRefreshInterval.D()):
 			reconcileAddrSockets()
 		}
 	}
@@ -1887,17 +1928,15 @@ func addrSocketReconcileLoop(ctx context.Context, interval time.Duration) {
 // buildIfaceInfo resolves one interface name into its current ifIndex and
 // a fresh *ifaceInfo (own subnet, derived from whichever IPv4 address
 // happens to be first).
-func buildIfaceInfo(name string) (int, *ifaceInfo, error) {
-	iface, err := net.InterfaceByName(name)
-	if err != nil {
+// snap is one netsnap of the whole pass: looking each interface up on its own read every interface of the host
+// each time (83 s for 610 scope interfaces).
+func buildIfaceInfo(name string, snap *netsnap.Snapshot) (int, *ifaceInfo, error) {
+	iface, found := snap.ByName(name)
+	if !found {
 		return 0, nil, fmt.Errorf("interface not found: %s", name)
 	}
-	addrs, err := iface.Addrs()
-	if err != nil {
-		return 0, nil, fmt.Errorf("read addresses for %s: %w", name, err)
-	}
 	var subnet *net.IPNet
-	for _, a := range addrs {
+	for _, a := range iface.Addrs {
 		if ipNet, ok := a.(*net.IPNet); ok {
 			if ipNet.IP.To4() != nil {
 				subnet = ipNet
@@ -1927,13 +1966,18 @@ func reconfigureInterfaces(newNames []string) bool {
 		}
 	}
 
+	snap, err := netsnap.Take()
+	if err != nil {
+		logger.Printf("[RELOAD] refusing: cannot read the interfaces: %v — keeping the current set", err)
+		return false
+	}
 	next := make(map[int]*ifaceInfo, len(newNames))
 	var added, unchanged, failed []string
 	seenNames := make(map[string]bool, len(newNames))
 
 	for _, name := range newNames {
 		seenNames[name] = true
-		idx, info, err := buildIfaceInfo(name)
+		idx, info, err := buildIfaceInfo(name, snap)
 		if err != nil {
 			logger.Printf("[RELOAD] %v (keeping this interface out of the allowed set)", err)
 			failed = append(failed, name)
@@ -1968,29 +2012,52 @@ func reconfigureInterfaces(newNames []string) bool {
 	return true
 }
 
-// reloadInterfaces re-reads configPath and applies ONLY its
-// allowed_interfaces, interface_acls, and rewrites fields, via
-// reconfigureInterfaces.
-func reloadInterfaces(configPath string) {
+// restartOnly lists the settings that are read once when the process starts: the listen port the sockets are bound
+// to, the log file and the size of the packet buffers. A reload keeps the running value of these and says so.
+var restartOnly = map[string]bool{"listen_addr": true, "log_file": true, "max_packet_size": true}
+
+// reloadConfig re-reads configPath and applies it without stopping service: the new configuration is parsed and
+// validated as a whole first, a bad one changes nothing, and every setting not in restartOnly takes effect at once.
+func reloadConfig(configPath string) {
 	data, err := os.ReadFile(configPath)
 	if err != nil {
-		logger.Printf("[RELOAD] read config: %v (keeping current interfaces, nothing changed)", err)
+		logger.Printf("[RELOAD] read config: %v (keeping the running configuration, nothing changed)", err)
 		return
 	}
-	var newCfg Config
-	if err := json.Unmarshal(data, &newCfg); err != nil {
-		logger.Printf("[RELOAD] parse config: %v (keeping current interfaces, nothing changed)", err)
+	next, err := parseConfig(data)
+	if err != nil {
+		logger.Printf("[RELOAD] parse config: %v (keeping the running configuration, nothing changed)", err)
 		return
 	}
-	applyAccess(newCfg)
-	prevInterfaceACLs := cfg.InterfaceACLs
-	prevRewrites := cfg.Rewrites
-	cfg.InterfaceACLs = newCfg.InterfaceACLs
-	cfg.Rewrites = newCfg.Rewrites
-	if !reconfigureInterfaces(newCfg.AllowedInterfaces) {
-		cfg.InterfaceACLs = prevInterfaceACLs
-		cfg.Rewrites = prevRewrites
+	old := conf()
+	var kept []string
+	if next.ListenAddr != old.ListenAddr {
+		next.ListenAddr = old.ListenAddr
+		kept = append(kept, "listen_addr")
 	}
+	if next.LogFile != old.LogFile {
+		next.LogFile = old.LogFile
+		kept = append(kept, "log_file")
+	}
+	if next.MaxPacketSize != old.MaxPacketSize {
+		next.MaxPacketSize = old.MaxPacketSize
+		kept = append(kept, "max_packet_size")
+	}
+	applyAccess(*next)
+	setTablePath(next.TableFile)
+	setFeedSocket(shutdownCtx, next.FeedSocket)
+	cfgPtr.Store(next)
+	if !reconfigureInterfaces(next.AllowedInterfaces) {
+		cfgPtr.Store(old)
+		return
+	}
+	if err := applyUpstreams(shutdownCtx, next); err != nil {
+		logger.Printf("[RELOAD] upstreams: %v (the running upstreams stay)", err)
+	}
+	if len(kept) > 0 {
+		logger.Printf("[RELOAD] needs a restart, running value kept: %s", strings.Join(kept, ", "))
+	}
+	logger.Printf("[RELOAD] configuration applied")
 }
 
 func randomUint16() uint16 {
@@ -2025,7 +2092,7 @@ func forwardTCP(upstream *net.UDPAddr, query []byte, timeout time.Duration) ([]b
 		return nil, err
 	}
 	respLen := int(binary.BigEndian.Uint16(lenBuf[:]))
-	if respLen < 12 || respLen > cfg.MaxPacketSize {
+	if respLen < 12 || respLen > conf().MaxPacketSize {
 		return nil, fmt.Errorf("invalid TCP response length %d", respLen)
 	}
 	resp := make([]byte, respLen)
@@ -2045,18 +2112,24 @@ func sendUDPReply(conn *net.UDPConn, client *net.UDPAddr, resp []byte) {
 	repliesSent.Add(1)
 }
 
+func conf() *Config { return cfgPtr.Load() }
+
+func pools() []*upstreamPool {
+	if p := upstreamPools.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
 func acquireOutstanding() bool {
-	select {
-	case outstandingSem <- struct{}{}:
-		outstandingQueries.Add(1)
-		return true
-	default:
+	if outstandingQueries.Add(1) > int64(conf().MaxOutstanding) {
+		outstandingQueries.Add(-1)
 		return false
 	}
+	return true
 }
 
 func releaseOutstanding() {
-	<-outstandingSem
 	outstandingQueries.Add(-1)
 }
 
@@ -2072,16 +2145,21 @@ type udpJob struct {
 func udpWorker(wg *sync.WaitGroup, jobs <-chan udpJob) {
 	defer wg.Done()
 	for job := range jobs {
-		processUDPQuery(job.conn, job.packet, job.client, job.acl)
-		putPacketBuffer(job.packet)
+		runUDPJob(job)
 	}
+}
+
+func runUDPJob(job udpJob) {
+	defer putPacketBuffer(job.packet)
+	defer recoverQuery()
+	processUDPQuery(job.conn, job.packet, job.client, job.acl)
 }
 
 // udpReadLoopForSocket is the read loop for exactly one addrSocket's UDP
 // half.
 func udpReadLoopForSocket(sock *addrSocket) {
 	defer udpReaderWG.Done()
-	buf := make([]byte, cfg.MaxPacketSize)
+	buf := make([]byte, conf().MaxPacketSize)
 	for {
 		n, remoteAddr, err := sock.udpConn.ReadFromUDP(buf)
 		if err != nil {
@@ -2100,18 +2178,18 @@ func udpReadLoopForSocket(sock *addrSocket) {
 			droppedTotal.Add(1)
 			continue
 		}
-		if !ifaceAllowed(sock.ifIndex, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst) {
-			droppedTotal.Add(1)
-			rateLimitedTotal.Add(1)
-			logThrottled("iface_rate_limit:"+info.name, "[RATELIMIT] dropped UDP query on %s: interface aggregate rate limit exceeded (%d/s burst %d)",
-				info.name, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst)
-			continue
-		}
 		if !isAllowed(remoteAddr.IP, info.acl.rateLimit, info.acl.rateBurst, info.acl.rateLimitScope) {
 			droppedTotal.Add(1)
 			rateLimitedTotal.Add(1)
 			logThrottled("rate_limit:"+info.name, "[RATELIMIT] dropped UDP query from %s on %s: rate limit exceeded (%d/s burst %d, scope=%s)",
 				remoteAddr.IP, info.name, info.acl.rateLimit, info.acl.rateBurst, info.acl.rateLimitScope)
+			continue
+		}
+		if !ifaceAllowed(sock.ifIndex, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst) {
+			droppedTotal.Add(1)
+			rateLimitedTotal.Add(1)
+			logThrottled("iface_rate_limit:"+info.name, "[RATELIMIT] dropped UDP query on %s: interface aggregate rate limit exceeded (%d/s burst %d)",
+				info.name, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst)
 			continue
 		}
 		queriesTotal.Add(1)
@@ -2145,6 +2223,11 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		sendUDPReply(conn, client, makeRefused(packet))
 		return
 	}
+	if resp, ok := haikuReply(packet, qname, qtype, qclass); ok {
+		localAnsweredTotal.Add(1)
+		sendUDPReply(conn, client, resp)
+		return
+	}
 
 	qnameLower := strings.ToLower(qname)
 	decision := matchRewrite(acl, qnameLower, qtype)
@@ -2157,6 +2240,18 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		}
 		sendUDPReply(conn, client, makeSynthesizedAnswer(packet, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord))
 		return
+	}
+
+	held := false
+	if t := localTable.Load(); t != nil && !decision.rewritten {
+		var stack [1500]byte
+		resp, st := t.Respond(packet, stack[:0], false)
+		if st == dnsanswer.Answered {
+			localAnsweredTotal.Add(1)
+			sendUDPReply(conn, client, resp)
+			return
+		}
+		held = st == dnsanswer.ForwardHeld
 	}
 
 	forwardQName := qname
@@ -2193,17 +2288,54 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 				resp = translated
 				rewriteForwardedTotal.Add(1)
 			}
+			if held {
+				asNoData(resp)
+			}
 			sendUDPReply(conn, client, resp)
 			return
 		}
 		cacheMisses.Add(1)
 	}
 
-	if !acquireOutstanding() {
+	if !forwardAllowed(client.IP) {
+		droppedTotal.Add(1)
+		forwardLimitedTotal.Add(1)
+		logThrottled("forward_rate", "[RATELIMIT] dropped query from %s: more than %d queries/s for the resolver (burst %d)",
+			client.IP, conf().ForwardRateLimit, conf().ForwardRateBurst)
+		return
+	}
+	release, ok := acquireForward(client.IP)
+	if !ok {
 		droppedTotal.Add(1)
 		return
 	}
-	defer releaseOutstanding()
+	// The wait for the resolver must not hold a worker: local and cached answers would queue behind it.
+	f := udpForward{conn: conn, packet: bytes.Clone(packet), client: client, decision: decision, key: cacheKey,
+		qname: qname, forwardQName: forwardQName, forwardQNameLower: forwardQNameLower, qtype: qtype, qclass: qclass, held: held}
+	forwardWG.Add(1)
+	go func() {
+		defer forwardWG.Done()
+		defer release()
+		defer recoverQuery()
+		f.run()
+	}()
+}
+
+type udpForward struct {
+	conn                                   *net.UDPConn
+	packet                                 []byte
+	client                                 *net.UDPAddr
+	decision                               rewriteDecision
+	key                                    cacheKey
+	qname, forwardQName, forwardQNameLower string
+	qtype, qclass                          uint16
+	held                                   bool
+}
+
+func (f udpForward) run() {
+	conn, packet, client, decision, cacheKey := f.conn, f.packet, f.client, f.decision, f.key
+	qname, forwardQName, forwardQNameLower := f.qname, f.forwardQName, f.forwardQNameLower
+	qtype, qclass, held := f.qtype, f.qclass, f.held
 
 	originalID := binary.BigEndian.Uint16(packet[0:2])
 	newID := randomUint16()
@@ -2227,11 +2359,8 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 	binary.BigEndian.PutUint16(modified[0:2], newID)
 
 	var lastErr error
-	for _, pool := range upstreamPools {
-		if !pool.isHealthy() {
-			continue
-		}
-		resp, usedID, err := pool.query(modified, cfg.Timeout.D())
+	for _, pool := range orderedPools(time.Now()) {
+		resp, usedID, err := pool.query(modified, conf().Timeout.D())
 		if err != nil {
 			upstreamErrors.Add(1)
 			lastErr = err
@@ -2253,7 +2382,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 				copy(tcpQuery, modified)
 				binary.BigEndian.PutUint16(tcpQuery[0:2], originalID)
 			}
-			tcpResp, err := forwardTCP(pool.addr, tcpQuery, cfg.TCPTimeout.D())
+			tcpResp, err := forwardTCP(pool.addr, tcpQuery, conf().TCPTimeout.D())
 			if err == nil {
 				if validateDNSResponse(tcpResp, originalID, forwardQName, qtype, qclass) {
 					resp = tcpResp
@@ -2283,13 +2412,16 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			rewriteForwardedTotal.Add(1)
 		}
 
+		if held {
+			asNoData(resp)
+		}
 		sendUDPReply(conn, client, resp)
 		forwardedTotal.Add(1)
 		return
 	}
 
 	if lastErr != nil {
-		logger.Printf("[ERROR] All upstreams failed for %s: %v", qname, lastErr)
+		logThrottled("upstreams_failed", "[ERROR] All upstreams failed for %q: %v", qname, lastErr)
 	}
 	servfail := makeServFail(packet)
 	sendUDPReply(conn, client, servfail)
@@ -2313,6 +2445,8 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 			if errors.Is(err, net.ErrClosed) {
 				return // reconcile removed this address, or the process is shutting down
 			}
+			logThrottled("tcp_accept_error", "TCP accept error: %v", err)
+			time.Sleep(100 * time.Millisecond) // out of file descriptors must not spin
 			continue
 		}
 		info := sock.ifInfo.Load()
@@ -2327,14 +2461,6 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 			conn.Close()
 			continue
 		}
-		if !ifaceAllowed(sock.ifIndex, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst) {
-			droppedTotal.Add(1)
-			rateLimitedTotal.Add(1)
-			logThrottled("iface_rate_limit_tcp:"+info.name, "[RATELIMIT] dropped TCP connection on %s: interface aggregate rate limit exceeded (%d/s burst %d)",
-				info.name, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst)
-			conn.Close()
-			continue
-		}
 		if !isAllowed(srcIP, info.acl.rateLimit, info.acl.rateBurst, info.acl.rateLimitScope) {
 			droppedTotal.Add(1)
 			rateLimitedTotal.Add(1)
@@ -2343,8 +2469,16 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 			conn.Close()
 			continue
 		}
+		if !ifaceAllowed(sock.ifIndex, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst) {
+			droppedTotal.Add(1)
+			rateLimitedTotal.Add(1)
+			logThrottled("iface_rate_limit_tcp:"+info.name, "[RATELIMIT] dropped TCP connection on %s: interface aggregate rate limit exceeded (%d/s burst %d)",
+				info.name, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst)
+			conn.Close()
+			continue
+		}
 		ifaceCounter := tcpConnCounterFor(sock.ifIndex)
-		if ifaceCounter.Load() >= int64(info.acl.maxTCPConnections) {
+		if ifaceCounter.Load() >= int64(info.acl.maxTCPConnections) || tcpConnections.Load() >= maxTCPTotal {
 			droppedTotal.Add(1)
 			conn.Close()
 			continue
@@ -2374,6 +2508,7 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 				tcpConnections.Add(-1)
 				ifaceCounter.Add(-1)
 			}()
+			defer recoverQuery()
 			handleTCPConn(c, ifIndex, acl)
 		}(conn, key, sock.ifIndex, info.acl, ifaceCounter)
 	}
@@ -2381,7 +2516,12 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 
 func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(30 * time.Second))
+	deadline := time.Now().Add(30 * time.Second)
+	conn.SetDeadline(deadline)
+	var srcIP net.IP
+	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+		srcIP = a.IP
+	}
 
 	for {
 		var lenBuf [2]byte
@@ -2389,7 +2529,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			return
 		}
 		queryLen := int(binary.BigEndian.Uint16(lenBuf[:]))
-		if queryLen < 12 || queryLen > cfg.MaxPacketSize {
+		if queryLen < 12 || queryLen > conf().MaxPacketSize {
 			return
 		}
 		query := make([]byte, queryLen)
@@ -2397,6 +2537,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			return
 		}
 
+		if !paceQuery(srcIP, acl, deadline) {
+			return
+		}
 		queriesTotal.Add(1)
 
 		if !validateDNSQuery(query) {
@@ -2411,6 +2554,11 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			writeTCPResponse(conn, makeRefused(query))
 			continue
 		}
+		if resp, ok := haikuReply(query, qname, qtype, qclass); ok {
+			localAnsweredTotal.Add(1)
+			writeTCPResponse(conn, resp)
+			continue
+		}
 
 		qnameLower := strings.ToLower(qname)
 		decision := matchRewrite(acl, qnameLower, qtype)
@@ -2423,6 +2571,17 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			}
 			writeTCPResponse(conn, makeSynthesizedAnswer(query, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord))
 			continue
+		}
+
+		held := false
+		if t := localTable.Load(); t != nil && !decision.rewritten {
+			resp, st := t.Respond(query, nil, true)
+			if st == dnsanswer.Answered {
+				localAnsweredTotal.Add(1)
+				writeTCPResponse(conn, resp)
+				continue
+			}
+			held = st == dnsanswer.ForwardHeld
 		}
 
 		forwardQName := qname
@@ -2471,42 +2630,32 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 					resp = translated
 					rewriteForwardedTotal.Add(1)
 				}
+				if held {
+					asNoData(resp)
+				}
 				writeTCPResponse(conn, resp)
 				continue
 			}
 			cacheMisses.Add(1)
 		}
 
+		if !paceForward(srcIP, deadline) {
+			return
+		}
 		if !acquireOutstanding() {
 			droppedTotal.Add(1)
 			continue
 		}
 
 		// Held explicitly, released at every exit point below instead of deferred.
-		var upstreamAddr *net.UDPAddr
-		for _, pool := range upstreamPools {
-			if pool.isHealthy() {
-				upstreamAddr = pool.addr
+		var resp []byte
+		for _, pool := range orderedPools(time.Now()) {
+			r, err := forwardTCP(pool.addr, queryToSend, conf().TCPTimeout.D())
+			if err == nil {
+				resp = r
 				break
 			}
-		}
-		if upstreamAddr == nil {
-			droppedTotal.Add(1)
-			releaseOutstanding()
-			continue
-		}
-
-		resp, err := forwardTCP(upstreamAddr, queryToSend, cfg.TCPTimeout.D())
-		if err != nil {
-			// try other upstreams
-			for _, pool := range upstreamPools {
-				if pool.isHealthy() {
-					resp, err = forwardTCP(pool.addr, queryToSend, cfg.TCPTimeout.D())
-					if err == nil {
-						break
-					}
-				}
-			}
+			upstreamErrors.Add(1)
 		}
 
 		if resp == nil {
@@ -2544,9 +2693,19 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			resp = translated
 			rewriteForwardedTotal.Add(1)
 		}
+		if held {
+			asNoData(resp)
+		}
 		writeTCPResponse(conn, resp)
 		forwardedTotal.Add(1)
 		releaseOutstanding()
+	}
+}
+
+// asNoData turns an upstream "no such name" for a name held here into "no data": the name exists (RFC 8020).
+func asNoData(resp []byte) {
+	if len(resp) >= 12 && resp[3]&0x0f == 3 && resp[6] == 0 && resp[7] == 0 {
+		resp[3] &^= 0x0f
 	}
 }
 
@@ -2582,7 +2741,7 @@ var packetPool = sync.Pool{}
 func getPacketBuffer() []byte {
 	buf := packetPool.Get()
 	if buf == nil {
-		return make([]byte, cfg.MaxPacketSize)
+		return make([]byte, conf().MaxPacketSize)
 	}
 	return buf.([]byte)
 }
@@ -2607,16 +2766,16 @@ func main() {
 
 	guardCheckDaemonUser("dnshived")
 	guardHold("/run/dnshived/dnsrelay.lock")
+	// Signals are caught from the start: a reload sent while the relay still starts must not end it.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2)
 
 	if err := loadConfig(*configPath); err != nil {
 		log.Fatalf("load config: %v", err)
 	}
-	if err := loadUpstreams(); err != nil {
-		log.Fatalf("load upstreams: %v", err)
-	}
 
-	if cfg.LogFile != "" {
-		f, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if conf().LogFile != "" {
+		f, err := os.OpenFile(conf().LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
 		if err != nil {
 			log.Fatalf("open log: %v", err)
 		}
@@ -2632,12 +2791,16 @@ func main() {
 	}
 	tcpConnPerSrc = make(map[string]int)
 	initCacheShards()
-	applyAccess(cfg)
+	applyAccess(*conf())
 
 	// register allowed interfaces
-	initialIfaces := make(map[int]*ifaceInfo, len(cfg.AllowedInterfaces))
-	for _, name := range cfg.AllowedInterfaces {
-		idx, info, err := buildIfaceInfo(name)
+	initialIfaces := make(map[int]*ifaceInfo, len(conf().AllowedInterfaces))
+	startSnap, err := netsnap.Take()
+	if err != nil {
+		logger.Fatalf("read the interfaces: %v", err)
+	}
+	for _, name := range conf().AllowedInterfaces {
+		idx, info, err := buildIfaceInfo(name, startSnap)
 		if err != nil {
 			logger.Fatalf("%v", err)
 		}
@@ -2645,24 +2808,14 @@ func main() {
 	}
 	allowedIfaces.Store(&initialIfaces)
 
-	// initialize semaphore
-	outstandingSem = make(chan struct{}, cfg.MaxOutstanding)
-
 	// create shutdown context
 	shutdownCtx, shutdownCancel = context.WithCancel(context.Background())
 	defer shutdownCancel()
 
-	// create upstream pools
-	for _, u := range upstreams {
-		pool, err := newUpstreamPool(u, cfg.UpstreamSocketPoolSize, shutdownCtx)
-		if err != nil {
-			logger.Fatalf("failed to create upstream pool for %s: %v", u, err)
-		}
-		upstreamPools = append(upstreamPools, pool)
+	if err := applyUpstreams(shutdownCtx, conf()); err != nil {
+		logger.Fatalf("failed to create the upstream pools: %v", err)
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2)
 	labStart(func() string {
 		if d := os.Getenv("STATE_DIRECTORY"); d != "" {
 			return d
@@ -2679,18 +2832,21 @@ func main() {
 	}
 
 	reconcileAddrSockets()
-	addrRefreshInterval := cfg.AddrRefreshInterval.D()
-	go addrSocketReconcileLoop(shutdownCtx, addrRefreshInterval)
+	addrRefreshInterval := conf().AddrRefreshInterval.D()
+	go addrSocketReconcileLoop(shutdownCtx)
 	go statsFileLoop(shutdownCtx, 15*time.Second)
+	setTablePath(conf().TableFile)
+	setFeedSocket(shutdownCtx, conf().FeedSocket)
+	go tableLoop(shutdownCtx)
 	go accessRep.Run(shutdownCtx, accessReportPath, 10*time.Second, accessEnforcing, logger.Printf)
 
 	logger.Printf("dnsrelay started: listen_port=%s upstreams=%v allowed_ifaces=%v cache_size=%d cache_max_bytes=%d max_outstanding=%d rate_scope=%s socket_pool=%d addr_refresh=%s cluster_rewrites=%d",
-		cfg.ListenAddr, cfg.Upstreams, cfg.AllowedInterfaces, cfg.CacheSize, cfg.CacheMaxBytes, cfg.MaxOutstanding, cfg.RateLimitScope, cfg.UpstreamSocketPoolSize, addrRefreshInterval, len(cfg.Rewrites))
+		conf().ListenAddr, conf().Upstreams, conf().AllowedInterfaces, conf().CacheSize, conf().CacheMaxBytes, conf().MaxOutstanding, conf().RateLimitScope, conf().UpstreamSocketPoolSize, addrRefreshInterval, len(conf().Rewrites))
 
 	for s := range sig {
 		switch s {
 		case syscall.SIGHUP:
-			reloadInterfaces(*configPath)
+			reloadConfig(*configPath)
 			continue
 		case syscall.SIGUSR1:
 			entries, hits, misses, bytesUsed := cacheStats()
@@ -2699,10 +2855,10 @@ func main() {
 			if total > 0 {
 				hitRate = float64(hits) / float64(total) * 100
 			}
-			if cfg.CacheMaxBytes > 0 {
-				logger.Printf("[CACHE] entries=%d/%d bytes=%d/%d hits=%d misses=%d hit_rate=%.1f%%", entries, cfg.CacheSize, bytesUsed, cfg.CacheMaxBytes, hits, misses, hitRate)
+			if conf().CacheMaxBytes > 0 {
+				logger.Printf("[CACHE] entries=%d/%d bytes=%d/%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, conf().CacheMaxBytes, hits, misses, hitRate)
 			} else {
-				logger.Printf("[CACHE] entries=%d/%d bytes=%d hits=%d misses=%d hit_rate=%.1f%%", entries, cfg.CacheSize, bytesUsed, hits, misses, hitRate)
+				logger.Printf("[CACHE] entries=%d/%d bytes=%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, hits, misses, hitRate)
 			}
 			continue
 		case syscall.SIGUSR2:
@@ -2723,6 +2879,7 @@ func main() {
 	udpReaderWG.Wait()
 	close(jobs)
 	wg.Wait()
+	forwardWG.Wait()
 	logger.Printf("shutdown complete: queries=%d forwarded=%d dropped=%d rate_limited=%d acl_denied=%d rewrite_answered=%d rewrite_forwarded=%d cache_hits=%d cache_misses=%d replies=%d",
 		queriesTotal.Load(), forwardedTotal.Load(), droppedTotal.Load(), rateLimitedTotal.Load(), aclDeniedTotal.Load(), rewriteAnsweredTotal.Load(), rewriteForwardedTotal.Load(), cacheHits.Load(), cacheMisses.Load(), repliesSent.Load())
 }
@@ -2734,65 +2891,94 @@ func loadConfig(path string) error {
 	if err != nil {
 		return err
 	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
+	c, err := parseConfig(data)
+	if err != nil {
 		return err
 	}
-	if cfg.ListenAddr == "" {
-		cfg.ListenAddr = "0.0.0.0:53"
-	}
-	if cfg.RateLimit <= 0 {
-		cfg.RateLimit = 100
-	}
-	if cfg.RateBurst <= 0 {
-		cfg.RateBurst = cfg.RateLimit * 2
-	}
-	if cfg.InterfaceRateLimit <= 0 {
-		cfg.InterfaceRateLimit = cfg.RateLimit * 10
-	}
-	if cfg.InterfaceRateBurst <= 0 {
-		cfg.InterfaceRateBurst = cfg.InterfaceRateLimit * 2
-	}
-	if cfg.RateLimitScope == "" {
-		cfg.RateLimitScope = "subnet"
-	}
-	if cfg.RateLimitScope != "subnet" && cfg.RateLimitScope != "host" {
-		return fmt.Errorf("invalid rate_limit_scope: %q", cfg.RateLimitScope)
-	}
-	if cfg.UpstreamSocketPoolSize <= 0 {
-		cfg.UpstreamSocketPoolSize = 16
-	}
-	if cfg.CacheSize <= 0 {
-		cfg.CacheSize = 5000
-	}
-	if cfg.MaxOutstanding <= 0 {
-		cfg.MaxOutstanding = 10000
-	}
-	if cfg.MaxTCPConnections <= 0 {
-		cfg.MaxTCPConnections = 1000
-	}
-	if cfg.MaxTCPPerSource <= 0 {
-		cfg.MaxTCPPerSource = 10
-	}
-	if cfg.Timeout.D() <= 0 {
-		cfg.Timeout = Duration(2 * time.Second)
-	}
-	if cfg.TCPTimeout.D() <= 0 {
-		cfg.TCPTimeout = Duration(5 * time.Second)
-	}
-	if cfg.MaxPacketSize <= 0 {
-		cfg.MaxPacketSize = 4096
-	}
-	if cfg.MaxPacketSize > 65535 {
-		cfg.MaxPacketSize = 65535
-	}
-	if cfg.AddrRefreshInterval.D() <= 0 {
-		cfg.AddrRefreshInterval = Duration(2 * time.Second)
-	}
+	cfgPtr.Store(c)
 	return nil
 }
 
-func loadUpstreams() error {
-	for _, s := range cfg.Upstreams {
+// parseConfig decodes a configuration and fills in the defaults; the result is complete and not changed afterwards.
+// Per client address; one VLAN's clients must not share a single bucket.
+const (
+	defaultRateLimit      = 1000
+	defaultRateLimitScope = "host"
+
+	defaultForwardRateLimit = 100
+)
+
+func parseConfig(data []byte) (*Config, error) {
+	c := new(Config)
+	if err := json.Unmarshal(data, c); err != nil {
+		return nil, err
+	}
+	if c.ListenAddr == "" {
+		c.ListenAddr = "0.0.0.0:53"
+	}
+	if c.RateLimit <= 0 {
+		c.RateLimit = defaultRateLimit
+	}
+	if c.RateBurst <= 0 {
+		c.RateBurst = c.RateLimit * 2
+	}
+	if c.InterfaceRateLimit <= 0 {
+		c.InterfaceRateLimit = c.RateLimit * 10
+	}
+	if c.InterfaceRateBurst <= 0 {
+		c.InterfaceRateBurst = c.InterfaceRateLimit * 2
+	}
+	if c.RateLimitScope == "" {
+		c.RateLimitScope = defaultRateLimitScope
+	}
+	if c.RateLimitScope != "subnet" && c.RateLimitScope != "host" {
+		return nil, fmt.Errorf("invalid rate_limit_scope: %q", c.RateLimitScope)
+	}
+	if c.ForwardRateLimit == 0 {
+		c.ForwardRateLimit = defaultForwardRateLimit
+	}
+	if c.ForwardRateBurst <= 0 {
+		c.ForwardRateBurst = c.ForwardRateLimit * 5
+	}
+	if c.UpstreamSocketPoolSize <= 0 {
+		c.UpstreamSocketPoolSize = 16
+	}
+	if c.CacheSize <= 0 {
+		c.CacheSize = 5000
+	}
+	if c.MaxOutstanding <= 0 {
+		c.MaxOutstanding = 10000
+	}
+	if c.MaxTCPConnections <= 0 {
+		c.MaxTCPConnections = 1000
+	}
+	if c.MaxTCPPerSource <= 0 {
+		c.MaxTCPPerSource = 10
+	}
+	if c.Timeout.D() <= 0 {
+		c.Timeout = Duration(2 * time.Second)
+	}
+	if c.TCPTimeout.D() <= 0 {
+		c.TCPTimeout = Duration(5 * time.Second)
+	}
+	if c.MaxPacketSize <= 0 {
+		c.MaxPacketSize = 4096
+	}
+	if c.MaxPacketSize > 65535 {
+		c.MaxPacketSize = 65535
+	}
+	if c.AddrRefreshInterval.D() <= 0 {
+		c.AddrRefreshInterval = Duration(2 * time.Second)
+	}
+	if _, err := parseUpstreams(c.Upstreams); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func parseUpstreams(list []string) ([]*net.UDPAddr, error) {
+	var out []*net.UDPAddr
+	for _, s := range list {
 		s = strings.TrimSpace(s)
 		host, port, err := net.SplitHostPort(s)
 		if err != nil {
@@ -2801,23 +2987,129 @@ func loadUpstreams() error {
 		}
 		ip := net.ParseIP(host).To4()
 		if ip == nil {
-			return fmt.Errorf("invalid upstream IPv4 address: %q", s)
+			return nil, fmt.Errorf("invalid upstream IPv4 address: %q", s)
 		}
 		p, err := net.LookupPort("udp", port)
 		if err != nil {
-			return fmt.Errorf("invalid upstream port %q: %w", port, err)
+			return nil, fmt.Errorf("invalid upstream port %q: %w", port, err)
 		}
 		if p != 53 {
-			return fmt.Errorf("upstream DNS port must be 53, got %d", p)
+			return nil, fmt.Errorf("upstream DNS port must be 53, got %d", p)
 		}
-		upstreams = append(upstreams, &net.UDPAddr{IP: ip, Port: 53})
+		out = append(out, &net.UDPAddr{IP: ip, Port: 53})
 	}
-	if len(upstreams) == 0 {
-		return fmt.Errorf("no upstream DNS servers configured")
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no upstream DNS servers configured")
+	}
+	return out, nil
+}
+
+// applyUpstreams makes the pools match the configuration: a pool whose address and size are unchanged is kept, new
+// ones are opened first, the list is swapped in one step and the pools that are no longer wanted are closed.
+func applyUpstreams(parent context.Context, c *Config) error {
+	want, err := parseUpstreams(c.Upstreams)
+	if err != nil {
+		return err
+	}
+	old := pools()
+	next := make([]*upstreamPool, 0, len(want))
+	var created []*upstreamPool
+	reused := make(map[*upstreamPool]bool)
+	for _, addr := range want {
+		var found *upstreamPool
+		for _, p := range old {
+			if !reused[p] && p.addr.IP.Equal(addr.IP) && p.size == c.UpstreamSocketPoolSize {
+				found = p
+				break
+			}
+		}
+		if found != nil {
+			reused[found] = true
+			next = append(next, found)
+			continue
+		}
+		p, err := newUpstreamPool(addr, c.UpstreamSocketPoolSize, parent)
+		if err != nil {
+			for _, n := range created {
+				n.close()
+			}
+			return fmt.Errorf("upstream %s: %w", addr, err)
+		}
+		created = append(created, p)
+		next = append(next, p)
+	}
+	upstreamPools.Store(&next)
+	for _, p := range old {
+		if !reused[p] {
+			p.close()
+		}
 	}
 	return nil
 }
 
 func ipToUint32(ip net.IP) uint32 {
 	return binary.BigEndian.Uint32(ip.To4())
+}
+
+var (
+	localTable         atomic.Pointer[dnsanswer.Table]
+	localAnsweredTotal atomic.Uint64
+	tablePath          atomic.Pointer[string]
+)
+
+const maxTableFile = 128 << 20
+
+func setTablePath(p string) { tablePath.Store(&p) }
+
+// tableLoop loads the answer table the daemon publishes and swaps it in when the file changes. A damaged or
+// unreadable file is reported once and the table in use stays; clearing the path drops the table.
+func tableLoop(ctx context.Context) {
+	var lastPath string
+	var lastMod time.Time
+	var lastSize int64
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		if feedActive() {
+			continue
+		}
+		var path string
+		if p := tablePath.Load(); p != nil {
+			path = *p
+		}
+		if path == "" {
+			if lastPath != "" {
+				localTable.Store(nil)
+				logger.Printf("[INFO] table dropped: no table_file configured any more")
+				lastPath = ""
+			}
+			continue
+		}
+		st, err := os.Stat(path)
+		if err != nil || path == lastPath && st.ModTime().Equal(lastMod) && st.Size() == lastSize {
+			continue
+		}
+		lastPath, lastMod, lastSize = path, st.ModTime(), st.Size()
+		if st.Size() > maxTableFile {
+			logger.Printf("[ERROR] table %s is %d bytes, over the %d limit", path, st.Size(), maxTableFile)
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			logger.Printf("[ERROR] table %s: %v", path, err)
+			continue
+		}
+		t, spec, err := dnsanswer.DecodeTable(b)
+		if err != nil {
+			logger.Printf("[ERROR] table %s: %v (keeping the table in use)", path, err)
+			continue
+		}
+		localTable.Store(t)
+		logger.Printf("[INFO] table loaded: %d names, %d records, serial %d", t.Names(), t.Records(), spec.Serial)
+	}
 }

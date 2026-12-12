@@ -15,7 +15,9 @@ import (
 
 	"dnshived/internal/auth"
 	"dnshived/internal/config"
+	"dnshived/internal/ifname"
 	"dnshived/internal/neighbors"
+	"dnshived/internal/netsnap"
 )
 
 const neighborProbeGap = 2 * time.Second
@@ -83,17 +85,17 @@ func readScopeNeighborView(sc config.ScopeConfig) (iface string, network netip.P
 	if err != nil || !p.Addr().Is4() {
 		return "", netip.Prefix{}, netip.Addr{}, false
 	}
-	iface = sc.Parent + "." + strconv.Itoa(sc.VLANID)
-	ifc, err := net.InterfaceByName(iface)
+	iface = ifname.InterfaceName(localScopeParent(sc.Parent), sc.VLANID)
+	snap, err := sharedNetSnap()
 	if err != nil {
 		return "", netip.Prefix{}, netip.Addr{}, false
 	}
-	addrs, err := ifc.Addrs()
-	if err != nil {
+	e, found := snap.ByName(iface)
+	if !found {
 		return "", netip.Prefix{}, netip.Addr{}, false
 	}
 	network = p.Masked()
-	for _, a := range addrs {
+	for _, a := range e.Addrs {
 		ipn, isNet := a.(*net.IPNet)
 		if !isNet {
 			continue
@@ -104,6 +106,39 @@ func readScopeNeighborView(sc config.ScopeConfig) (iface string, network netip.P
 		}
 	}
 	return "", netip.Prefix{}, netip.Addr{}, false
+}
+
+// localScopeParent is this core's own name for a scope's parent (an alias such as trunk1, or another core's name).
+func localScopeParent(parent string) string {
+	if cfg := currentConfig.Load(); cfg != nil && cfg.Platform != nil {
+		return cfg.Platform.ResolveParent(cfg.Role, parent)
+	}
+	return config.LocalName(parent)
+}
+
+// netSnapTTL lets the lookups of one request (the hosts page asks for hundreds of scopes) share one kernel dump.
+const netSnapTTL = 2 * time.Second
+
+var netSnapCache struct {
+	mu   sync.Mutex
+	at   time.Time
+	snap *netsnap.Snapshot
+}
+
+var takeNetSnap = netsnap.Take
+
+func sharedNetSnap() (*netsnap.Snapshot, error) {
+	netSnapCache.mu.Lock()
+	defer netSnapCache.mu.Unlock()
+	if netSnapCache.snap != nil && time.Since(netSnapCache.at) < netSnapTTL {
+		return netSnapCache.snap, nil
+	}
+	snap, err := takeNetSnap()
+	if err != nil {
+		return nil, err
+	}
+	netSnapCache.snap, netSnapCache.at = snap, time.Now()
+	return snap, nil
 }
 
 func registerNeighborRoutes(mux *http.ServeMux, authMw *auth.Middleware) {

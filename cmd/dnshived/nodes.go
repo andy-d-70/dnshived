@@ -5,7 +5,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"encoding/json"
 	"fmt"
@@ -81,11 +83,13 @@ func addProbeHandler(observer *cluster.Observer) http.HandlerFunc {
 		probeAdminToken, _ := findTokenByRole(cfg, "probe-admin") // optional — see doc comment above
 		readonlyToken, _ := findTokenByRole(cfg, "readonly")
 
+		probeMap := probeInterfaceMap(cfg.Platform, cfg.Role)
 		pc := generatedProbeConfig{
 			ListenAddr:        probeListenAddr,
-			TrunkParent:       cfg.Platform.ServingInterfaces()[0],
-			TrunkParents:      cfg.Platform.Workers,
-			MgmtInterface:     mgmtIfaceIfServing(cfg.Platform),
+			TrunkParent:       probeLocal(probeMap, cfg.Platform.ServingInterfaces()[0]),
+			TrunkParents:      probeLocals(probeMap, cfg.Platform.Workers),
+			InterfaceMap:      probeMap,
+			MgmtInterface:     probeLocal(probeMap, mgmtIfaceIfServing(cfg.Platform)),
 			ClusterToken:      probeToken,
 			ClusterNodes:      liveCoreNodes(cfg, observer.Snapshot()),
 			LocalOctet:        deriveProbeLocalOctet(req.Addr),
@@ -157,6 +161,17 @@ func configuredThirdAddr(selfAddr string, peers []string, oldDeadAddr, newAddr s
 
 // resolveOldDeadAddr picks the address the role being replaced last
 // actually occupied.
+// roleHolderAddr is the address of the peer that announces role and is not newAddr, from this core's own view: a
+// web's node list can be stale after an interrupted operation.
+func roleHolderAddr(observer *cluster.Observer, role, newAddr string) string {
+	for _, a := range observer.RoleAddrs(role) {
+		if a != newAddr {
+			return a
+		}
+	}
+	return ""
+}
+
 func resolveOldDeadAddr(reqOldAddr, thirdAddr string, peers []string) string {
 	if reqOldAddr != "" {
 		return reqOldAddr
@@ -284,6 +299,16 @@ func resetRoleAddressing(cfg config.Cluster, role, newAddr string) config.Cluste
 	return withRoleInterfaces(out, role, nil)
 }
 
+func probeLocal(m map[string]string, name string) string { return cmp.Or(m[name], name) }
+
+func probeLocals(m map[string]string, names []string) []string {
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = probeLocal(m, n)
+	}
+	return out
+}
+
 // roleInterfaces is a role's own interface names, from the pre-onboarding
 // broadcast match.
 type roleInterfaces struct {
@@ -353,40 +378,95 @@ func matchCandidateInterfaces(ctx context.Context, cfg *config.Cluster, addr str
 	if err != nil {
 		return nil, nil, err
 	}
-	ri := &roleInterfaces{Workers: make(map[string]string), Mgmt: status.MgmtInterface}
+	ri, warnings := candidateRoleInterfaces(cfg, trunks, canonicalOf, mapping, status.MgmtInterface)
+	return ri, warnings, nil
+}
+
+// candidateRoleInterfaces turns a broadcast match (this core's trunk -> candidate interface) into the candidate's
+// names per canonical trunk. An alias nothing was heard on takes this core's name, like the founding does.
+func candidateRoleInterfaces(cfg *config.Cluster, trunks []string, canonicalOf, mapping map[string]string, mgmt string) (*roleInterfaces, []string) {
+	ri := &roleInterfaces{Workers: make(map[string]string), Mgmt: mgmt}
 	var warnings []string
 	for _, local := range sortedTrunkNames(mapping) {
 		canonical := canonicalOf[local]
 		if mapping[local] == "" {
-			warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, keeping the name %s", canonical, canonical))
+			if !config.IsAlias(canonical) {
+				warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, keeping the name %s", canonical, canonical))
+			}
 			continue
 		}
 		ri.Workers[canonical] = mapping[local]
 	}
-	return ri, warnings, nil
+	for _, local := range trunks {
+		if canonical := canonicalOf[local]; config.IsAlias(canonical) && ri.Workers[canonical] == "" {
+			ri.Workers[canonical] = local
+			warnings = append(warnings, fmt.Sprintf("trunk %s: no candidate interface heard, assuming %s (its name on this core)", canonical, local))
+		}
+	}
+	if ri.Mgmt == "" && config.IsAlias(cfg.Platform.Mgmt) {
+		ri.Mgmt = cfg.Platform.ResolveMgmt(cfg.Role)
+	}
+	return ri, warnings
 }
 
 // resetRoleAddressingInConfig is resetRoleAddressing's load/validate/
 // save/reload counterpart, mirroring updateTrustedHostsInConfig's own
 // exact shape.
 func resetRoleAddressingInConfig(cfgPath, role, newAddr string, ri *roleInterfaces) (config.Cluster, error) {
-	current, err := config.Load(cfgPath)
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return config.Cluster{}, fmt.Errorf("load current config: %w", err)
 	}
-	updated := resetRoleAddressing(*current, role, newAddr)
-	if ri != nil {
-		updated = withRoleInterfaces(updated, role, ri)
-	}
+	updated := plannedRoleAddressing(*current, role, newAddr, ri)
 	if result := updated.ValidateExtended(); !result.OK() {
 		return config.Cluster{}, fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, &updated); err != nil {
+	if j := cfgJournal.Load(); j != nil {
+		if err := j.saveThroughJournal(current, &updated, "node-operation"); err != nil {
+			return config.Cluster{}, fmt.Errorf("save through the configuration journal: %w", err)
+		}
+		saved, err := datastore.Load(cfgPath)
+		if err != nil {
+			return config.Cluster{}, fmt.Errorf("reload after the journal save: %w", err)
+		}
+		currentConfig.Store(saved)
+		return *saved, nil
+	}
+	if err := datastore.Save(cfgPath, &updated); err != nil {
 		return config.Cluster{}, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(&updated)
 	return updated, nil
 }
+
+// plannedRoleAddressing is cfg with role's addressing reset for newAddr and, when known, the role's own interfaces.
+func plannedRoleAddressing(cfg config.Cluster, role, newAddr string, ri *roleInterfaces) config.Cluster {
+	updated := resetRoleAddressing(cfg, role, newAddr)
+	if ri != nil {
+		updated = withRoleInterfaces(updated, role, ri)
+	}
+	return updated
+}
+
+// retryNodeStep runs step until it succeeds or wait has passed: a journal write needs a leader among the members,
+// and right after a membership change the cluster may still be electing one.
+func retryNodeStep(wait time.Duration, step func() error) error {
+	deadline := time.Now().Add(wait)
+	for {
+		err := step()
+		if err == nil || time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(nodeStepRetryEvery)
+	}
+}
+
+const (
+	nodeStepRetryFor   = 45 * time.Second
+	nodeStepRetryEvery = 3 * time.Second
+)
 
 // resetRoleAddressingRequest is POST /api/v1/nodes/reset-role-addressing's
 // body.
@@ -548,18 +628,53 @@ func updateTrustedHostsHandler(cfgPath string, observer *cluster.Observer, arbit
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "hosts (non-empty) is required"})
 			return
 		}
-		if err := updateTrustedHostsInConfig(cfgPath, req.Hosts); err != nil {
+		hosts, kept, err := updateTrustedHostsKeepingPeers(cfgPath, req.Hosts)
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
-		applyLiveTrustedHosts(cfgPath, req.Hosts, observer, arbiterMgr, leaseSyncHandler)
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		if len(kept) > 0 {
+			loglevel.Warnf("[API:NODES] trusted_hosts update from %s would drop %v, still configured as this node or its peers; kept them", r.RemoteAddr, kept)
+		}
+		applyLiveTrustedHosts(cfgPath, hosts, observer, arbiterMgr, leaseSyncHandler)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "kept": kept})
 	}
+}
+
+// updateTrustedHostsKeepingPeers saves hosts as the trusted hosts, except that a host of this node or of a configured
+// peer is never dropped: a full list is a view of its sender, and a sender with an outdated view (a core leaving after
+// it was replaced) must not undo a newer membership change.
+func updateTrustedHostsKeepingPeers(cfgPath string, hosts []string) (saved, kept []string, err error) {
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("load current config: %w", err)
+	}
+	saved = append([]string(nil), hosts...)
+	for _, h := range memberHosts(current) {
+		if !slices.Contains(saved, h) && slices.Contains(current.TrustedHosts, h) {
+			saved = append(saved, h)
+			kept = append(kept, h)
+		}
+	}
+	if err := saveTrustedHostsLocked(cfgPath, current, saved); err != nil {
+		return nil, nil, err
+	}
+	return saved, kept, nil
+}
+
+func memberHosts(c *config.Cluster) []string {
+	hosts := []string{hostOnly(c.ControlAddr)}
+	for _, p := range c.Peers {
+		hosts = append(hosts, hostOnly(p))
+	}
+	return hosts
 }
 
 func applyLiveTrustedHosts(cfgPath string, hosts []string, observer *cluster.Observer, arbiterMgr *arbiter.Manager, leaseSyncHandler *leasesync.Handler) {
 	hostsToApply := hosts
-	if freshCfg, err := config.Load(cfgPath); err == nil {
+	if freshCfg, err := datastore.Load(cfgPath); err == nil {
 		base := append(append([]string(nil), hosts...), "127.0.0.1")
 		hostsToApply = fallbackAddrsTrustedHosts(base, computeFallbackTargets(freshCfg, observer))
 	}
@@ -573,15 +688,23 @@ func applyLiveTrustedHosts(cfgPath string, hosts []string, observer *cluster.Obs
 }
 
 func updateTrustedHostsInConfig(cfgPath string, hosts []string) error {
-	current, err := config.Load(cfgPath)
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("load current config: %w", err)
 	}
+	return saveTrustedHostsLocked(cfgPath, current, hosts)
+}
+
+// saveTrustedHostsLocked saves hosts as current's trusted hosts; the caller holds cfgWriteMu and loaded current under
+// it.
+func saveTrustedHostsLocked(cfgPath string, current *config.Cluster, hosts []string) error {
 	current.TrustedHosts = hosts
 	if result := current.ValidateExtended(); !result.OK() {
 		return fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)
@@ -591,7 +714,9 @@ func updateTrustedHostsInConfig(cfgPath string, hosts []string) error {
 // removePeerInConfig drops addr from cfgPath's own Peers list, saves, and
 // refreshes currentConfig.
 func removePeerInConfig(cfgPath, addr string) (updated bool, err error) {
-	current, err := config.Load(cfgPath)
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return false, fmt.Errorf("load current config: %w", err)
 	}
@@ -611,7 +736,7 @@ func removePeerInConfig(cfgPath, addr string) (updated bool, err error) {
 	if result := current.ValidateExtended(); !result.OK() {
 		return false, fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return false, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)
@@ -649,10 +774,12 @@ func removePeerHandler(cfgPath string, observer *cluster.Observer, ag *agent.Age
 		} else if changed {
 			applyLiveTrustedHosts(cfgPath, hosts, observer, arbiterMgr, leaseSyncHandler)
 		}
-		if req.Role != "" {
+		if req.Role != "" && updated && roleHolderAddr(observer, req.Role, req.Addr) == "" {
 			if err := applyRoleAddressingReset(cfgPath, req.Role, "", nil, observer, ag); err != nil {
 				loglevel.Warnf("[API:NODES] reset %s's addressing: %v", req.Role, err)
 			}
+		} else if req.Role != "" {
+			loglevel.Infof("[API:NODES] %s's addressing kept: %s was no longer a peer here or another peer holds the role", req.Role, req.Addr)
 		}
 
 		if updated {
@@ -682,9 +809,14 @@ func forwardRemovePeer(cfg *config.Cluster, req removePeerRequest) {
 
 // removeTrustedHostInConfig drops host from TrustedHosts and saves.
 func removeTrustedHostInConfig(cfgPath, host string) (hosts []string, changed bool, err error) {
-	current, err := config.Load(cfgPath)
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return nil, false, fmt.Errorf("load current config: %w", err)
+	}
+	if slices.Contains(memberHosts(current), host) {
+		return current.TrustedHosts, false, nil
 	}
 	for _, h := range current.TrustedHosts {
 		if h == host {
@@ -696,7 +828,7 @@ func removeTrustedHostInConfig(cfgPath, host string) (hosts []string, changed bo
 	if !changed || len(hosts) == 0 {
 		return current.TrustedHosts, false, nil
 	}
-	if err := updateTrustedHostsInConfig(cfgPath, hosts); err != nil {
+	if err := saveTrustedHostsLocked(cfgPath, current, hosts); err != nil {
 		return nil, false, err
 	}
 	return hosts, true, nil
@@ -914,6 +1046,12 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 			thirdAddr = ""
 		}
 
+		if own := roleHolderAddr(observer, req.Role, newControlAddr); own != "" && own != req.OldAddr {
+			if req.OldAddr != "" {
+				loglevel.Warnf("[API:NODES] %s is held by %s here, not by %s as the request says; replacing %s", req.Role, own, req.OldAddr, own)
+			}
+			req.OldAddr = own
+		}
 		oldDeadAddr := resolveOldDeadAddr(req.OldAddr, thirdAddr, cfg.Peers)
 		if thirdAddr == "" {
 			if configured := configuredThirdAddr(cfg.ControlAddr, cfg.Peers, oldDeadAddr, newControlAddr); configured != "" {
@@ -946,14 +1084,18 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 			loglevel.Infof("[API:NODES] %s interfaces from the broadcast match: trunks %v, mgmt %q", req.Role, ri.Workers, ri.Mgmt)
 		}
 
+		applyReset := func(c *config.Cluster) {
+			observer.SetFallbackAddrs(computeFallbackTargets(c, observer))
+			clearStalePathReliability(observer, c, req.Role)
+			applyAgentAddressing(ag, c)
+		}
 		resetCfg, resetErr := resetRoleAddressingInConfig(cfgPath, req.Role, newControlAddr, ri)
 		if resetErr != nil {
-			loglevel.Warnf("[API:NODES] reset %s's own scope-addressing defaults: %v", req.Role, resetErr)
-			resetCfg = *cfg
+			// The replacement still gets its role's new addressing; the cluster save is retried after the peer swap.
+			loglevel.Warnf("[API:NODES] reset %s's own scope-addressing defaults: %v (retried after the peer swap)", req.Role, resetErr)
+			resetCfg = plannedRoleAddressing(*cfg, req.Role, newControlAddr, ri)
 		} else {
-			observer.SetFallbackAddrs(computeFallbackTargets(&resetCfg, observer))
-			clearStalePathReliability(observer, &resetCfg, req.Role)
-			applyAgentAddressing(ag, &resetCfg)
+			applyReset(&resetCfg)
 		}
 
 		replacement := resetCfg
@@ -991,6 +1133,22 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 			CoreTLSCertPEM: readFileBestEffort(cfg.TLSCert),
 			CoreTLSKeyPEM:  readFileBestEffort(cfg.TLSKey),
 		}
+		if isCoreRole(cfg.Role) && cfg.PSK != "" {
+			if keys, err := databaseKeys(cfg); err != nil {
+				loglevel.Warnf("[API:NODES] database keys for %s: %v (it derives them from the cluster key)", req.Addr, err)
+			} else if payload.DatabaseKeys, err = json.Marshal(keys); err != nil {
+				loglevel.Warnf("[API:NODES] database keys for %s: %v", req.Addr, err)
+			}
+		}
+		if j := cfgJournal.Load(); j != nil {
+			if st, err := j.doc.AdoptionStamp(&replacement); err != nil {
+				loglevel.Warnf("[API:NODES] journal position for %s: %v (it starts from the beginning)", req.Addr, err)
+			} else if st == nil {
+				loglevel.Warnf("[API:NODES] %s gets no journal position: its configuration differs from the journal's", req.Addr)
+			} else {
+				payload.JournalStamp = st
+			}
+		}
 		if err := pushAdoptConfig(req.Addr, req.OTP, payload); err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "push to replacement: " + err.Error()})
 			return
@@ -999,7 +1157,7 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 		selfTrustedErr := updateTrustedHostsInConfig(cfgPath, newTrustedHosts)
 		if selfTrustedErr == nil {
 			hostsToApply := newTrustedHosts
-			if freshCfg, err := config.Load(cfgPath); err == nil {
+			if freshCfg, err := datastore.Load(cfgPath); err == nil {
 				base := append(append([]string(nil), newTrustedHosts...), "127.0.0.1")
 				hostsToApply = fallbackAddrsTrustedHosts(base, computeFallbackTargets(freshCfg, observer))
 			}
@@ -1011,21 +1169,34 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 				leaseSyncHandler.SetTrustedHosts(hostsToApply)
 			}
 		}
-		var thirdTrustedErr error
+		selfUpdated, selfErr := updatePeerInConfig(cfgPath, oldDeadAddr, newControlAddr)
+		if selfErr == nil && selfUpdated {
+			applyLivePeerSwap(observer, oldDeadAddr, newControlAddr)
+		}
+		var selfAddressingErr error
+		if resetErr != nil {
+			selfAddressingErr = retryNodeStep(nodeStepRetryFor, func() error {
+				c, err := resetRoleAddressingInConfig(cfgPath, req.Role, newControlAddr, ri)
+				if err == nil {
+					applyReset(&c)
+				}
+				return err
+			})
+			if selfAddressingErr != nil {
+				loglevel.Warnf("[API:NODES] reset %s's addressing still failed after the peer swap: %v", req.Role, selfAddressingErr)
+			} else {
+				loglevel.Infof("[API:NODES] reset %s's addressing saved after the peer swap", req.Role)
+			}
+		}
+		var thirdErr, thirdTrustedErr error
 		if thirdAddr == "" {
 		} else if tokErr == nil {
+			// Peers first: the third core keeps every configured peer's host in trusted_hosts, so the replaced
+			// address must stop being its peer before the new list can drop it.
+			thirdErr = pushUpdatePeer(cfg, thirdAddr, adminToken, oldDeadAddr, newControlAddr)
 			thirdTrustedErr = pushUpdateTrustedHosts(cfg, thirdAddr, adminToken, newTrustedHosts)
 		} else {
-			thirdTrustedErr = tokErr
-		}
-
-		selfUpdated, selfErr := updatePeerInConfig(cfgPath, oldDeadAddr, newControlAddr)
-		var thirdErr error
-		if thirdAddr == "" {
-		} else if tokErr == nil {
-			thirdErr = pushUpdatePeer(cfg, thirdAddr, adminToken, oldDeadAddr, newControlAddr)
-		} else {
-			thirdErr = tokErr
+			thirdErr, thirdTrustedErr = tokErr, tokErr
 		}
 
 		var thirdAddressingErr error
@@ -1033,7 +1204,9 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 			// Same sole-survivor reasoning as thirdErr/thirdTrustedErr
 			// above — nothing to push yet.
 		} else if tokErr == nil {
-			thirdAddressingErr = pushResetRoleAddressing(cfg, thirdAddr, adminToken, req.Role, newControlAddr, ri)
+			thirdAddressingErr = retryNodeStep(nodeStepRetryFor, func() error {
+				return pushResetRoleAddressing(cfg, thirdAddr, adminToken, req.Role, newControlAddr, ri)
+			})
 		} else {
 			thirdAddressingErr = tokErr
 		}
@@ -1051,8 +1224,9 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 		resp := map[string]interface{}{"ok": true, "peers_updated": true, "trusted_hosts_updated": true}
 		if selfErr != nil {
 			resp["self_peer_update_error"] = selfErr.Error()
-		} else if selfUpdated {
-			applyLivePeerSwap(observer, oldDeadAddr, newControlAddr)
+		}
+		if selfAddressingErr != nil {
+			resp["self_addressing_reset_error"] = selfAddressingErr.Error()
 		}
 		if selfTrustedErr != nil {
 			resp["self_trusted_hosts_update_error"] = selfTrustedErr.Error()
@@ -1079,7 +1253,9 @@ func replaceNodeHandler(cfgPath string, observer *cluster.Observer, ag *agent.Ag
 // updatePeerInConfig reconciles cfgPath's own Peers list against (oldAddr,
 // newAddr), saves, and refreshes currentConfig.
 func updatePeerInConfig(cfgPath, oldAddr, newAddr string) (updated bool, err error) {
-	current, err := config.Load(cfgPath)
+	cfgWriteMu.Lock()
+	defer cfgWriteMu.Unlock()
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return false, fmt.Errorf("load current config: %w", err)
 	}
@@ -1117,7 +1293,7 @@ func updatePeerInConfig(cfgPath, oldAddr, newAddr string) (updated bool, err err
 	if !result.OK() {
 		return false, fmt.Errorf("updated config failed validation: %v", result.Errors)
 	}
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return false, fmt.Errorf("save: %w", err)
 	}
 	currentConfig.Store(current)
@@ -1181,4 +1357,46 @@ func mgmtIfaceIfServing(p *config.Platform) string {
 		return p.Mgmt
 	}
 	return ""
+}
+
+// releaseGrantsRequest is POST /api/v1/token/release's body.
+type releaseGrantsRequest struct {
+	NodeID string `json:"node_id"`
+}
+
+// releaseGrantsHandler drops the scope ownership this core granted to a node that has stopped serving and is leaving.
+func releaseGrantsHandler(arbiterMgr *arbiter.Manager) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req releaseGrantsRequest
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil || req.NodeID == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "node_id is required"})
+			return
+		}
+		if arbiterMgr == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "no token manager on this core"})
+			return
+		}
+		released := arbiterMgr.ReleaseOwner(req.NodeID)
+		loglevel.Infof("[API:NODES] released %d scope ownership(s) of leaving node %s: %v", len(released), req.NodeID, released)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "released": released})
+	}
+}
+
+// postAdmin POSTs body with the admin token and fails on any answer but 200.
+func postAdmin(client *http.Client, url, adminToken string, body []byte) error {
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("unreachable: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("%s", resp.Status)
+	}
+	return nil
 }

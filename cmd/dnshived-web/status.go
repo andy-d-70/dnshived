@@ -165,6 +165,10 @@ func fetchAllStatusLegacy(nodes []NodeConfig) []statusRow {
 // computeRowDisplay fills in each row's precomputed display fields.
 func computeRowDisplay(rows []statusRow) {
 	disabled := disabledScopeSet(rows)
+	wantPeers := 2
+	if twoCoreCluster(rows) {
+		wantPeers = 1
+	}
 	for i := range rows {
 		row := &rows[i]
 		row.Nickname = row.Node.displayName()
@@ -201,8 +205,8 @@ func computeRowDisplay(rows []statusRow) {
 		}
 		if isCoreRole(row.Status.Role) {
 			known := len(row.Status.PeersVisible) + len(row.Status.PeersUnreachable)
-			if known < 2 {
-				row.Info += fmt.Sprintf(" — ⚠ knows only %d/2 other core peer(s)", known)
+			if known < wantPeers {
+				row.Info += fmt.Sprintf(" — ⚠ knows only %d/%d other core peer(s)", known, wantPeers)
 			}
 			row.HoldsMgmtVIP = row.Status.HoldsMgmtVIP
 		}
@@ -569,6 +573,18 @@ func pathsSummary(rows []clusterPathRow) (text, class string) {
 	return text, class
 }
 
+// twoCoreCluster: at most two cores answer and none of them knows more than one other core.
+func twoCoreCluster(rows []statusRow) bool {
+	cores, most := 0, 0
+	for _, row := range rows {
+		if row.FetchError == "" && isCoreRole(row.Status.Role) {
+			cores++
+			most = max(most, len(row.Status.PeersVisible)+len(row.Status.PeersUnreachable))
+		}
+	}
+	return cores <= 2 && most == 1
+}
+
 // arbiterQuorumStatus summarizes "who is arbiter now" for Overview.
 func arbiterQuorumStatus(rows []statusRow) (text, class string) {
 	var present []string
@@ -591,6 +607,9 @@ func arbiterQuorumStatus(rows []statusRow) (text, class string) {
 		}
 	}
 	n := len(present)
+	if twoCoreCluster(rows) && n == 2 && minKnown >= 1 {
+		return fmt.Sprintf("2/2 (%s)", strings.Join(present, ", ")), "ok"
+	}
 	switch {
 	case n >= 3 && minKnown >= 2:
 		class = "ok"
@@ -637,6 +656,8 @@ func versionMismatchWarning(rows []statusRow) string {
 // own leading ALL-CAPS tag.
 func coherenceWarningTitle(w string) string {
 	switch {
+	case strings.HasPrefix(w, "MEMBERSHIP:"):
+		return "This core still has the address as a peer although it is no longer a member of the cluster: adding, replacing or removing a node did not finish on every core. The core keeps probing it and counts it for nothing else. Finish or repeat the node operation under Cluster settings, Nodes."
 	case strings.HasPrefix(w, "DUAL-ACTIVE:"):
 		return "Two workers both believe they're serving this scope's DHCP at the same time — a real, active safety violation (the one thing this whole project's gate/witness design exists to prevent). Should never happen; investigate immediately, don't assume it will self-heal."
 	case strings.HasPrefix(w, "NO TOKEN:"):
@@ -652,9 +673,13 @@ func coherenceWarningTitle(w string) string {
 	case strings.HasPrefix(w, "CLOCK SKEW:"):
 		return "The flagged node's reported time differs by more than 5 seconds from this web host's clock, measured against the moment the data was fetched, in two readings in a row. Witness-token expiry and VRRP timing assume synced clocks. Check NTP/chrony on the flagged node; if every node is flagged, check the clock of the host named in the message."
 	case strings.HasPrefix(w, "MEMBERSHIP:"):
-		return "This node's own peer list (cluster.json peers) disagrees with the cluster's current core nodes. A stale entry usually means a decommission never reached this node; a missing one means it was never told about a node that joined. Either way the nodes are no longer working from the same membership: quorum sizing, peer probing and trusted_hosts can all differ between them. Fix the node's peer list rather than waiting, it does not heal on its own."
+		return "This node's own peer list (cluster.json peers) disagrees with the cluster's current core nodes. A stale entry usually means a decommission never reached this node; a missing one means it was never told about a node that joined. Either way the nodes are no longer working from the same membership: quorum sizing, peer probing and trusted_hosts can all differ between them. A core repairs a stale entry by itself once the old address is unreachable for two minutes and the other cores and the new core confirm the new one; anything else needs the node's peer list fixed."
+	case strings.HasPrefix(w, "JOURNAL:"):
+		return "This core's configuration stopped following the configuration journal at a conflict. It takes a copy from a core that follows the journal without errors and keeps its own differing values in the conflict log. It waits when no core offers a usable copy, and it stops for a person when the copy would change many items. Then an administrator declares one core's configuration the cluster's state (POST /api/v1/cfgjournal/rebase on that core, a backup is taken first); the other cores follow it."
+	case strings.HasPrefix(w, "STORE:"):
+		return "A replicated store (DNS records, configuration journal or DHCP leases) is not following: either a core has refused the leader's records for over a minute, or the leader changed ten times or more within five minutes. Writes still need a majority of cores; the core's daemon log shows the reason."
 	case strings.HasPrefix(w, "TRUNK PATH:"):
-		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. Most common cause on Debian 13: reverse-path filtering (net.ipv4.conf.<trunk>.rp_filter, default 2) drops beacons on a trunk with no IPv4 address; dnshived sets it to 0 when it brings the trunk up, but a non-zero net.ipv4.conf.all.rp_filter still overrides that (the daemon log names it). Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
+		return "This node sends topology beacons on this trunk but has heard none from any other core node on it, so the cluster cannot use this trunk as a path between nodes. A common cause is reverse-path filtering (rp_filter) on a trunk without an IPv4 address; dnshived checks this every few seconds and switches it off again. If the filter cannot be switched off, the warning names the setting: net.ipv4.conf.all.rp_filter must be 0 and is the administrator's to set. Otherwise check cabling, switch/bridge VLAN config, and that the peers actually sit on this trunk."
 	case strings.HasPrefix(w, "OUTAGE HOLD:"):
 		return "After a start a node compares its configuration with its peers before it starts scopes, and a node that was declared removed (the operator ran force-standalone on another node) stops serving. A hold from a start clears by itself once the peers agree or the catch-up has run; a membership hold needs the node to be re-adopted from Cluster Config. A node that serves an unverified configuration found no peer within 30 seconds."
 	case strings.HasPrefix(w, "OUTAGE RULES:"):
@@ -806,7 +831,9 @@ func checkCoherence(rows []statusRow, tokens map[string]tokenInfo, observerName 
 	}
 
 	warnings = append(warnings, membershipWarnings(rows)...)
+	warnings = append(warnings, journalResyncWarnings(rows)...)
 	warnings = append(warnings, trunkPathWarnings(rows)...)
+	warnings = append(warnings, storeWarnings(rows)...)
 	warnings = append(warnings, configRevisionWarnings(rows)...)
 	warnings = append(warnings, outageRulesWarnings(rows)...)
 
@@ -850,6 +877,20 @@ func outageRulesWarnings(rows []statusRow) []string {
 	return warnings
 }
 
+// journalApplied is the journal position a core reports in config_journal.applied_rev, 0 without the journal.
+func journalApplied(state json.RawMessage) uint64 {
+	if !journalOn(state) {
+		return 0
+	}
+	var st struct {
+		Applied uint64 `json:"applied_rev"`
+	}
+	if json.Unmarshal(state, &st) != nil {
+		return 0
+	}
+	return st.Applied
+}
+
 // configRevisionWarnings compares the config revision of the core nodes: a
 // node behind the highest one, a node at the same revision with different
 // content (a hand edit; never changed automatically), and nodes that do not
@@ -871,6 +912,13 @@ func configRevisionWarnings(rows []statusRow) []string {
 		}
 	}
 	v2 := useHashV2(statuses)
+	// Under the configuration journal the per-core counters are not comparable; the journal position is.
+	journal := len(statuses) > 0
+	for _, st := range statuses {
+		if journalApplied(st.ConfigJournal) == 0 {
+			journal = false
+		}
+	}
 	for _, row := range rows {
 		if row.FetchError != "" || !isCoreRole(row.Status.Role) {
 			continue
@@ -880,6 +928,9 @@ func configRevisionWarnings(rows []statusRow) []string {
 			continue
 		}
 		r := *row.Status.ConfigRevision
+		if journal {
+			r = int64(journalApplied(row.Status.ConfigJournal))
+		}
 		h := pickHash(row.Status, v2)
 		reporting = append(reporting, seen{row.Status.Role, r, h})
 		if r > highest {
@@ -896,10 +947,14 @@ func configRevisionWarnings(rows []statusRow) []string {
 			differs = append(differs, s.role)
 		}
 	}
-	if len(behind) > 0 {
+	if len(behind) > 0 && journal {
+		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s is behind in the configuration journal (cluster at %d); it catches up through the journal", strings.Join(behind, ", "), highest))
+	} else if len(behind) > 0 {
 		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s missed a commit; the cluster is at revision %d. The web UI brings it up to date within about two minutes", strings.Join(behind, ", "), highest))
 	}
-	if len(differs) > 0 {
+	if len(differs) > 0 && journal {
+		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s differs from the other nodes at the same journal position %d; a field kept outside the journal (interface names, peers, trusted hosts) differs", strings.Join(differs, ", "), highest))
+	} else if len(differs) > 0 {
 		warnings = append(warnings, fmt.Sprintf("CONFIG REVISION: %s differs from the other nodes at the same revision %d (a hand edit?) and is not changed automatically", strings.Join(differs, ", "), highest))
 	}
 	if len(noRev) > 0 && len(reporting) > 0 {
@@ -979,7 +1034,11 @@ func trunkPathWarnings(rows []statusRow) []string {
 		}
 		for _, trunk := range row.Status.TopologyTrunks {
 			if !heard[trunk] {
-				warnings = append(warnings, fmt.Sprintf("TRUNK PATH: %s hears no beacon from any peer on %s", row.Status.Role, trunk))
+				w := fmt.Sprintf("TRUNK PATH: %s hears no beacon from any peer on %s", row.Status.Role, trunk)
+				if why := row.Status.TopologyTrunkFilters[trunk]; why != "" {
+					w += " (" + why + ")"
+				}
+				warnings = append(warnings, w)
 			}
 		}
 	}
@@ -1016,7 +1075,7 @@ func membershipWarnings(rows []statusRow) []string {
 		sort.Strings(extra)
 		sort.Strings(missing)
 		if len(extra) > 0 {
-			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s still lists %s as a peer, not a current cluster member", row.Status.Role, strings.Join(extra, ", ")))
+			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s lists %s, no longer a member", row.Status.Role, strings.Join(extra, ", ")))
 		}
 		if len(missing) > 0 {
 			warnings = append(warnings, fmt.Sprintf("MEMBERSHIP: %s does not list %s as a peer", row.Status.Role, strings.Join(missing, ", ")))
@@ -1043,6 +1102,14 @@ func planeHealthWhatInfo(what string) (soft bool, title string) {
 		return false, "This node's own DHCP gate state doesn't match what it last believed it set — a real, report-only drift signal worth investigating if it doesn't clear."
 	case "trunk_link_down":
 		return false, "This node's own physical trunk interface has lost carrier (cable unplugged, switch port down, ...) — every scope on that trunk has been force-closed immediately as a safety precaution. Clears automatically the moment the physical link comes back; if it doesn't, check the cable/switch port directly."
+	case "neighbour_table":
+		return false, "The kernel's ARP table on this node is nearly full or too small for the number of scopes. Each scope needs an entry for every other core and the probe host; when the table is full, VRRP messages between the cores fail and clients may not be reached. Raise net.ipv4.neigh.default.gc_thresh1/2/3 on this host as described in the installation guide."
+	case "config_refused":
+		return false, "dnsmasq does not accept the configuration dnshived built from the current data, so the previous one is still in use: later changes are not answered yet. The message names the line; correct that entry."
+	case "own_dhcp_unused":
+		return true, "This scope is set to be answered by dnshived's own DHCP server, but something in its data cannot be converted, so dnsmasq answers it. The message says what."
+	case "trunk_missing":
+		return false, "A trunk named in the cluster configuration has no interface on this node: either its mapping (for example trunk1 to ens19) is missing for this node, or the mapped interface does not exist. No scope on that trunk can be built here until it is fixed. The mapping of each node is shown in the topology view."
 	case "peer_mgmt_down":
 		return false, "Another core node's own mgmt/control-plane path is unreachable, but it's confirmed still alive via its own scope-VLAN address (dual-path reachability) — its management interface itself is likely down (cable, switch port, VM NIC), not the node as a whole. That node's own witness/quorum participation may already be degraded as a result; DHCP for its own scopes may already have failed over to a survivor. Clears automatically once its mgmt path is reachable again."
 	default:
@@ -1062,7 +1129,7 @@ func planeWarningBody(pw string) string {
 
 func isInterfaceWarning(pw string) bool {
 	body := planeWarningBody(pw)
-	return strings.HasPrefix(body, "trunk_link_down ") || strings.HasPrefix(body, "peer_mgmt_down ")
+	return strings.HasPrefix(body, "trunk_link_down ") || strings.HasPrefix(body, "trunk_missing ") || strings.HasPrefix(body, "peer_mgmt_down ")
 }
 
 func unreachableNodeNames(rows []statusRow, mgmtOnlyAddrs map[string]bool) []string {
@@ -1183,7 +1250,7 @@ var statusTmpl = template.Must(template.New("status").Funcs(template.FuncMap{
 	"coherenceTitle": coherenceWarningTitle,
 }).Parse(`<!doctype html>
 <title>dnshived-web — overview</title>
-` + styleHTML + `
+` + styleHTML + overviewRasterStyle + `
 ` + navHTML + `
 <h1 class="ov-h1">Overview <button type="button" id="ov-arrange" class="ov-arrange" title="Choose which widgets to show, then move and resize them on the grid">Arrange</button></h1>
 
@@ -1290,10 +1357,13 @@ setting once every node is reachable.</strong></p>
 {{end}}</section>
 
 <section class="card" data-w="paths">
-<h2>Cluster paths <span class="info-ico" title="each worker trunk's own alternate path to every other core role — continuously monitored, not actively used until a peer's primary (mgmt) path goes down">ⓘ</span></h2>
-<p class="{{.PathsSummaryClass}} card-big">{{.PathsSummaryText}}</p>
-{{if .VLANPaths}}<p class="dim">{{.VLANPaths}} VLAN path(s) run over the trunks.</p>{{end}}
-{{if .PathRows}}<p><a href="#" onclick="document.getElementById('paths-modal').showModal();return false;">Details →</a></p>{{end}}
+<h2>Telemetry <span class="info-ico" title="what each core node reports about itself right now, and the paths between the nodes; hover a value for the details">ⓘ</span> <span class="dim" style="font-size:12px;font-weight:400" title="CPU, memory, swap and disk: the percentage in use, not free">% = used</span></h2>
+{{if .Telemetry}}<table class="small fixed-table telemetry"><colgroup><col style="width:19%"><col style="width:12%"><col style="width:17%"><col style="width:12%"><col style="width:13%"><col style="width:12%"><col style="width:15%"></colgroup>
+<tr><th>Node</th><th title="CPU busy">CPU</th><th title="1-minute load / number of CPUs">Load</th><th title="memory in use, without reclaimable cache">Mem</th><th title="swap space in use">Swap</th><th title="space used on the fullest filesystem dnshived writes to">Disk</th><th title="disk pressure: share of the last 60 s in which something waited for the disk">IO wait</th></tr>
+{{range .Telemetry}}<tr><td title="{{.Title}}"><span class="node-{{.Name}}">{{.Name}}</span></td>{{range .Cells}}<td class="{{.Class}}" title="{{.Title}}">{{.Text}}</td>{{end}}</tr>
+{{end}}</table>{{end}}
+<p><span class="{{.PathsSummaryClass}}" title="each worker trunk's own alternate path to every other core role — continuously monitored, not actively used until a peer's primary (mgmt) path goes down{{if .VLANPaths}}. {{.VLANPaths}} VLAN path(s) run over the trunks{{end}}">{{.PathsSummaryText}}</span>
+{{if .PathRows}} <a href="#" onclick="document.getElementById('paths-modal').showModal();return false;">Details →</a>{{end}}</p>
 </section>
 
 <section class="card" data-w="health">
@@ -1303,7 +1373,7 @@ setting once every node is reachable.</strong></p>
 <li class="{{.ConfigSaneClass}}" title="{{if .ConfigSaneTitle}}{{.ConfigSaneTitle}}{{else}}every node's own live-observed state (interfaces, sockets, ...) checked against what is configured; separate from State, which is FSM/quorum health only{{end}}"><b>Config sane</b> {{.ConfigSaneText}}</li>
 <li class="{{.InterfaceHealthClass}}" title="physical trunk carrier state (link up/down) per node; a link-down trunk force-closes DHCP for every scope on it"><b>Interfaces</b> {{.InterfaceHealthText}}</li>
 <li class="{{.TrunksClass}}" title="{{if .TrunksTitle}}{{.TrunksTitle}}{{else}}every configured trunk on every stable core: verified once that node has heard a topology beacon from another core on it, assumed while nothing has been heard{{end}}"><b>Trunks</b> {{.TrunksText}}</li>
-<li class="{{.ArbiterQuorumClass}}" title="every core node also runs its own arbiter instance; a witness grant needs 2 of these 3 to agree, so this is who is arbiter now, not a single node"><b>Arbiter quorum</b> {{.ArbiterQuorumText}}</li>
+<li class="{{.ArbiterQuorumClass}}" title="every core hands out witness tokens; a scope is served only with grants from 2 of the 3 cores, shown here are the cores that answer"><b>Witness quorum</b> {{.ArbiterQuorumText}}</li>
 <li class="{{if eq .Witness "healthy"}}ok{{else}}warn{{end}}" title="the time-limited token that authorizes a node to keep a scope's DHCP gate open — renewed continuously while healthy; a node that stops renewing (crash, network loss) has its gate close automatically once its current token expires, which is what actually prevents two nodes serving the same scope at once. Shown: witness state, then how many tokens are active"><b>Witness</b> {{.Witness}} · {{.ActiveTokens}} active</li>
 <li class="{{.DaemonSummaryClass}}" title="systemd unit health (dnshived itself, dnsmasq, keepalived, relays, ...) on every node; independent of State: a unit can be unhealthy while the cluster's own quorum logic stays fine, and vice versa"><b>Daemons</b> {{.DaemonSummary}} <a href="/daemons">details →</a></li>
 </ul>
@@ -1317,6 +1387,7 @@ setting once every node is reachable.</strong></p>
 {{else}}<p class="dim">(no events yet)</p>{{end}}
 </section>
 </div>
+` + overviewRasterScriptHTML + `
 
 <script>
 (function(){
@@ -1400,7 +1471,7 @@ setting once every node is reachable.</strong></p>
 {{end}}
 </dialog>
 {{end}}
-` + overviewRasterScriptHTML))
+`))
 
 // attnItem is one line of the Needs attention card.
 type attnItem struct{ Text, Title string }
@@ -1420,6 +1491,14 @@ func warningKind(w string) string {
 // groupWarnings turns the coherence warnings into card lines: warnings of a kind
 // that occurs attnGroupMin times or more become one line with the first warning,
 // the count up front and the full list as tooltip, so many alike cannot fill the card.
+// attnTitle is the tooltip of one attention line: the full text, which the card may cut, and what it means.
+func attnTitle(w string) string {
+	if why := coherenceWarningTitle(w); why != "" {
+		return w + "\n\n" + why
+	}
+	return w
+}
+
 func groupWarnings(ws []string) []attnItem {
 	counts := map[string]int{}
 	for _, w := range ws {
@@ -1430,7 +1509,7 @@ func groupWarnings(ws []string) []attnItem {
 	for _, w := range ws {
 		k := warningKind(w)
 		if k == "" || counts[k] < attnGroupMin {
-			out = append(out, attnItem{Text: w, Title: coherenceWarningTitle(w)})
+			out = append(out, attnItem{Text: w, Title: attnTitle(w)})
 			continue
 		}
 		if done[k] {
@@ -1483,6 +1562,7 @@ func (d overviewData) ProbeMore() int {
 }
 
 type overviewData struct {
+	Telemetry            []telemetryRow
 	Rows                 []statusRow
 	Mismatch             bool
 	ConfigMismatch       bool
@@ -1950,6 +2030,7 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 			ProbeHostRows:        probeHostRows,
 			MissingRoles:         missingRoles,
 			PathRows:             pathRows,
+			Telemetry:            telemetryRows(rows),
 			PathsSummaryText:     pathsSummaryText,
 			PathsSummaryClass:    pathsSummaryClass,
 			TopoGraphSVG:         topoGraphSVG,
@@ -1975,4 +2056,37 @@ func selfObserverName(cfg *WebConfig) string {
 		return self.Name
 	}
 	return ""
+}
+
+// journalResyncWarnings names the cores whose configuration stopped following the journal and is not resynced yet.
+func journalResyncWarnings(rows []statusRow) []string {
+	var out []string
+	for _, row := range rows {
+		if row.FetchError != "" || !isCoreRole(row.Status.Role) || !journalOn(row.Status.ConfigJournal) {
+			continue
+		}
+		var st struct {
+			Resync map[string]struct {
+				State string `json:"state"`
+				Items int    `json:"items"`
+			} `json:"resync"`
+		}
+		if json.Unmarshal(row.Status.ConfigJournal, &st) != nil {
+			continue
+		}
+		docs := make([]string, 0, len(st.Resync))
+		for d := range st.Resync {
+			docs = append(docs, d)
+		}
+		sort.Strings(docs)
+		for _, d := range docs {
+			switch r := st.Resync[d]; r.State {
+			case "waiting":
+				out = append(out, fmt.Sprintf("JOURNAL: %s %s stuck, no core offers a copy", row.Status.Role, d))
+			case "braked":
+				out = append(out, fmt.Sprintf("JOURNAL: %s %s stuck, %d items differ: admin decides", row.Status.Role, d, r.Items))
+			}
+		}
+	}
+	return out
 }

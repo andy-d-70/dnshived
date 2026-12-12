@@ -76,6 +76,8 @@ func (a *Agent) HotReloadScopes(newScopes map[string]config.ScopeConfig) []strin
 		os.Remove(filepath.Join(a.dataDir, "leases-"+t.name))
 	}
 
+	// Before the new scopes are visible, so no reconcile pass starts them all at once.
+	a.ramp.add(newlyEnabled(old, newScopes))
 	a.publishScopes(newScopes)
 
 	if err := saveKnownScopes(a.dataDir, newScopes); err != nil {

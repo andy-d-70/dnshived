@@ -317,3 +317,11 @@ func TestHostRow_NoLeaseWhy(t *testing.T) {
 		t.Error("a host with a lease has nothing to explain")
 	}
 }
+
+func TestKeepReservationFields(t *testing.T) {
+	stored := []config.Reservation{{MAC: "AA:BB:CC:00:00:02", IP: "10.0.0.6", ClientID: "01:aa", Names: []string{"nas2"}, ID: "r1", LeaseTime: "infinite"}}
+	got := keepReservationFields(stored, config.Reservation{MAC: "aa:bb:cc:00:00:02", IP: "10.0.0.7", Hostname: "nas"})
+	if got.LeaseTime != "infinite" || got.ClientID != "01:aa" || got.ID != "r1" || len(got.Names) != 1 || got.IP != "10.0.0.7" || got.Hostname != "nas" {
+		t.Fatalf("an edit keeps the fields the form does not show: %+v", got)
+	}
+}

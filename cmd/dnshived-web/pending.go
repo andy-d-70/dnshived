@@ -4,10 +4,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -50,6 +52,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	}
 	if !reflect.DeepEqual(live.TrustedHosts, candidate.TrustedHosts) {
 		out = append(out, clusterDiffEntry{"trusted_hosts", fmt.Sprintf("%v → %v", live.TrustedHosts, candidate.TrustedHosts)})
+	}
+	if !slices.Equal(live.ReachTargets, candidate.ReachTargets) {
+		out = append(out, clusterDiffEntry{"reach_targets", fmt.Sprintf("%v → %v", live.ReachTargets, candidate.ReachTargets)})
 	}
 	if live.TLSCert != candidate.TLSCert || live.TLSKey != candidate.TLSKey {
 		out = append(out, clusterDiffEntry{"tls_cert / tls_key", "changed"})
@@ -118,6 +123,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	if live.DNSRelayCacheSize != candidate.DNSRelayCacheSize {
 		out = append(out, clusterDiffEntry{"dnsrelay_cache_size", fmt.Sprintf("%d → %d", live.DNSRelayCacheSize, candidate.DNSRelayCacheSize)})
 	}
+	if live.ScopeStartBatch != candidate.ScopeStartBatch {
+		out = append(out, clusterDiffEntry{"scope_start_batch", fmt.Sprintf("%d → %d", live.ScopeStartBatch, candidate.ScopeStartBatch)})
+	}
 	if live.DNSRelayCacheMaxBytes != candidate.DNSRelayCacheMaxBytes {
 		out = append(out, clusterDiffEntry{"dnsrelay_cache_max_bytes", fmt.Sprintf("%d → %d", live.DNSRelayCacheMaxBytes, candidate.DNSRelayCacheMaxBytes)})
 	}
@@ -129,6 +137,15 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 			forked := ""
 			if d.ForkedFrom != "" {
 				forked = ", forked from " + d.ForkedFrom
+			}
+			off := 0
+			for _, r := range d.Records {
+				if r.Disabled {
+					off++
+				}
+			}
+			if off > 0 {
+				forked = fmt.Sprintf(", %d disabled%s", off, forked)
 			}
 			return fmt.Sprintf("%s (ttl=%d, %d record(s)%s)", d.Name, d.TTL, len(d.Records), forked)
 		}
@@ -731,12 +748,24 @@ func handlePendingCommit(cfgPath string, ref *configRef) http.HandlerFunc {
 		}
 		authors := view.summary(user.Name)
 
-		if r.FormValue("scope") == "mine" {
-			commitMine(w, r, cfg, cfgPath, ref, view, user)
+		mine := r.FormValue("scope") == "mine"
+		if !mine && authors.OtherCount > 0 && r.FormValue("confirm") != confirmCommitAll {
+			http.Redirect(w, r, "/pending/confirm?action=commit", http.StatusSeeOther)
 			return
 		}
-		if authors.OtherCount > 0 && r.FormValue("confirm") != confirmCommitAll {
-			http.Redirect(w, r, "/pending/confirm?action=commit", http.StatusSeeOther)
+		if journalActive(nodes) {
+			if refuseOutsideRights(w, cfg, user, candidate, "commit") {
+				return
+			}
+			commitThroughJournal(w, r, cfg, user, mine, func() {
+				if authors.Supported {
+					auditPending(cfg, user.Name, "pending.commit", "committed pending changes through the configuration journal: "+authors.describe())
+				}
+			})
+			return
+		}
+		if mine {
+			commitMine(w, r, cfg, cfgPath, ref, view, user)
 			return
 		}
 		if refuseOutsideRights(w, cfg, user, candidate, "commit") {
@@ -952,4 +981,38 @@ func sortedScopeKeys(m map[string]config.ScopeConfig) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// journalActive reports whether the cores keep the configuration in the configuration journal.
+func journalActive(nodes []NodeConfig) bool {
+	for _, st := range fetchStatuses(nodes) {
+		if journalOn(st.ConfigJournal) {
+			return true
+		}
+	}
+	return false
+}
+
+func journalOn(state json.RawMessage) bool { return len(state) > 0 && string(state) != "null" }
+
+// commitThroughJournal commits the staged items (all, or the user's own) on the cores: the first core commits them
+// through the journal, each core saves its own staged secret and identity fields. A refused item (someone changed it
+// since it was staged) stops the commit and is shown on the Pending page.
+func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfg *WebConfig, user webauth.User, mine bool, afterOK func()) {
+	body, _ := json.Marshal(map[string]any{"author": user.Name, "mine": mine})
+	out := commitOnCores(nodesIncludingSelf(cfg), func(n NodeConfig) (int, []byte, error) {
+		return postNodeJSONWith(bigDocHTTPClient, n, "/api/v1/pending/commit", body)
+	})
+	for _, n := range out.Done {
+		pushAudit(n, user.Name, "pending.commit", "committed staged changes through the configuration journal")
+	}
+	if len(out.Done) > 0 {
+		afterOK()
+	}
+	if out.Problem != "" {
+		renderTemplate(w, pendingTmpl, pendingPageData{Error: out.Problem}, "pending")
+		return
+	}
+	backLink, _ := returnTarget(r)
+	http.Redirect(w, r, backLink, http.StatusSeeOther)
 }

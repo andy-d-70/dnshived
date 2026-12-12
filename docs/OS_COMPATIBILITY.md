@@ -18,11 +18,15 @@ source and install by hand (below).
 
 | OS | Go from the package manager | Runtime deps preinstalled? | MAC system | Gotchas |
 |---|---|---|---|---|
-| Debian 12+ | 12: no (use go.dev), 13: yes | no, all in apt | none | — |
+| Debian 12+ | 12: no (use go.dev), 13: yes | no, all in apt | none | ships systemd-timesyncd: install `chrony` |
 | CentOS Stream 9 | yes (1.26) | no, all in `dnf` | SELinux, Enforcing | cloud image needs an x86-64-v2 CPU type; `rpm-build` for `make rpm` |
 | Rocky Linux 9 | yes (1.26) | no, all in `dnf` | SELinux, Enforcing | none |
-| Ubuntu 24.04 LTS | **no**: `golang-go` is 1.22, below the 1.24 minimum | `nftables` yes, `keepalived`/`dnsmasq-base` no | AppArmor, no profile for dnshived | cloud-init `admin` user |
-| Ubuntu 26.04 LTS | yes (1.26) | same as 24.04 | same as 24.04 | cloud-init `admin` user, netplan `set-name` race |
+| Ubuntu 24.04 LTS | **no**: `golang-go` is 1.22, below the 1.24 minimum | `nftables` yes, `keepalived`/`dnsmasq-base` no | AppArmor, no profile for dnshived | cloud-init `admin` user; ships systemd-timesyncd: install `chrony` |
+| Ubuntu 26.04 LTS | yes (1.26) | same as 24.04 | same as 24.04 | cloud-init `admin` user, netplan `set-name` race; install `chrony` |
+
+Every core and probe host needs a time service with several sources:
+chrony (recommended) or ntpd/ntpsec. See "Time synchronisation" in
+[INSTALL.md](INSTALL.md).
 
 ## From source, any OS
 
@@ -43,6 +47,8 @@ chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
 install -m 0755 builds/* /usr/local/bin/
 install -m 0644 debian/dnshived.tmpfiles /usr/lib/tmpfiles.d/dnshived.conf
 systemd-tmpfiles --create /usr/lib/tmpfiles.d/dnshived.conf
+install -m 0644 packaging/sysctl/90-dnshived-neigh.conf /usr/lib/sysctl.d/
+sysctl -p /usr/lib/sysctl.d/90-dnshived-neigh.conf   # ARP table limits for many scopes
 
 # 3. systemd units
 cp packaging/systemd/*.service /etc/systemd/system/
@@ -56,6 +62,8 @@ semanage fcontext -a -t dnsmasq_etc_t "/var/lib/dnshived/reservations-.*\.conf"
 semanage fcontext -a -t dnsmasq_lease_t "/var/lib/dnshived/leases-.*"
 semanage fcontext -a -t dnsmasq_var_log_t "/var/lib/dnshived/dnsmasq-.*\.log"
 restorecon -R /var/lib/dnshived/
+semodule -X 200 -i packaging/selinux/dnshived.cil
+systemctl restart dnshived
 ```
 
 A host with no `cluster.json` then starts in bootstrap mode: join code
@@ -95,6 +103,12 @@ freshly rendered file under `/var/lib/dnshived` labelled `var_lib_t`,
 and no AVC is logged. The symptom is "Config files missing" for a file
 that exists. The `.rpm` adds persistent fcontext rules and relabels at
 install; from source, use step 4 above.
+
+A second gap, also handled by the `.rpm` since 0.9.8.11: dnsmasq's lease
+script may not connect to the daemon's socket, so DHCP client names do not
+resolve and leases are not shared with the other cores. The package loads
+`packaging/selinux/dnshived.cil`, which gives that one socket its own type
+and lets dnsmasq use it; tested on Rocky Linux 10 under Enforcing.
 
 Not separately tested under Enforcing: the relays' raw-socket paths and
 the probe host's VLAN handling. dnsmasq 2.85 is older than Debian's

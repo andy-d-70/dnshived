@@ -329,3 +329,35 @@ func TestRenderRelayConfig_AccessList(t *testing.T) {
 		t.Errorf("removing the list must remove the key: %s", data)
 	}
 }
+
+func TestWriteRelayConfig_TableFileIsNamedAndRetired(t *testing.T) {
+	t.Cleanup(func() { TableFile, RetiredTableFiles = "", nil })
+	path := filepath.Join(t.TempDir(), "dnsrelay.json")
+	named := func() any {
+		t.Helper()
+		if err := WriteRelayConfig(path, testCluster()); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(data, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m["table_file"]
+	}
+	TableFile = "/d/files.bin"
+	if got := named(); got != "/d/files.bin" {
+		t.Fatalf("table_file = %v", got)
+	}
+	TableFile, RetiredTableFiles = "", []string{"/d/other.bin"}
+	if got := named(); got != "/d/files.bin" {
+		t.Fatalf("a table file that is not ours was removed: %v", got)
+	}
+	RetiredTableFiles = []string{"/d/other.bin", "/d/files.bin"}
+	if got := named(); got != nil {
+		t.Fatalf("retired table still named: %v", got)
+	}
+}

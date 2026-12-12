@@ -718,7 +718,7 @@ func main() {
 		scheme = "https"
 		if *tlsSkipVerify {
 			if t, ok := client.Transport.(*http.Transport); ok {
-				t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true}
+				t.TLSClientConfig = &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}
 			} else {
 				fmt.Fprintln(os.Stderr, "warning: -tls-skip-verify has no effect — client.Transport is not *http.Transport")
 			}

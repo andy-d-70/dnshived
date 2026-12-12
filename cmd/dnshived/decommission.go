@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,11 +22,30 @@ import (
 	"dnshived/internal/daemonstatus"
 	"dnshived/internal/helper"
 	"dnshived/internal/loglevel"
+	"dnshived/internal/relaygate"
 )
 
 // decommissioning is set true as the very first action selfDecommission
 // takes, before anything else.
 var decommissioning atomic.Bool
+
+// waitAtMost waits for wg, but not longer than d.
+func waitAtMost(wg *sync.WaitGroup, d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		loglevel.Warnf("[DECOMMISSION] background writers still running after %s; continuing", d)
+	}
+}
+
+// persistStoppers stop the background writers into the data directory (token grants, path and trunk statistics).
+// selfDecommission runs them before it removes anything, so nothing is written back after the cleanup.
+var persistStoppers []func()
 
 // decommissionUnits are the per-role systemd units a self-decommission
 // stops directly, in order.
@@ -269,49 +289,60 @@ func sweepDir(dir string) {
 	}
 }
 
-// notifyPeersOfSelfRemoval pushes an updated TrustedHosts set (this node's
-// own address removed) AND a Peers-removal (pushRemovePeer) to every
-// surviving Peer.
+// notifyPeersOfSelfRemoval asks every surviving peer to drop this node (remove-peer). The peer removes the address
+// and its trusted host against its own current configuration and resets this role's addressing only while this node
+// is still its peer, so a node that was already replaced cannot undo its replacement.
 func notifyPeersOfSelfRemoval(cfg *config.Cluster) {
 	adminToken, err := findTokenByRole(cfg, "admin")
 	if err != nil {
-		loglevel.Warnf("[DECOMMISSION] find admin token for trusted_hosts update: %v", err)
+		loglevel.Warnf("[DECOMMISSION] find admin token for the peer removal: %v", err)
 		return
 	}
 	selfAddr := hostOnly(cfg.ControlAddr)
-	var newHosts []string
-	for _, h := range cfg.TrustedHosts {
-		if h != selfAddr {
-			newHosts = append(newHosts, h)
-		}
-	}
 	for _, peer := range cfg.Peers {
 		if hostOnly(peer) == selfAddr {
 			continue
 		}
-		if err := pushUpdateTrustedHosts(cfg, peer, adminToken, newHosts); err != nil {
-			loglevel.Warnf("[DECOMMISSION] remove self from trusted_hosts on %s: %v", peer, err)
-			continue
-		}
-		loglevel.Infof("[DECOMMISSION] removed self (%s) from trusted_hosts on %s", selfAddr, peer)
-
 		if err := pushRemovePeer(cfg, peer, adminToken, cfg.ControlAddr, cfg.Role); err != nil {
-			loglevel.Warnf("[DECOMMISSION] remove self (%s) from peers on %s: %v", cfg.ControlAddr, peer, err)
+			loglevel.Warnf("[DECOMMISSION] remove self (%s) from peers and trusted_hosts on %s: %v", cfg.ControlAddr, peer, err)
 			continue
 		}
-		loglevel.Infof("[DECOMMISSION] removed self (%s) from peers on %s", cfg.ControlAddr, peer)
+		loglevel.Infof("[DECOMMISSION] removed self (%s) from peers and trusted_hosts on %s", cfg.ControlAddr, peer)
+	}
+}
 
-		if err := pushResetRoleAddressing(cfg, peer, adminToken, cfg.Role, "", nil); err != nil {
-			loglevel.Warnf("[DECOMMISSION] reset %s's own scope-addressing defaults on %s: %v", cfg.Role, peer, err)
-		} else {
-			loglevel.Infof("[DECOMMISSION] reset %s's own scope-addressing defaults on %s", cfg.Role, peer)
+// releaseOwnGrants asks every peer to drop the scope ownership it granted this node, so the others take its scopes
+// over at once. Only call it after this node verifiably stopped serving DHCP.
+func releaseOwnGrants(cfg *config.Cluster) {
+	adminToken, err := findTokenByRole(cfg, "admin")
+	if err != nil {
+		loglevel.Warnf("[DECOMMISSION] find admin token for the ownership release: %v", err)
+		return
+	}
+	body, err := json.Marshal(releaseGrantsRequest{NodeID: cfg.NodeID})
+	if err != nil {
+		return
+	}
+	client, scheme := peerAdminClient(cfg)
+	selfAddr := hostOnly(cfg.ControlAddr)
+	for _, peer := range cfg.Peers {
+		if hostOnly(peer) == selfAddr {
+			continue
 		}
+		if err := postAdmin(client, scheme+"://"+peer+"/api/v1/token/release", adminToken, body); err != nil {
+			loglevel.Warnf("[DECOMMISSION] release scope ownership on %s: %v (it expires there by itself)", peer, err)
+			continue
+		}
+		loglevel.Infof("[DECOMMISSION] released scope ownership on %s", peer)
 	}
 }
 
 func selfDecommission(cfgPath, reason string) {
 	decommissioning.Store(true)
 	loglevel.Infof("[DECOMMISSION] starting: %s", reason)
+	for _, stop := range persistStoppers {
+		stop()
+	}
 
 	// steps accumulates a verified outcome for every destructive action below.
 	var steps []decommStep
@@ -320,7 +351,11 @@ func selfDecommission(cfgPath, reason string) {
 	var dataDirPath string
 	if cfg != nil {
 		dataDirPath = dataDir(cfg)
-		emergencyCloseAllGates(cfg)
+		if closeAllGates(relaygate.DefaultPath) {
+			releaseOwnGrants(cfg)
+		} else {
+			loglevel.Warnf("[DECOMMISSION] DHCP not verifiably closed here: scope ownership is left to expire on the other cores")
+		}
 		notifyPeersOfSelfRemoval(cfg)
 
 		helperClient := helper.NewClient(helperSocketFor(cfg))
@@ -414,11 +449,13 @@ func selfDecommission(cfgPath, reason string) {
 	pushDecommissionReport(cfg, reason, steps)
 
 	if err := finishDecommissionFunc(); err != nil {
-		loglevel.Warnf("[DECOMMISSION] helper finish-decommission (restart watchdog + helper stop): %v — node may not come back up on its own", err)
+		loglevel.Warnf("[DECOMMISSION] helper finish-decommission (restart watchdog + helper stop): %v — re-executing into bootstrap mode here instead", err)
+		reExecFunc()
+		return
 	}
-
-	loglevel.Infof("[DECOMMISSION] re-executing into bootstrap mode")
-	reExecFunc()
+	// The helper stops itself, which stops this unit too, and starts it again a few seconds later. Re-executing here
+	// as well would announce bootstrap mode (join code) for a moment before that stop.
+	loglevel.Infof("[DECOMMISSION] done; systemd starts this node again in bootstrap mode in a few seconds")
 }
 
 // selfDecommissionHandler is POST /api/v1/self-decommission —

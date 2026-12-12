@@ -213,6 +213,7 @@ func bootstrapLoginHandler(otp string, sess *bootstrapSession) http.HandlerFunc 
 					Value:    token,
 					Path:     "/",
 					HttpOnly: true,
+					Secure:   r.TLS != nil,
 					SameSite: http.SameSiteStrictMode,
 				})
 				http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -278,7 +279,9 @@ func runBootstrapMode(cfgPath, addr, tlsAddr, dataDir, otpPath string) {
 	loglevel.Infof("[BOOTSTRAP:READY] this node is not yet configured (no %s)", cfgPath)
 	loglevel.Infof("[BOOTSTRAP:READY] hostname: %s", hostname)
 	loglevel.Infof("[BOOTSTRAP:READY] join code: %s (the same code for a core role and for a probe role)", otp)
-	loglevel.Infof("[BOOTSTRAP:READY] open https://%s/ (self-signed; http://%s/ redirects there) and enter the join code above to continue", tlsAddr, addr)
+	for _, ip := range displayHosts(tlsAddr, localIPv4s()) {
+		loglevel.Infof("[BOOTSTRAP:READY] open https://%s/ (self-signed; http://%s/ redirects there) and enter the join code above to continue", withHost(tlsAddr, ip), withHost(addr, ip))
+	}
 
 	loglevel.Infof("[DISCOVERY] broadcasting as unclaimed on port %d every 5s", discovery.Port)
 	go discovery.Broadcast(context.Background(), hostname, version, discovery.PortFromAddr(addr, 80))
@@ -293,7 +296,7 @@ func runBootstrapMode(cfgPath, addr, tlsAddr, dataDir, otpPath string) {
 	if err != nil {
 		log.Fatalf("[BOOTSTRAP:INIT] parse generated certificate: %v", err)
 	}
-	tlsSrv := &http.Server{Addr: tlsAddr, Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}}}
+	tlsSrv := &http.Server{Addr: tlsAddr, Handler: mux, TLSConfig: &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}}
 	var plain http.Handler = mux
 	if ln, err := net.Listen("tcp", tlsAddr); err != nil {
 		loglevel.Warnf("[BOOTSTRAP:INIT] https listener on %s: %v — the setup pages stay on plain HTTP", tlsAddr, err)
@@ -360,4 +363,47 @@ func redirectPagesToHTTPS(next http.Handler, tlsAddr string) http.Handler {
 		}
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
 	})
+}
+
+// displayHosts are the hosts to print for a listen address: its own host, or this node's addresses when it listens
+// on all of them.
+func displayHosts(listen string, local []string) []string {
+	host, _, err := net.SplitHostPort(listen)
+	if err == nil && host != "" && host != "0.0.0.0" && host != "::" {
+		return []string{host}
+	}
+	if len(local) == 0 {
+		return []string{"<this node's address>"}
+	}
+	return local
+}
+
+func withHost(listen, host string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen
+	}
+	if port == "80" || port == "443" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+func localIPv4s() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if !ok || n.IP.To4() == nil || !n.IP.IsGlobalUnicast() {
+			continue
+		}
+		out = append(out, n.IP.String())
+		if len(out) == 4 {
+			break
+		}
+	}
+	return out
 }

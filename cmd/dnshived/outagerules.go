@@ -14,6 +14,7 @@ import (
 	"dnshived/internal/activation"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 	"dnshived/internal/quorum"
 )
 
@@ -31,6 +32,8 @@ type peerView struct {
 	Hash            string
 	HashV2          string
 	MembershipEpoch int64
+	JournalRev      uint64
+	StorageFormat   int
 }
 
 func peerViews(snap []cluster.PeerState) []peerView {
@@ -44,6 +47,8 @@ func peerViews(snap []cluster.PeerState) []peerView {
 			v.Hash = ps.Identity.ConfigHash
 			v.HashV2 = ps.Identity.ConfigHashV2
 			v.MembershipEpoch = ps.Identity.MembershipEpoch
+			v.JournalRev = ps.Identity.JournalRev
+			v.StorageFormat = ps.Identity.StorageFormat
 		}
 		out = append(out, v)
 	}
@@ -86,7 +91,7 @@ const (
 // configVerdict compares this node's configuration with its peers after a
 // start. verifying and behind hold new scope starts; unverified (no peer
 // answered within the wait) serves with a notice.
-func configVerdict(selfRev int64, selfHash, selfHashV2 string, configured int, peers []peerView, sinceStart time.Duration) (state, reason string) {
+func configVerdict(selfRev int64, selfJournalRev uint64, selfHash, selfHashV2 string, configured int, peers []peerView, sinceStart time.Duration) (state, reason string) {
 	if configured == 0 {
 		return cfgVerified, ""
 	}
@@ -100,7 +105,17 @@ func configVerdict(selfRev int64, selfHash, selfHashV2 string, configured int, p
 		if p.HashV2 != "" && selfHashV2 != "" {
 			differs = p.HashV2 != selfHashV2
 		}
-		if p.Revision > selfRev && differs {
+		if !differs {
+			continue
+		}
+		if p.JournalRev > 0 && selfJournalRev > 0 {
+			// Under the journal only the journal position says who is behind.
+			if p.JournalRev > selfJournalRev {
+				return cfgBehind, fmt.Sprintf("peer %s is at journal position %d, this node at %d; waiting for the catch-up", p.Addr, p.JournalRev, selfJournalRev)
+			}
+			continue
+		}
+		if p.Revision > selfRev {
 			return cfgBehind, fmt.Sprintf("peer %s is at config revision %d, this node at %d; waiting for the catch-up", p.Addr, p.Revision, selfRev)
 		}
 	}
@@ -207,21 +222,32 @@ type outageState struct {
 	cfgState  string
 	cfgReason string
 	member    string
+
+	// storage, when set, holds a core that does not know the cluster's storage, with or without the rules.
+	storage     *storageGuard
+	storageHold string
 }
 
-var outage = &outageState{startedAt: time.Now()}
+var outage = &outageState{startedAt: time.Now(), storage: &storageGuard{}}
 
 // evaluate computes the verdicts for one reconcile pass, publishes them and
 // returns the holds to pass to the agent. Holds only apply once the rules are
 // latched on.
 func (s *outageState) evaluate(cur *config.Cluster, hash, hashV2 string, peers []peerView, now time.Time) (startHold, memberHold string) {
-	state, reason := configVerdict(cur.ConfigRevision, hash, hashV2, len(cur.Peers), peers, now.Sub(s.startedAt))
+	state, reason := configVerdict(cur.ConfigRevision, journalRev(), hash, hashV2, len(cur.Peers), peers, now.Sub(s.startedAt))
 	member := membershipVerdict(cur.MembershipEpoch, peers)
+	var storage string
+	if s.storage != nil {
+		storage = s.storage.evaluate(cur, peers)
+	}
+	if storage != "" {
+		member = storage
+	}
 	s.mu.Lock()
-	s.cfgState, s.cfgReason, s.member = state, reason, member
+	s.cfgState, s.cfgReason, s.member, s.storageHold = state, reason, member, storage
 	s.mu.Unlock()
 	if !s.rules.Active() {
-		return "", ""
+		return "", storage
 	}
 	return startHoldFor(state, reason), member
 }
@@ -235,18 +261,19 @@ func (s *outageState) view() (cfgState, cfgReason, member string) {
 // membershipHeld reports whether the rules are on and a peer announces a
 // higher membership epoch.
 func (s *outageState) membershipHeld() bool {
-	if !s.rules.Active() {
-		return false
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.storageHold != "" {
+		return true
 	}
-	_, _, m := s.view()
-	return m != ""
+	return s.rules.Active() && s.member != ""
 }
 
 // persistOutageLatch records the latch in cluster.json.
 func persistOutageLatch(cfgPath string) error {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	c, err := config.Load(cfgPath)
+	c, err := datastore.Load(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -255,7 +282,7 @@ func persistOutageLatch(cfgPath string) error {
 		return nil
 	}
 	c.OutageRulesActive = true
-	if err := config.Save(cfgPath, c); err != nil {
+	if err := datastore.Save(cfgPath, c); err != nil {
 		return err
 	}
 	currentConfig.Store(c)

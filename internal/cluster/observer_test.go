@@ -151,11 +151,11 @@ func TestCoreRoleLiveness_SelfAndReachablePeers(t *testing.T) {
 
 	o.SetPeerForTest("peer-core2", &PeerState{
 		Addr: "peer-core2", Reachable: true,
-		Identity: &identity.Identity{Role: "core-2"},
+		Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: true},
 	})
 	o.SetPeerForTest("peer-core3", &PeerState{
 		Addr: "peer-core3", Reachable: true,
-		Identity: &identity.Identity{Role: "core-3"},
+		Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: true},
 	})
 	o.SetPeerForTest("peer-unreachable", &PeerState{
 		Addr: "peer-unreachable", Reachable: false,
@@ -192,6 +192,29 @@ func TestCoreRoleLiveness_UnreachablePeerDoesNotCount(t *testing.T) {
 	_, _, core3 := o.CoreRoleLiveness()
 	if core3 {
 		t.Error("core3Alive = true, want false (peer is unreachable)")
+	}
+}
+
+// A reachable peer that sees no majority itself (one-sided trust, cut off) gets no witness grants, so it must not
+// count as an owner candidate.
+func TestCoreRoleLiveness_ReachablePeerWithoutQuorumDoesNotCount(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("peer-core2", &PeerState{
+		Addr: "peer-core2", Reachable: true,
+		Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: false},
+	})
+	o.SetPeerForTest("peer-core3", &PeerState{
+		Addr: "peer-core3", Reachable: true,
+		Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: true},
+	})
+
+	_, core2, core3 := o.CoreRoleLiveness()
+	if core2 {
+		t.Error("core2Alive = true for a reachable peer that claims no quorum")
+	}
+	if !core3 {
+		t.Error("core3Alive = false for a reachable peer with quorum")
 	}
 }
 
@@ -268,7 +291,7 @@ func TestObserver_UpdateServing_EmptyClearsField(t *testing.T) {
 func TestObserver_Probe_OversizedResponseBodyIsRejected(t *testing.T) {
 	var body strings.Builder
 	body.WriteString(`{"cluster_id":"test-cluster","node_id":"peer","role":"core-2","leases":{`)
-	for i := 0; i < 20000; i++ {
+	for i := 0; i < 100000; i++ {
 		if i > 0 {
 			body.WriteByte(',')
 		}
@@ -298,8 +321,8 @@ func TestObserver_Probe_OversizedResponseBodyIsRejected(t *testing.T) {
 	if failures == 0 {
 		t.Error("Failures = 0 after an oversized response body — expected the truncated decode to count as a failed probe")
 	}
-	if lastErr == "" {
-		t.Error("LastError is empty — expected a decode error to be recorded for the truncated body")
+	if !strings.Contains(lastErr, "handshake larger than") {
+		t.Errorf("LastError = %q, want it to say the handshake is too large", lastErr)
 	}
 	if ident != nil && len(ident.Leases) > 1000 {
 		t.Errorf("ps.Identity.Leases has %d entries — the oversized payload was decoded and stored instead of being rejected", len(ident.Leases))
@@ -420,7 +443,7 @@ func TestTopologyCheck_DuplicateRoleDetected(t *testing.T) {
 
 func TestTopologyCheck_MissingRoleDetected(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
-	o := NewObserver(self, "self-addr", []string{"peer-2"}, "")
+	o := NewObserver(self, "self-addr", []string{"peer-2", "peer-3"}, "")
 
 	o.mu.Lock()
 	o.peers["peer-2"].Reachable = true
@@ -430,6 +453,23 @@ func TestTopologyCheck_MissingRoleDetected(t *testing.T) {
 	got := o.TopologyCheck()
 	if !strings.Contains(got, "no core-3 in cluster") {
 		t.Errorf("TopologyCheck() = %q, want a warning naming core-3 as missing", got)
+	}
+}
+
+func TestTopologyCheck_TwoCoreClusterIsComplete(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", []string{"peer-2"}, "")
+	if got := o.TopologyCheck(); !strings.Contains(got, "no core-2 in cluster") {
+		t.Errorf("with the only peer unseen: %q", got)
+	}
+
+	o.mu.Lock()
+	o.peers["peer-2"].Reachable = true
+	o.peers["peer-2"].Identity = &identity.Identity{ClusterID: "c", NodeID: "n2", Role: "core-2"}
+	o.mu.Unlock()
+
+	if got := o.TopologyCheck(); got != "" {
+		t.Errorf("TopologyCheck() = %q, want none for two configured cores", got)
 	}
 }
 
@@ -481,6 +521,7 @@ func TestObserver_ObserveMgmtBeacon_HeardProducesReachableEntry(t *testing.T) {
 func TestObserver_ObserveMgmtBeacon_NotHeardProducesUnreachableEntry(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
 	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("core-2-addr", &PeerState{Addr: "core-2-addr", Identity: &identity.Identity{Role: "core-2"}})
 
 	o.ObserveMgmtBeacon("core-2", false)
 
@@ -501,6 +542,7 @@ func TestObserver_ObserveMgmtBeacon_NotHeardProducesUnreachableEntry(t *testing.
 func TestObserver_ObserveMgmtBeacon_IndependentPerRole(t *testing.T) {
 	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
 	o := NewObserver(self, "self-addr", nil, "")
+	o.SetPeerForTest("core-3-addr", &PeerState{Addr: "core-3-addr", Identity: &identity.Identity{Role: "core-3"}})
 
 	o.ObserveMgmtBeacon("core-2", true)
 	o.ObserveMgmtBeacon("core-3", false)
@@ -1323,5 +1365,62 @@ func TestDeriveRoleAddr_MalformedPrimaryAddrReturnsEmpty(t *testing.T) {
 
 	if got := o.DeriveRoleAddr("core-2", "192.168.10."); got != "" {
 		t.Errorf("DeriveRoleAddr(core-2, ...) = %q, want empty (malformed primary address)", got)
+	}
+}
+
+func TestObserver_AllowsHostFollowsTheTrustedList(t *testing.T) {
+	o := NewObserver(identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}, "self-addr", nil, "")
+	o.SetTrustedHosts([]string{"192.0.2.26", "192.0.2.55"})
+	if !o.AllowsHost("192.0.2.55:4000") || o.AllowsHost("192.0.2.52:4000") {
+		t.Fatal("first list not applied")
+	}
+	o.SetTrustedHosts([]string{"192.0.2.26", "192.0.2.52"})
+	if o.AllowsHost("192.0.2.55:4000") || !o.AllowsHost("192.0.2.52:4000") {
+		t.Error("the check must follow a changed list (a replaced core must be refused, its replacement allowed)")
+	}
+}
+
+// A role nobody holds (removed, or never onboarded) is not a failed path: it must not show up at all.
+func TestObserver_ObserveMgmtBeacon_RoleWithoutMemberHasNoPath(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); ok {
+		t.Error("a never onboarded role got a (failed) mgmt path")
+	}
+
+	o.SetPeerForTest("core-2-addr", &PeerState{Addr: "core-2-addr", Identity: &identity.Identity{Role: "core-2"}})
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); !ok {
+		t.Fatal("a member's unheard beacon must show as a failed path")
+	}
+	o.mu.Lock()
+	delete(o.peers, "core-2-addr") // peer gone without RemovePeer (removal handled elsewhere first)
+	o.mu.Unlock()
+	o.ObserveMgmtBeacon("core-2", false)
+	if _, ok := findFallbackStatus(o.FallbackStatuses(), "core-2", "mgmt"); ok {
+		t.Error("the mgmt path of a role that left stays listed as failed")
+	}
+}
+
+// A core that has just restarted answers before it reaches STABLE; it keeps counting as alive for restartGrace so it
+// keeps its scopes, then a missing quorum claim counts again.
+func TestCoreRoleLiveness_JustRestartedPeerIsNotJudgedYet(t *testing.T) {
+	self := identity.Identity{ClusterID: "c", NodeID: "self", Role: "core-1"}
+	o := NewObserver(self, "self-addr", nil, "")
+	fresh := &PeerState{Addr: "peer-core2", Reachable: true, Identity: &identity.Identity{Role: "core-2", ClaimsQuorum: false, Incarnation: 7}}
+	fresh.incarnationSince = time.Now().Unix()
+	o.SetPeerForTest("peer-core2", fresh)
+	old := &PeerState{Addr: "peer-core3", Reachable: true, Identity: &identity.Identity{Role: "core-3", ClaimsQuorum: false, Incarnation: 3}}
+	old.incarnationSince = time.Now().Add(-restartGrace - time.Second).Unix()
+	o.SetPeerForTest("peer-core3", old)
+
+	_, core2, core3 := o.CoreRoleLiveness()
+	if !core2 {
+		t.Error("a just restarted peer without quorum yet must still count as alive")
+	}
+	if core3 {
+		t.Error("a peer without quorum past the restart grace must not count")
 	}
 }

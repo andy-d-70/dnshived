@@ -15,9 +15,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"dnshived/internal/config"
@@ -111,18 +114,13 @@ func isLocalAddr(hostport string) bool {
 	if target == nil {
 		return false
 	}
-	ifaces, err := net.Interfaces()
+	byIx, err := hostAddrsByIndex()
 	if err != nil {
 		return false
 	}
-	for _, iface := range ifaces {
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if ok && ipNet.IP.Equal(target) {
+	for _, ips := range byIx {
+		for _, ip := range ips {
+			if ip.Equal(target) {
 				return true
 			}
 		}
@@ -245,7 +243,52 @@ func saveWebConfig(path string, cfg *WebConfig) error {
 	if err != nil {
 		return fmt.Errorf("marshal web config: %w", err)
 	}
-	return os.WriteFile(path, data, 0o640)
+	return webConfigWriter(path, data, 0o640)
+}
+
+// webConfigWriter is writeFileAtomic, replaceable in tests.
+var webConfigWriter = writeFileAtomic
+
+// writeFileAtomic replaces path with data so a crash leaves either the old or the new file, never a part: a temp
+// file in the same directory, fsync, rename, fsync of the directory. The file keeps the owner and group of the old
+// one when the process may set them.
+func writeFileAtomic(path string, data []byte, mode os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if fi, err := os.Stat(path); err == nil {
+		if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+			_ = tmp.Chown(int(st.Uid), int(st.Gid))
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.Sync()
 }
 
 // nodesSharedToken authenticates the fan-out calls one dnshived-web
@@ -361,10 +404,9 @@ func executeReplaceProbe(cfgPath string, ref *configRef, userName string, op pen
 		removed := append([]NodeConfig{}, cfg.ProbeHosts...)
 		newCfg := *cfg
 		newCfg.ProbeHosts = nil
-		if err := saveWebConfig(cfgPath, &newCfg); err != nil {
+		if err := saveProbeHostsChange(cfgPath, ref, cfg, &newCfg); err != nil {
 			return "", fmt.Errorf("removing the current probe host failed: %w", err)
 		}
-		ref.Store(&newCfg)
 		cfg = &newCfg
 		for _, old := range removed {
 			if note := pushProbeSelfDecommission(old); note != "" {
@@ -412,12 +454,9 @@ func executeReplaceProbe(cfgPath string, ref *configRef, userName string, op pen
 	}
 	newCfg := *cfg
 	newCfg.ProbeHosts = append(append([]NodeConfig{}, cfg.ProbeHosts...), entry)
-	if err := saveWebConfig(cfgPath, &newCfg); err != nil {
-		return "", fmt.Errorf("probe adopted, but saving local web.json failed: %w", err)
+	if err := saveProbeHostsChange(cfgPath, ref, cfg, &newCfg); err != nil {
+		return "", fmt.Errorf("probe adopted, but it is not listed yet: %w", err)
 	}
-	// Publishes live for every subsequent request on THIS instance — no
-	// restart needed (see configref.go).
-	ref.Store(&newCfg)
 
 	fanoutErrs := append([]string{}, removeErrs...)
 	for _, n := range siblingNodes(cfg) {
@@ -470,11 +509,10 @@ func removeProbeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 
 		newCfg := *cfg
 		newCfg.ProbeHosts = kept
-		if err := saveWebConfig(cfgPath, &newCfg); err != nil {
-			renderNodesError(w, cfg, "saving local web.json failed: "+err.Error(), "/probes")
+		if err := saveProbeHostsChange(cfgPath, ref, cfg, &newCfg); err != nil {
+			renderNodesError(w, cfg, "the probe host was told to leave, but the list was not changed: "+err.Error(), "/probes")
 			return
 		}
-		ref.Store(&newCfg)
 
 		var fanoutErrs []string
 		for _, n := range siblingNodes(cfg) {
@@ -563,6 +601,10 @@ func applyProbeAddHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 			return
 		}
+		if probeHostsShared.pullFromSiblings() {
+			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
 		for _, h := range cfg.ProbeHosts {
 			if h.Addr == entry.Addr {
 				writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true}) // already present — idempotent, not an error
@@ -590,6 +632,10 @@ func applyProbeRemoveHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 		var entry NodeConfig
 		if err := json.NewDecoder(r.Body).Decode(&entry); err != nil || entry.Addr == "" {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
+		if probeHostsShared.pullFromSiblings() {
+			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
 		var kept []NodeConfig
@@ -731,12 +777,21 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	if survivor.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+survivor.AdminToken)
 	}
+	var respBody []byte
 	resp, err := replaceClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("replace node: %w", err)
+	if err == nil {
+		respBody, err = io.ReadAll(resp.Body)
+		resp.Body.Close()
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
+	newControl := resolveReplacementControlAddr(addr, survivor.Addr)
+	if err != nil {
+		// The request may have been carried out although its answer was lost: ask the cores before reporting.
+		if !coresListPeer(cfg, newControl) {
+			return "", fmt.Errorf("replace node: %w (some steps may have run on %s; check Cluster settings, Nodes)", err, survivor.Name)
+		}
+		log.Printf("[NODES] answer of %s lost (%v), but the cores list %s as a peer: finishing the web part", survivor.Name, err, newControl)
+		resp, respBody = &http.Response{StatusCode: http.StatusOK}, []byte(`{"answer_lost_error":"the answer of the core was lost; the cores show the new node as a member"}`)
+	}
 	if resp.StatusCode == http.StatusConflict {
 		var refused struct {
 			Warnings []string `json:"interface_warnings"`
@@ -747,6 +802,7 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("replace node: %s: %s", resp.Status, string(respBody))
 	}
+	stepErrs := replaceStepErrors(respBody)
 
 	entry := NodeConfig{Name: role, Addr: resolveReplacementControlAddr(addr, survivor.Addr), TLS: true, AdminToken: nodesSharedToken(cfg)}
 	nodes := append([]NodeConfig{}, cfg.Nodes...)
@@ -763,13 +819,15 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	}
 	newCfg := *cfg
 	newCfg.Nodes = nodes
-	if err := saveWebConfig(cfgPath, &newCfg); err != nil {
-		return fmt.Sprintf("%s adopted as %s via %s, but saving local web.json failed: %s\n", addr, role, survivor.Name, err), nil
+	if err := saveWebChange(cfgPath, ref, cfg, &newCfg); err != nil {
+		return fmt.Sprintf("%s adopted as %s via %s, but the node list was not changed: %s\n", addr, role, survivor.Name, err), nil
 	}
-	ref.Store(&newCfg)
 
 	var fanoutErrs []string
 	for _, n := range siblingNodes(cfg) {
+		if n.Name == role {
+			continue // the replaced node itself
+		}
 		if err := applyProbeChangeRemote(n, cfg, "/internal/nodes/replace", entry, nodesSharedToken(cfg)); err != nil {
 			fanoutErrs = append(fanoutErrs, n.Name+": "+err.Error())
 		}
@@ -784,7 +842,11 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 		}
 	}
 
-	pushAudit(*survivor, userName, "node.replace", fmt.Sprintf("replaced %s with %s (via %s)", role, addr, survivor.Name))
+	auditDetail := fmt.Sprintf("replaced %s with %s (via %s)", role, addr, survivor.Name)
+	if len(stepErrs) > 0 {
+		auditDetail += "; failed steps: " + strings.Join(stepErrs, "; ")
+	}
+	pushAudit(*survivor, userName, "node.replace", auditDetail)
 
 	full := nodesIncludingSelf(&newCfg)
 	patchNodes := make([]probeClusterNodePatch, 0, len(full))
@@ -799,6 +861,9 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 	}
 
 	msg := fmt.Sprintf("%s adopted as %s via %s.\n", addr, role, survivor.Name)
+	if len(stepErrs) > 0 {
+		msg += fmt.Sprintf("\nWarning: the replacement is incomplete, these steps failed on %s:\n  %s\n", survivor.Name, strings.Join(stepErrs, "\n  "))
+	}
 	if len(fanoutErrs) > 0 {
 		msg += fmt.Sprintf("\nWarning: the other core node(s) may not show this yet — retry there directly: %v\n", fanoutErrs)
 	}
@@ -806,6 +871,53 @@ func executeReplaceNode(cfgPath string, ref *configRef, userName string, op pend
 		msg += fmt.Sprintf("\nWarning: could not refresh cluster_nodes on some probe host(s) — they may still be polling stale addresses until manually refreshed: %v\n", probeErrs)
 	}
 	return msg, nil
+}
+
+// coresListPeer reports whether a majority of the reachable cores list addr as a peer (seen or unreachable).
+func coresListPeer(cfg *WebConfig, addr string) bool {
+	return listedByMajority(fetchStatuses(nodesIncludingSelf(cfg)), addr)
+}
+
+func listedByMajority(statuses map[string]nodeStatus, addr string) bool {
+	listed, answered := 0, 0
+	for _, st := range statuses {
+		if st.Role == "" {
+			continue
+		}
+		answered++
+		if slices.Contains(st.PeersVisible, addr) || slices.Contains(st.PeersUnreachable, addr) {
+			listed++
+		}
+	}
+	return answered > 0 && listed*2 > answered
+}
+
+// replaceStepErrors lists the failed steps a core reports in its replace answer (every "*_error" field and the
+// interface warnings), sorted so the message is stable.
+func replaceStepErrors(body []byte) []string {
+	var ans map[string]json.RawMessage
+	if err := json.Unmarshal(body, &ans); err != nil {
+		return nil
+	}
+	var out []string
+	for k, v := range ans {
+		switch {
+		case strings.HasSuffix(k, "_error"):
+			var s string
+			if json.Unmarshal(v, &s) == nil && s != "" {
+				out = append(out, strings.TrimSuffix(k, "_error")+": "+s)
+			}
+		case k == "interface_warnings":
+			var ws []string
+			if json.Unmarshal(v, &ws) == nil {
+				for _, w := range ws {
+					out = append(out, "interface check: "+w)
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func wouldBreakQuorumFloor(role string, nodes []NodeConfig) bool {
@@ -933,10 +1045,9 @@ func executeOffboardNode(ref *configRef, cfgPath string, userName string, op pen
 	}
 	newCfg := *cfg
 	newCfg.Nodes = kept
-	if err := saveWebConfig(cfgPath, &newCfg); err != nil {
-		return fmt.Sprintf("Offboarded %s (%s), but saving local web.json failed: %s\n", role, targetAddr, err), nil
+	if err := saveWebChange(cfgPath, ref, cfg, &newCfg); err != nil {
+		return fmt.Sprintf("Offboarded %s (%s), but the node list was not changed: %s\n", role, targetAddr, err), nil
 	}
-	ref.Store(&newCfg)
 
 	var fanoutErrs []string
 	for _, n := range siblingNodes(cfg) {
@@ -1026,11 +1137,10 @@ func renameNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 				newCfg.SelfColor = *color
 			}
 		}
-		if err := saveWebConfig(cfgPath, &newCfg); err != nil {
-			renderNodesError(w, cfg, "saving local web.json failed: "+err.Error(), back)
+		if err := saveWebChange(cfgPath, ref, cfg, &newCfg); err != nil {
+			renderNodesError(w, cfg, err.Error(), back)
 			return
 		}
-		ref.Store(&newCfg)
 
 		var fanoutErrs []string
 		for _, n := range siblingNodes(cfg) {
@@ -1050,6 +1160,16 @@ func renameNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 		}
 		fmt.Fprintf(w, `<p><a href="%s">back</a></p>`, back)
 	}
+}
+
+// isNodeAddr reports whether addr belongs to a core node of the replicated node list.
+func isNodeAddr(cfg *WebConfig, addr string) bool {
+	for _, n := range cfg.Nodes {
+		if n.Addr == addr {
+			return true
+		}
+	}
+	return false
 }
 
 // isProbeHostAddr reports whether addr belongs to a configured probe host
@@ -1197,6 +1317,10 @@ func applyRenameHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 			return
 		}
+		if isProbeHostAddr(cfg, entry.Addr) && probeHostsShared.pullFromSiblings() || isNodeAddr(cfg, entry.Addr) && nodesShared.pullFromSiblings() {
+			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
 		newCfg := *cfg
 		found := applyNodeAppearance(&newCfg, entry.Addr, entry.DisplayName, entry.Color)
 		if !found && isLocalAddr(entry.Addr) {
@@ -1231,6 +1355,10 @@ func applyNodeRemoveHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 		var entry NodeConfig
 		if err := json.NewDecoder(r.Body).Decode(&entry); err != nil || entry.Name == "" {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
+		if nodesShared.pullFromSiblings() {
+			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
 		var kept []NodeConfig
@@ -1269,6 +1397,10 @@ func applyNodeReplaceHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 		var entry NodeConfig
 		if err := json.NewDecoder(r.Body).Decode(&entry); err != nil || entry.Name == "" || entry.Addr == "" {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
+			return
+		}
+		if nodesShared.pullFromSiblings() {
+			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
 		nodes := append([]NodeConfig{}, cfg.Nodes...)

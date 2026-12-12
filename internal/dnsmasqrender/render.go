@@ -124,10 +124,18 @@ func EffectiveDHCPBool(override *bool, bundleDefault bool) bool {
 	return bundleDefault
 }
 
+// reservationValue is what follows "dhcp-host=" for one reservation.
+const reservationValue = `{{.MAC}}{{if .ClientID}},id:{{.ClientID}}{{end}},{{.IP}}{{if .Hostname}},{{.Hostname}}{{end}}{{if .LeaseTime}},{{.LeaseTime}}{{end}}`
+
 // ReservationsTemplate renders sc.Reservations into the exact dnsmasq
 // dhcp-host= lines that make up reservations-<scope>.conf.
 var ReservationsTemplate = template.Must(template.New("reservations").Parse(`{{- range .}}
-dhcp-host={{.MAC}}{{if .ClientID}},id:{{.ClientID}}{{end}},{{.IP}}{{if .Hostname}},{{.Hostname}}{{end}}
+dhcp-host=` + reservationValue + `
+{{- end}}
+`))
+
+var hostsFileTemplate = template.Must(template.New("hostsfile").Parse(`{{- range .}}
+` + reservationValue + `
 {{- end}}
 `))
 
@@ -136,6 +144,16 @@ dhcp-host={{.MAC}}{{if .ClientID}},id:{{.ClientID}}{{end}},{{.IP}}{{if .Hostname
 func RenderReservations(reservations []config.Reservation) (string, error) {
 	var buf bytes.Buffer
 	if err := ReservationsTemplate.Execute(&buf, reservations); err != nil {
+		return "", err
+	}
+	return buf.String(), nil
+}
+
+// RenderHostsFileLines returns the reservations in the form a dhcp-hostsfile takes: without the "dhcp-host="
+// prefix, which dnsmasq rejects there line by line.
+func RenderHostsFileLines(reservations []config.Reservation) (string, error) {
+	var buf bytes.Buffer
+	if err := hostsFileTemplate.Execute(&buf, reservations); err != nil {
 		return "", err
 	}
 	return buf.String(), nil

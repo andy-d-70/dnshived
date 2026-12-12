@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -337,5 +338,137 @@ func TestHandleRequest_GrantsAfterPause(t *testing.T) {
 
 	if !requestGrant(t, m, psk, "rw-100", "core-1") {
 		t.Fatal("grant refused after the pause ended")
+	}
+}
+
+func TestManager_ReleaseOwner(t *testing.T) {
+	m := New([]byte("test-psk"), func() bool { return true }, t.TempDir())
+	for scope, owner := range map[string]string{"a": "core-2-old", "b": "core-1-x", "c": "core-2-old"} {
+		m.tokens[scope] = &Token{Scope: scope, Owner: owner, ExpiresAt: time.Now().Add(15 * time.Second)}
+	}
+
+	got := m.ReleaseOwner("core-2-old")
+
+	if len(got) != 2 || got[0] != "a" || got[1] != "c" {
+		t.Errorf("released = %v, want [a c]", got)
+	}
+	if _, ok := m.tokens["b"]; !ok {
+		t.Error("another owner's grant was dropped")
+	}
+	if len(m.tokens) != 1 {
+		t.Errorf("tokens left = %d, want 1", len(m.tokens))
+	}
+	if m.ReleaseOwner("") != nil {
+		t.Error("an empty node id must release nothing")
+	}
+}
+
+func TestManager_StopPersisting(t *testing.T) {
+	m := New([]byte("test-psk"), func() bool { return true }, t.TempDir())
+	m.dirty = true
+	m.StopPersisting()
+	if m.dataDir != "" || m.dirty {
+		t.Errorf("dataDir = %q, dirty = %v; want no target and nothing pending", m.dataDir, m.dirty)
+	}
+}
+
+func requestAt(t *testing.T, m *Manager, psk []byte, scope, nodeID string, ts int64, nonce string) int {
+	t.Helper()
+	body, _ := json.Marshal(map[string]interface{}{
+		"scope": scope, "node_id": nodeID, "incarnation": 1,
+		"timestamp": ts, "nonce": nonce,
+		"hmac": signRequest(psk, scope, nodeID, 1, ts, nonce),
+	})
+	w := httptest.NewRecorder()
+	m.handleRequest(w, httptest.NewRequest(http.MethodPost, "/api/v1/token/request", bytes.NewReader(body)))
+	return w.Code
+}
+
+func TestHandleRequest_GrantsWithAnUnhealthyClock(t *testing.T) {
+	saved := clockHealthy
+	clockHealthy = func() bool { return false }
+	t.Cleanup(func() { clockHealthy = saved })
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+
+	if !requestGrant(t, m, psk, "rw-100", "core-1") {
+		t.Fatal("grant refused because this core's clock is unhealthy")
+	}
+	if !m.clockBad.Load() {
+		t.Error("unhealthy clock not recorded")
+	}
+	tok := m.tokens["rw-100"]
+	w := httptest.NewRecorder()
+	m.handleRenew(w, renewRequest(tok))
+	if w.Code != http.StatusOK {
+		t.Fatalf("renew refused with an unhealthy clock: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandleRequest_TimestampWindow(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+	now := time.Now().Unix()
+	m.started = now - nonceMaxAge
+	cases := []struct {
+		name   string
+		offset int64
+		want   int
+	}{
+		{"requester 30 s ahead", 30, http.StatusOK},
+		{"requester 30 s behind", -30, http.StatusOK},
+		{"requester at the limit", timestampWindow, http.StatusOK},
+		{"requester past the limit", timestampWindow + 2, http.StatusBadRequest},
+	}
+	for i, c := range cases {
+		scope := fmt.Sprintf("rw-%d", i)
+		if got := requestAt(t, m, psk, scope, "core-1", now+c.offset, "n-"+scope); got != c.want {
+			t.Errorf("%s: status %d, want %d", c.name, got, c.want)
+		}
+	}
+	if got := requestAt(t, m, psk, "rw-0", "core-1", now+30, "n-rw-0"); got != http.StatusBadRequest {
+		t.Errorf("replayed nonce: status %d, want %d", got, http.StatusBadRequest)
+	}
+}
+
+func TestNonceOutlivesTheTimestampWindow(t *testing.T) {
+	if nonceMaxAge < 2*timestampWindow {
+		t.Fatalf("nonceMaxAge %d s < 2 x timestampWindow %d s: a request stamped ahead could be replayed after its nonce is dropped",
+			nonceMaxAge, timestampWindow)
+	}
+}
+
+func TestHandleRequest_RefusesRequestsSignedBeforeStart(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.grantsPausedUntil = time.Now().Add(-time.Second)
+	now := time.Now().Unix()
+	m.started = now - 20
+
+	if got := requestAt(t, m, psk, "rw-1", "core-1", now-30, "n-old"); got != http.StatusBadRequest {
+		t.Errorf("request signed before the restart: status %d, want %d", got, http.StatusBadRequest)
+	}
+	if got := requestAt(t, m, psk, "rw-2", "core-1", now-10, "n-new"); got != http.StatusOK {
+		t.Errorf("request signed after the start: status %d, want %d", got, http.StatusOK)
+	}
+	m.started = now - nonceMaxAge
+	if got := requestAt(t, m, psk, "rw-3", "core-1", now-30, "n-late"); got != http.StatusOK {
+		t.Errorf("request from a peer 30 s behind, long after the start: status %d, want %d", got, http.StatusOK)
+	}
+}
+
+func TestHandleRenew_RefusesRequestsSignedBeforeStart(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.started = time.Now().Unix() + 5
+	tok := &Token{Scope: "rw-100", Owner: "core-2", Incarnation: 1, GrantedAt: time.Now(), ExpiresAt: time.Now().Add(tokenTTL), Arbiter: "a"}
+	tok.Signature = tok.Sign(psk)
+	m.tokens["rw-100"] = tok
+	w := httptest.NewRecorder()
+	m.handleRenew(w, renewRequest(tok))
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "signed before restart") {
+		t.Fatalf("renew signed before the start: status %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body.String())
 	}
 }

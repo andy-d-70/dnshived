@@ -13,17 +13,21 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"dnshived/internal/access"
+	"dnshived/internal/reachtargets"
 )
 
 var dhcpLeaseTimePattern = regexp.MustCompile(`^\d+[smhd]?$`)
@@ -125,6 +129,18 @@ func (p *Platform) ServingInterfaces() []string {
 	return out
 }
 
+// MgmtAlias and TrunkAlias are the neutral interface names a new cluster uses; every core maps them to its own
+// interfaces through WorkerOverrides and MgmtOverrides.
+const MgmtAlias = "mgmt"
+
+// TrunkAlias is the alias of the n-th trunk (1-based).
+func TrunkAlias(n int) string { return "trunk" + strconv.Itoa(n) }
+
+var trunkAliasPattern = regexp.MustCompile(`^trunk[1-9][0-9]{0,2}$`)
+
+// IsAlias reports whether name is one of the neutral interface names.
+func IsAlias(name string) bool { return name == MgmtAlias || trunkAliasPattern.MatchString(name) }
+
 // LocalName maps a configured name to this host's kernel name; dnshived
 // sets it to follow kernel altnames.
 var LocalName = func(name string) string { return name }
@@ -155,10 +171,28 @@ func (p *Platform) ResolveMgmt(role string) string {
 
 // ScopeConfig defines a single scope (maps to a VLAN + VIP + DHCP
 // service).
+const (
+	// DefaultScopeStartBatch is the default of ScopeStartBatch.
+	DefaultScopeStartBatch = 10
+	// ScopeStartAskFactor times the batch size is the number of scopes that still start together.
+	ScopeStartAskFactor = 3
+	maxScopeStartBatch  = 1000
+)
+
+// ParkedNote records when, by whom and from which file a parked scope was added.
+type ParkedNote struct {
+	At   int64  `json:"at"`
+	By   string `json:"by,omitempty"`
+	From string `json:"from,omitempty"`
+}
+
 type ScopeConfig struct {
 	// Extra holds keys this version has no field for; they are written back
 	// unchanged (see extra.go).
 	Extra map[string]json.RawMessage `json:"-"`
+
+	// ParkedNote says where a parked scope came from; it is dropped when the scope is enabled.
+	ParkedNote *ParkedNote `json:"parked_note,omitempty"`
 
 	Parent string `json:"parent"`            // worker interface (e.g. "ens19")
 	VLANID int    `json:"vlan_id"`           // 802.1Q VLAN tag
@@ -173,7 +207,7 @@ type ScopeConfig struct {
 	// ClientDNSServer is the DNS server DHCP clients on this scope are told to
 	// use (DHCP option 6).
 	ClientDNSServer string `json:"client_dns_server,omitempty"`
-	VRRPID          int    `json:"vrrp_id"`          // VRRP virtual router ID (unique per scope)
+	VRRPID          int    `json:"vrrp_id"`          // VRRP virtual router ID (unique per VLAN ID; see vrrpKey)
 	PreferredWorker string `json:"preferred_worker"` // "core-1", "core-2", or "core-3"
 
 	// VRRP timing.
@@ -224,6 +258,9 @@ type ScopeConfig struct {
 
 	DHCPOptions []string `json:"dhcp_options,omitempty"`
 
+	// DHCPLocalServer lets the relay answer this scope itself instead of forwarding to dnsmasq.
+	DHCPLocalServer bool `json:"dhcp_local_server,omitempty"`
+
 	ContentLinks map[string]ContentLink `json:"content_links,omitempty"`
 }
 
@@ -247,6 +284,8 @@ type Reservation struct {
 	// ID names the reservation independent of its MAC address, which can change (a replaced NIC, a randomised
 	// address). New reservations get one; older ones have none and are identified by their MAC.
 	ID string `json:"id,omitempty"`
+	// LeaseTime overrides the scope's lease time for this client, in dnsmasq syntax or "infinite".
+	LeaseTime string `json:"lease_time,omitempty"`
 }
 
 var reservationIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -365,6 +404,8 @@ type LocalDomainHost struct {
 	TTL int `json:"ttl,omitempty"`
 
 	ProbeDisabled bool `json:"probe_disabled,omitempty"`
+	// Disabled keeps the record in the domain without answering it. It still counts for duplicate and CNAME checks.
+	Disabled bool `json:"disabled,omitempty"`
 }
 
 // fqdn joins a LocalDomainHost's own bare Host label with the owning
@@ -382,32 +423,38 @@ func (d LocalDomain) fqdn(host string) string {
 // fully-qualified DNSRecord.
 func (d LocalDomain) ExpandedRecords() []DNSRecord {
 	records := make([]DNSRecord, 0, len(d.Records))
-	for _, h := range d.Records {
-		ttl := h.TTL
-		if ttl == 0 {
-			ttl = d.TTL
-		}
-		records = append(records, DNSRecord{
-			Name:          d.fqdn(h.Host),
-			Type:          h.Type,
-			Value:         h.Value,
-			Target:        h.Target,
-			Port:          h.Port,
-			Priority:      h.Priority,
-			Weight:        h.Weight,
-			NAPTROrder:    h.NAPTROrder,
-			NAPTRFlags:    h.NAPTRFlags,
-			NAPTRService:  h.NAPTRService,
-			NAPTRRegexp:   h.NAPTRRegexp,
-			CAAFlags:      h.CAAFlags,
-			CAATag:        h.CAATag,
-			RRType:        h.RRType,
-			RRDataHex:     h.RRDataHex,
-			TTL:           ttl,
-			ProbeDisabled: h.ProbeDisabled,
-		})
+	for i := range d.Records {
+		records = append(records, d.ExpandedRecord(i))
 	}
 	return records
+}
+
+// ExpandedRecord resolves the i-th host of this domain the way ExpandedRecords does, without building the others.
+func (d LocalDomain) ExpandedRecord(i int) DNSRecord {
+	h := &d.Records[i]
+	ttl := h.TTL
+	if ttl == 0 {
+		ttl = d.TTL
+	}
+	return DNSRecord{
+		Name:          d.fqdn(h.Host),
+		Type:          h.Type,
+		Value:         h.Value,
+		Target:        h.Target,
+		Port:          h.Port,
+		Priority:      h.Priority,
+		Weight:        h.Weight,
+		NAPTROrder:    h.NAPTROrder,
+		NAPTRFlags:    h.NAPTRFlags,
+		NAPTRService:  h.NAPTRService,
+		NAPTRRegexp:   h.NAPTRRegexp,
+		CAAFlags:      h.CAAFlags,
+		CAATag:        h.CAATag,
+		RRType:        h.RRType,
+		RRDataHex:     h.RRDataHex,
+		TTL:           ttl,
+		ProbeDisabled: h.ProbeDisabled,
+	}
 }
 
 func PropagateForkedDomains(domains []LocalDomain, changedName string) []LocalDomain {
@@ -441,12 +488,24 @@ func PropagateForkedDomains(domains []LocalDomain, changedName string) []LocalDo
 	return out
 }
 
-// ExpandedLocalDomainRecords applies LocalDomain.ExpandedRecords across
-// every configured domain, in order.
+// ExpandedLocalDomainRecords is every record to be answered: the enabled records of every domain, in order.
 func ExpandedLocalDomainRecords(domains []LocalDomain) []DNSRecord {
+	return localDomainRecords(domains, false)
+}
+
+// DisabledLocalDomainRecords is every record that is configured but must not be answered.
+func DisabledLocalDomainRecords(domains []LocalDomain) []DNSRecord {
+	return localDomainRecords(domains, true)
+}
+
+func localDomainRecords(domains []LocalDomain, disabled bool) []DNSRecord {
 	var records []DNSRecord
 	for _, d := range domains {
-		records = append(records, d.ExpandedRecords()...)
+		for i := range d.Records {
+			if d.Records[i].Disabled == disabled {
+				records = append(records, d.ExpandedRecord(i))
+			}
+		}
 	}
 	return records
 }
@@ -626,6 +685,9 @@ func validateReservations(reservations []Reservation, errPrefix string) error {
 		if res.ClientID != "" && !reservationClientIDRe.MatchString(res.ClientID) {
 			return fmt.Errorf("%s: reservations[%d]: client_id %q must be up to 32 lowercase hex bytes like 01:aa:bb", errPrefix, i, res.ClientID)
 		}
+		if res.LeaseTime != "" && res.LeaseTime != "infinite" && !dhcpLeaseTimePattern.MatchString(res.LeaseTime) {
+			return fmt.Errorf("%s: reservations[%d]: lease_time %q is not a valid duration (a number optionally suffixed with s/m/h/d, or \"infinite\")", errPrefix, i, res.LeaseTime)
+		}
 		if res.ID != "" && !reservationIDRe.MatchString(res.ID) {
 			return fmt.Errorf("%s: reservations[%d]: id %q must be 1 to 40 lowercase letters, digits or hyphens", errPrefix, i, res.ID)
 		}
@@ -764,6 +826,10 @@ type Cluster struct {
 
 	TrustedHosts []string `json:"trusted_hosts,omitempty"`
 
+	// ReachTargets are the external addresses (1, 3 or 5) a core pings to tell "every peer is dead" from "this core
+	// is cut off" before it serves alone. Empty means the default gateway alone.
+	ReachTargets []string `json:"reach_targets,omitempty"`
+
 	// LegacyDryRun is set by Load when the file still carries the removed
 	// dry_run key; Save never writes it back.
 	LegacyDryRun bool `json:"-"`
@@ -805,6 +871,9 @@ type Cluster struct {
 	// cache_size/cache_max_bytes fields.
 	DNSRelayCacheSize     int `json:"dnsrelay_cache_size,omitempty"`
 	DNSRelayCacheMaxBytes int `json:"dnsrelay_cache_max_bytes,omitempty"`
+
+	// ScopeStartBatch is how many scopes start together after one change enables many; 0 is the default.
+	ScopeStartBatch int `json:"scope_start_batch,omitempty"`
 
 	SanityCheckDisabled bool `json:"sanity_check_disabled,omitempty"`
 
@@ -968,6 +1037,12 @@ type documentV2Extra struct {
 
 	// ParkedScopes is left out while there are none, so a cluster without any keeps its hash.
 	ParkedScopes map[string]ScopeConfig `json:"parked_scopes,omitempty"`
+
+	// ScopeStartBatch is left out while it is the default.
+	ScopeStartBatch int `json:"scope_start_batch,omitempty"`
+
+	// ReachTargets is left out while there are none, so a cluster without a list keeps its hash.
+	ReachTargets []string `json:"reach_targets,omitempty"`
 }
 
 // ConfigDocumentHash returns a stable, truncated SHA-256 digest over every
@@ -1090,6 +1165,15 @@ func (c *Cluster) HasScopes() bool {
 }
 
 func Load(path string) (*Cluster, error) {
+	c, err := load(path)
+	if err != nil {
+		return nil, err
+	}
+	c.fillLocalNodeIPs()
+	return c, nil
+}
+
+func load(path string) (*Cluster, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -1118,6 +1202,85 @@ func Load(path string) (*Cluster, error) {
 	return &c, nil
 }
 
+// fillLocalNodeIPs gives every scope without a node_ip this core's own address on it: the scope's override for this
+// role, else the cluster's suffix for this role, else the last octet of this core's control address. node_ip is not
+// replicated, so a scope that arrived through the configuration journal has none.
+func (c *Cluster) fillLocalNodeIPs() {
+	if c.Role == "" {
+		return
+	}
+	var suffix string
+	if c.ScopeDefaults != nil {
+		suffix = c.ScopeDefaults.NodeIPSuffixes[c.Role]
+	}
+	for name, sc := range c.Scopes {
+		if sc.NodeIP != "" {
+			continue
+		}
+		if ip := LocalNodeIP(sc, c.Role, suffix, c.ControlAddr); ip != "" {
+			sc.NodeIP = ip
+			c.Scopes[name] = sc
+		}
+	}
+}
+
+// vrrpKey is where a VRRP ID must be unique: among the scopes of one VLAN ID (on every trunk, which may be one switch
+// network), and among all untagged scopes (vlan 0).
+type vrrpKey struct{ vlan, id int }
+
+func vlanLabel(vlan int) string {
+	if vlan == 0 {
+		return "(untagged)"
+	}
+	return strconv.Itoa(vlan)
+}
+
+// VRRPReuse lists the VRRP IDs that more than one scope uses (on different VLANs), as "vrrp_id N: a, b". Cores before
+// activation.VLANVRRPVersion refuse such a configuration.
+func (c *Cluster) VRRPReuse() []string {
+	byID := map[int][]string{}
+	for name, sc := range c.Scopes {
+		byID[sc.VRRPID] = append(byID[sc.VRRPID], name)
+	}
+	var out []string
+	for _, id := range slices.Sorted(maps.Keys(byID)) {
+		if names := byID[id]; len(names) > 1 {
+			slices.Sort(names)
+			out = append(out, fmt.Sprintf("vrrp_id %d: %s", id, strings.Join(names, ", ")))
+		}
+	}
+	return out
+}
+
+// LocalNodeIP is role's address on sc when sc has no node_ip of its own.
+func LocalNodeIP(sc ScopeConfig, role, suffix, controlAddr string) string {
+	if v := sc.NodeIPOverrides[role]; v != "" {
+		return v
+	}
+	prefix, err := netip.ParsePrefix(sc.VIP)
+	if err != nil || !prefix.Addr().Is4() {
+		return ""
+	}
+	if suffix == "" {
+		host, _, err := net.SplitHostPort(controlAddr)
+		if err != nil {
+			host = controlAddr
+		}
+		a, err := netip.ParseAddr(host)
+		if err != nil || !a.Is4() {
+			return ""
+		}
+		suffix = strconv.Itoa(int(a.As4()[3]))
+	}
+	o, err := strconv.Atoi(suffix)
+	if err != nil || o < 0 || o > 255 {
+		return ""
+	}
+	b := prefix.Masked().Addr().As4()
+	b[3] = byte(o)
+	return netip.PrefixFrom(netip.AddrFrom4(b), prefix.Bits()).String()
+}
+
 // Save validates c and writes it to path atomically. When the configuration at
 // path is stored split (see MigrateToSplit) only the parts that changed are
 // written, the manifest last; otherwise the single file is replaced through a
@@ -1138,23 +1301,8 @@ func saveSingle(path string, c *Cluster) error {
 	if err != nil {
 		return fmt.Errorf("marshal cluster config: %w", err)
 	}
-	tmp := path + ".tmp"
-	os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
+	if err := writeDurable(path, data, 0o600); err != nil {
 		return fmt.Errorf("write cluster config: %w", err)
-	}
-	_, werr := f.Write(data)
-	if cerr := f.Close(); werr == nil {
-		werr = cerr
-	}
-	if werr != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("write cluster config: %w", werr)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return fmt.Errorf("rename cluster config into place: %w", err)
 	}
 	return nil
 }
@@ -1256,7 +1404,8 @@ func (c *Cluster) validate() error {
 	}
 
 	vlanIDs := make(map[string]string)
-	vrrpIDs := make(map[int]string)
+	vrrpIDs := make(map[vrrpKey]string)
+	mgmtVRRPID := 0
 	vipHosts := make(map[string]string)
 
 	if c.MgmtVIP != nil {
@@ -1266,7 +1415,7 @@ func (c *Cluster) validate() error {
 		if c.MgmtVIP.VRRPID < 1 || c.MgmtVIP.VRRPID > 255 {
 			return fmt.Errorf("mgmt_vip: vrrp_id %d out of range (1-255)", c.MgmtVIP.VRRPID)
 		}
-		vrrpIDs[c.MgmtVIP.VRRPID] = "mgmt_vip"
+		mgmtVRRPID = c.MgmtVIP.VRRPID
 		mgmtHost, _, _ := strings.Cut(c.MgmtVIP.VIP, "/")
 		vipHosts[mgmtHost] = "mgmt_vip"
 	}
@@ -1294,10 +1443,14 @@ func (c *Cluster) validate() error {
 		if sc.VRRPID < 1 || sc.VRRPID > 255 {
 			return fmt.Errorf("scope %q: vrrp_id %d out of range (1-255)", name, sc.VRRPID)
 		}
-		if prev, dup := vrrpIDs[sc.VRRPID]; dup {
-			return fmt.Errorf("scope %q: vrrp_id %d conflicts with scope %q", name, sc.VRRPID, prev)
+		if sc.VRRPID == mgmtVRRPID {
+			return fmt.Errorf("scope %q: vrrp_id %d conflicts with mgmt_vip", name, sc.VRRPID)
 		}
-		vrrpIDs[sc.VRRPID] = name
+		key := vrrpKey{vlan: sc.VLANID, id: sc.VRRPID}
+		if prev, dup := vrrpIDs[key]; dup {
+			return fmt.Errorf("scope %q: vrrp_id %d conflicts with scope %q on the same VLAN %s", name, sc.VRRPID, prev, vlanLabel(sc.VLANID))
+		}
+		vrrpIDs[key] = name
 		if host, _, _ := strings.Cut(sc.VIP, "/"); host != "" {
 			if prev, dup := vipHosts[host]; dup {
 				return fmt.Errorf("scope %q: vip %s is already used by %s", name, host, prev)
@@ -1403,6 +1556,10 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 		// Don't return early — collect more findings.
 	}
 
+	for _, x := range c.DataConflicts() {
+		r.Warnings = append(r.Warnings, x.Message)
+	}
+
 	// TLS validation.
 	if c.TLSCert != "" || c.TLSKey != "" {
 		if c.TLSCert == "" {
@@ -1433,6 +1590,11 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 		if net.ParseIP(h) == nil {
 			r.Errors = append(r.Errors, fmt.Sprintf("trusted_hosts: %q is not a valid IP address", h))
 		}
+	}
+	if err := reachtargets.Validate(c.ReachTargets); err != nil {
+		r.Errors = append(r.Errors, "reach_targets: "+err.Error())
+	} else if len(c.ReachTargets) == 1 {
+		r.Warnings = append(r.Warnings, "reach_targets has one address: when it is down, a core whose peers are gone does not serve alone; 3 are recommended")
 	}
 	if len(c.TrustedHosts) == 0 {
 		r.Warnings = append(r.Warnings, "trusted_hosts is empty — the arbiter's token endpoints and /api/v1/ping accept requests from any source address")
@@ -1540,6 +1702,9 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 
 	if c.DNSRelayCacheSize < 0 {
 		r.Errors = append(r.Errors, fmt.Sprintf("dnsrelay_cache_size %d must not be negative", c.DNSRelayCacheSize))
+	}
+	if c.ScopeStartBatch < 0 || c.ScopeStartBatch > maxScopeStartBatch {
+		r.Errors = append(r.Errors, fmt.Sprintf("scope_start_batch %d must be 0 (default) to %d", c.ScopeStartBatch, maxScopeStartBatch))
 	}
 	if c.DNSRelayCacheMaxBytes < 0 {
 		r.Errors = append(r.Errors, fmt.Sprintf("dnsrelay_cache_max_bytes %d must not be negative", c.DNSRelayCacheMaxBytes))

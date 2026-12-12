@@ -35,6 +35,29 @@ var exemptPaths = map[string]bool{
 	"/api/v1/leasesync":             true,
 	"/api/v1/leasesync/fingerprint": true,
 	"/api/v1/leasesync/snapshot":    true,
+	// Peer-to-peer DNS store replication, gated by trusted_hosts and a token derived from the cluster PSK in
+	// internal/dnsrepl.
+	"/internal/dnsrepl/vote":     true,
+	"/internal/dnsrepl/append":   true,
+	"/internal/dnsrepl/snapshot": true,
+	// The configuration journal's replication and its change hand-over to the leading core, gated the same way
+	// (trusted_hosts and a token derived from the cluster PSK) in cmd/dnshived.
+	"/internal/cfgrepl/vote":        true,
+	"/internal/cfgrepl/append":      true,
+	"/internal/cfgrepl/snapshot":    true,
+	"/internal/cfgjournal/propose":  true,
+	"/internal/cfgjournal/snapshot": true,
+	// The DHCP lease store's replication and its lease hand-over to the leading core, gated the same way in
+	// cmd/dnshived.
+	"/internal/leaserepl/vote":     true,
+	"/internal/leaserepl/append":   true,
+	"/internal/leaserepl/snapshot": true,
+	"/internal/leases/propose":     true,
+	// Audit log union replication between the cores, gated the same way in cmd/dnshived.
+	"/internal/audit/hashes": true,
+	"/internal/audit/ids":    true,
+	"/internal/audit/fetch":  true,
+	"/internal/audit/push":   true,
 }
 
 // resolvedToken pairs a config.APIToken with its expiry pre-parsed once at

@@ -62,6 +62,9 @@ type VLANSnapshot struct {
 	RepliesForwarded  int64            `json:"replies_forwarded"`
 	ClientTableFull   int64            `json:"client_table_full"`
 	Drops             map[string]int64 `json:"drops"`
+	Watch             *WatchSnapshot   `json:"watch,omitempty"`
+	Flood             *FloodSnapshot   `json:"flood,omitempty"`
+	Shadow            *ShadowSnapshot  `json:"shadow,omitempty"`
 }
 
 func (s *vlanStats) snapshot() VLANSnapshot {
@@ -85,7 +88,15 @@ func (r *Relay) VLANSnapshots() map[string]VLANSnapshot {
 	defer r.cifMu.Unlock()
 	out := make(map[string]VLANSnapshot, len(r.clientIfaces))
 	for _, ci := range r.clientIfaces {
-		out[ci.name] = ci.stats.snapshot()
+		snap := ci.stats.snapshot()
+		if ci.watch != nil {
+			snap.Watch = ci.watch.snapshot()
+		}
+		if ci.flood != nil {
+			snap.Flood = ci.flood.snapshot()
+		}
+		snap.Shadow = ci.shadow.snapshot()
+		out[ci.name] = snap
 	}
 	return out
 }

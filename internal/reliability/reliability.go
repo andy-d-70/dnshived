@@ -72,6 +72,13 @@ func NewStore(path string) *Store {
 	return s
 }
 
+// StopPersisting stops every later write to disk; the scores stay in memory. Used before a node wipes its data.
+func (s *Store) StopPersisting() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.path = ""
+}
+
 func (s *Store) Observe(key string, healthyNow bool) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

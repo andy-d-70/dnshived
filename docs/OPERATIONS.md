@@ -226,6 +226,54 @@ network is ignored there, and the page says so. The values come from the same
 function the DHCP configuration is rendered from, so the page cannot disagree
 with what the nodes serve.
 
+## Selecting several entries
+
+Scopes, parked scopes, Probes, reservations, leases and DNS records have a
+checkbox column. A selection stays while you page and filter; the count says
+how many selected entries are not shown. One action on a selection is one
+pending change. Entries that cannot take the action are listed and left alone.
+
+- **Scopes:** enable, disable, move, rebalance, delete. Delete needs a stored
+  backup password: a backup is made first (no backup, no delete) and an
+  encrypted file of the deleted scopes is offered. Import that file to get
+  them back; they arrive parked.
+- **Enabling many scopes:** when one change enables more than three times
+  `scope_start_batch` (default 10) scopes, they start serving that many at a
+  time, in name order. A waiting scope shows "waiting for its start batch". A
+  scope that does not start within 30 seconds does not hold up the rest.
+- **Probes:** probing on or off, or probe now (a few at a time).
+- **Reservations and leases** (scope page): ping, export (CSV), delete
+  reservations (backup first), make static, release. Release acts at once.
+  Ping is one ICMP echo from the core that serves the scope; many devices
+  ignore it, so no answer does not mean a device is gone.
+
+## Conflicting data
+
+A change that would add one of these is refused with the reason: a name with a
+CNAME and any other record (also across the global, scope and domain lists and
+reservation names), a CNAME loop, an address reserved twice in a scope, a
+reserved address outside the scope network, its network or broadcast address,
+or the scope's VIP. Data like this from an earlier version still loads and is
+listed as a warning when you stage a change; remove it when you can.
+
+If dnsmasq refuses a configuration all the same, the previous one stays in use
+and the Overview shows `config_refused` with dnsmasq's message. Later changes
+are not answered until it is corrected.
+
+## Disabling a DNS record
+
+A domain record can be disabled: it stays in the domain but is not answered.
+It still counts for duplicate and CNAME checks. This needs every core on
+0.9.8.11 or newer, and a core downgraded afterwards answers such records
+again. In the text format the line ends in `|off` (`|disabled` means "not
+probed"). The DNS store cannot hold disabled records yet.
+
+## DHCP client names
+
+A client's name is published unless a configured name already uses it
+(including a reservation's extra names). Of two clients with one name the
+earlier lease keeps it; the other is logged with `[AGENT:DNSNAME]`.
+
 ## Export and import
 
 **Maintenance, Export & import** exports the configuration in four modes: all
@@ -437,6 +485,17 @@ dnshived --check-config --config /etc/dnshived/cluster.json
 Checks schema, required fields, VLAN/VRRP/VIP collisions, TLS files,
 PSK, token roles and log level, and reports all problems at once.
 
+
+## Memory
+
+The daemon and the web interface each set a soft memory limit when they start, from the host's RAM: 40% for the
+daemon, 15% for the web interface. Near the limit Go collects garbage harder; nothing is stopped. Set
+`GOMEMLIMIT` in a unit drop-in (`systemctl edit dnshived`) to choose another value. Both also switch transparent
+huge pages off for their own process, which changes nothing on the host.
+
+If a node runs out of memory, the kernel never picks the web interface and avoids keepalived, the relays, dnsmasq
+and the helpers, so the daemon is the likely one to be killed. It is restarted after a second; its DHCP gates are
+closed until it has recovered. No hard memory limit is set.
 
 ## Sizing
 

@@ -417,25 +417,12 @@ func handleBackupCreatePost(ref *configRef, store *webauth.Store) http.HandlerFu
 		}
 		comment := r.PostForm.Get("comment")
 
-		var wg sync.WaitGroup
-		var mu sync.Mutex
-		var ok int
-		var failed []string
-		for _, n := range nodesIncludingSelf(cfg) {
-			wg.Add(1)
-			go func(n NodeConfig) {
-				defer wg.Done()
-				err := createBackupOnNode(n, password, comment)
-				mu.Lock()
-				defer mu.Unlock()
-				if err != nil {
-					failed = append(failed, n.displayName())
-				} else {
-					ok++
-				}
-			}(n)
-		}
-		wg.Wait()
+		nodes := nodesIncludingSelf(cfg)
+		// A backup must not depend on this read: unread, every core is asked, as without replication.
+		current, _, _ := firstReachableConfig(nodes)
+		ok, failed := createBackups(nodes, current.BackupReplicateToPeers, func(n NodeConfig) error {
+			return createBackupOnNode(n, password, comment)
+		})
 
 		q := url.Values{}
 		q.Set("backup_ok", strconv.Itoa(ok))
@@ -460,7 +447,7 @@ func createBackupOnNode(n NodeConfig, password, comment string) error {
 	if n.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+n.AdminToken)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := bigDocHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -806,7 +793,7 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 			renderTemplate(w, restoreTmpl, restorePageData{DecryptError: "this backup belongs to cluster " + restored.ClusterID + ", not to this cluster (" + current.ClusterID + "). Restore only puts a cluster's own backup back; to take the data of another cluster use Import, which parks the scopes and leaves addresses such as the management VIP alone.", Node: nodeName, Name: name}, "restore")
 			return
 		}
-		payload := clusterPushPayloadFrom(restored.Cluster)
+		payload := clusterPushPayloadChange(current, restored.Cluster)
 		payload.Scopes = restored.Cluster.Scopes
 		keepOwnTrust(&payload, current)
 

@@ -21,7 +21,18 @@ import (
 
 var DefaultServerAddr = trunkaddr.DHCPAddress(trunkaddr.CoreIndex) + ":67"
 
+// Options are render settings that come from this node's state, not from the cluster config.
+type Options struct {
+	// LeaseSync: the cluster's lease store replicates, so locally answered scopes may run on several cores
+	// and the relay syncs its leases through the lease socket.
+	LeaseSync bool
+}
+
 func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Config, error) {
+	return RenderRelayConfigWith(cluster, serverAddr, Options{})
+}
+
+func RenderRelayConfigWith(cluster config.Cluster, serverAddr string, opts Options) (dhcprelay.Config, error) {
 	if serverAddr == "" {
 		serverAddr = DefaultServerAddr
 	}
@@ -51,17 +62,28 @@ func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Con
 		if p, err := netip.ParsePrefix(sc.NodeIP); err == nil {
 			network = p.Masked().String()
 		}
-		cfg.ClientInterfaces = append(cfg.ClientInterfaces, dhcprelay.ClientInterfaceConfig{
+		ci := dhcprelay.ClientInterfaceConfig{
 			Name:             ifname.InterfaceName(sc.Parent, sc.VLANID),
 			GIAddr:           giaddr,
 			ServerIdentifier: serverIdentifier,
 			Scope:            name,
 			Network:          network,
-		})
+		}
+		ci.LeaseSecs, ci.PoolSize = floodInputs(cluster, name)
+		if sc.DHCPLocalServer {
+			ci.Serve, _ = serveScope(cluster, name, opts)
+		}
+		if ci.Serve == nil {
+			ci.Shadow, _ = serveScope(cluster, name, Options{LeaseSync: true})
+		}
+		cfg.ClientInterfaces = append(cfg.ClientInterfaces, ci)
 	}
 
 	if len(cfg.ClientInterfaces) == 0 {
 		return dhcprelay.Config{}, fmt.Errorf("no scope in cluster config has a node_ip set -- nothing for the relay to serve")
+	}
+	if opts.LeaseSync {
+		cfg.LeaseSocket = dhcprelay.DefaultLeaseSocket
 	}
 	if cluster.Access != nil && cluster.AccessListActive {
 		cfg.Access = cluster.Access
@@ -76,7 +98,11 @@ func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Con
 // WriteRelayConfig renders cluster and atomically writes the result to
 // path as indented JSON, then hands group-read ownership to relayGroup.
 func WriteRelayConfig(path string, cluster config.Cluster, serverAddr string) error {
-	cfg, err := RenderRelayConfig(cluster, serverAddr)
+	return WriteRelayConfigWith(path, cluster, serverAddr, Options{})
+}
+
+func WriteRelayConfigWith(path string, cluster config.Cluster, serverAddr string, opts Options) error {
+	cfg, err := RenderRelayConfigWith(cluster, serverAddr, opts)
 	if err != nil {
 		return err
 	}
@@ -89,6 +115,16 @@ func WriteRelayConfig(path string, cluster config.Cluster, serverAddr string) er
 			cfg.PendingPerVLAN = existing.PendingPerVLAN
 			cfg.ClientRateLimit = existing.ClientRateLimit
 			cfg.ClientRateBurst = existing.ClientRateBurst
+			cfg.WatchOff = existing.WatchOff
+			cfg.WatchGraceMS = existing.WatchGraceMS
+			cfg.WatchMisses = existing.WatchMisses
+			cfg.ShadowOff = existing.ShadowOff
+			cfg.FloodOff = existing.FloodOff
+			cfg.FloodPerLease = existing.FloodPerLease
+			cfg.FloodBurst = existing.FloodBurst
+			cfg.FloodFloorPerHour = existing.FloodFloorPerHour
+			cfg.FloodSuspect = existing.FloodSuspect
+			cfg.FloodHeavy = existing.FloodHeavy
 			existingByName := make(map[string]dhcprelay.ClientInterfaceConfig, len(existing.ClientInterfaces))
 			for _, ci := range existing.ClientInterfaces {
 				existingByName[ci.Name] = ci

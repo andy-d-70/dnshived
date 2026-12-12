@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +44,11 @@ type notifyState struct {
 	LastLeases  *int      `json:"last_leases,omitempty"`
 	BackupsOK   int       `json:"backups_ok,omitempty"`
 	BackupsBad  int       `json:"backups_bad,omitempty"`
+	// Unserved are the scopes reported as having no DHCP server; UnservedSeen those seen without one on the
+	// last tick, reported when they are still without one on the next.
+	Unserved      []string  `json:"unserved,omitempty"`
+	UnservedSeen  []string  `json:"unserved_seen,omitempty"`
+	UnservedSince time.Time `json:"unserved_since,omitempty"`
 }
 
 func loadNotifyState(path string) notifyState {
@@ -84,14 +90,31 @@ type notifyDeps struct {
 
 // isSender reports whether this instance is the first core, in the cluster's
 // fixed order, that it can reach: the instances see the same order, so one of
-// them sends and the others stay quiet.
+// them sends and the others stay quiet. A core that is leaving the cluster is
+// skipped: its view of the others is cut off.
 func isSender(rows []statusRow, self string) bool {
 	for _, r := range rows {
-		if r.FetchError == "" {
+		if r.FetchError == "" && !r.Status.Decommissioning && memberForOthers(rows, r) {
 			return r.Node.Name == self
 		}
 	}
 	return false
+}
+
+// memberForOthers reports that a majority of the other answering cores list r as a peer. A replaced core that comes
+// back still holds the old list and answers, but the cluster no longer names it; it must not send alarms.
+func memberForOthers(rows []statusRow, r statusRow) bool {
+	others, listing := 0, 0
+	for _, o := range rows {
+		if o.Node.Name == r.Node.Name || o.FetchError != "" || !isCoreRole(o.Status.Role) {
+			continue
+		}
+		others++
+		if slices.Contains(o.Status.PeersVisible, r.Node.Addr) || slices.Contains(o.Status.PeersUnreachable, r.Node.Addr) {
+			listing++
+		}
+	}
+	return others == 0 || listing*2 > others
 }
 
 func (d notifyDeps) tick() {
@@ -127,8 +150,29 @@ func (d notifyDeps) tick() {
 	}
 	sort.Strings(lost)
 	if !equalStrings(lost, st.Lost) {
-		d.sendLoss(s, lost, len(rows), now)
+		d.sendLoss(s, lost, clusterCoreCount(rows), now)
 		st.Lost, changed = lost, true
+	}
+
+	if cur, known := unservedScopes(rows); known {
+		confirmed := intersect(cur, st.UnservedSeen)
+		if len(cur) > 0 && len(st.UnservedSeen) == 0 {
+			st.UnservedSince = now
+		}
+		if !equalStrings(cur, st.UnservedSeen) {
+			st.UnservedSeen, changed = cur, true
+		}
+		switch {
+		case len(confirmed) > 0 && !equalStrings(confirmed, st.Unserved) && !subset(confirmed, st.Unserved):
+			d.deliverAlarm(s, "alert: "+notify.ServiceDegraded.String(), s.Route(notify.ServiceDegraded),
+				unservedMessage(confirmed, d.cluster, d.link(), st.UnservedSince, now, d.loc))
+			st.Unserved, changed = confirmed, true
+		case len(cur) == 0 && len(st.Unserved) > 0:
+			d.deliverAlarm(s, "recover", s.Route(notify.Info), servedAgainMessage(st.Unserved, d.cluster, d.link(), now))
+			st.Unserved, st.UnservedSince, changed = nil, time.Time{}, true
+		case len(confirmed) < len(st.Unserved) && len(confirmed) > 0:
+			st.Unserved, changed = confirmed, true
+		}
 	}
 
 	if fresh := d.collect(rows, st.LastEvents); len(fresh) > 0 {
@@ -158,6 +202,85 @@ func (d notifyDeps) tick() {
 			log.Printf("[NOTIFY] save state: %v", err)
 		}
 	}
+}
+
+// unservedScopes are the configured, not disabled scopes that no reachable core serves; known is false when no
+// core answers (the loss alarm covers that).
+func unservedScopes(rows []statusRow) (out []string, known bool) {
+	configured := map[string]bool{}
+	served := map[string]bool{}
+	for _, r := range rows {
+		if r.FetchError != "" || !isCoreRole(r.Status.Role) {
+			continue
+		}
+		known = true
+		disabled := map[string]bool{}
+		for _, n := range r.Status.DisabledScopes {
+			disabled[n] = true
+		}
+		for _, n := range r.Status.ConfiguredScopes {
+			if !disabled[n] {
+				configured[n] = true
+			}
+		}
+		for _, n := range r.Status.Serving {
+			served[n] = true
+		}
+	}
+	for n := range configured {
+		if !served[n] {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out, known
+}
+
+func intersect(a, b []string) []string {
+	in := map[string]bool{}
+	for _, x := range b {
+		in[x] = true
+	}
+	var out []string
+	for _, x := range a {
+		if in[x] {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func subset(a, b []string) bool {
+	return len(intersect(a, b)) == len(a)
+}
+
+func scopeList(names []string) string {
+	if len(names) > 12 {
+		return strings.Join(names[:12], ", ") + fmt.Sprintf(" and %d more", len(names)-12)
+	}
+	return strings.Join(names, ", ")
+}
+
+func unservedMessage(names []string, cluster, link string, since, now time.Time, loc *time.Location) notify.Message {
+	m := notify.Message{Class: notify.ClassError, Level: notify.LevelAlarm, Cluster: cluster, At: now, Link: link}
+	if len(names) == 1 {
+		m.Title = names[0] + " has no DHCP server"
+		m.Headline = "No core serves " + names[0] + ". Clients in this network get no address until a core serves it again."
+	} else {
+		m.Title = fmt.Sprintf("%d scopes have no DHCP server", len(names))
+		m.Headline = fmt.Sprintf("No core serves %d scopes. Clients in these networks get no address until a core serves them again.", len(names))
+	}
+	m.Details = []notify.Detail{{Rows: []notify.Fact{
+		{Label: "Scopes", Value: scopeList(names)},
+		{Label: "Since", Value: since.In(loc).Format("2006-01-02 15:04:05 MST")},
+	}}}
+	return m
+}
+
+func servedAgainMessage(names []string, cluster, link string, now time.Time) notify.Message {
+	return notify.Message{Class: notify.ClassNotify, Level: notify.LevelOK, Cluster: cluster, At: now, Link: link,
+		Title:    "every scope is served again",
+		Headline: "Every scope has a DHCP server again: " + scopeList(names) + "."}
 }
 
 func equalStrings(a, b []string) bool {
@@ -257,7 +380,10 @@ func (d notifyDeps) deliverAlarm(s notify.Settings, reason string, dests []notif
 func (d notifyDeps) sendAlerts(s notify.Settings, events []notify.Event) {
 	by := map[notify.Impact][]notify.Event{}
 	for _, e := range events {
-		i := notify.Classify(e.Level, e.Prefix)
+		if notify.Quiet(e.Prefix) {
+			continue
+		}
+		i := notify.ClassifyEvent(e.Level, e.Prefix, e.Message)
 		by[i] = append(by[i], e)
 	}
 	for _, i := range notify.Impacts {
@@ -274,22 +400,51 @@ func lossMessage(i notify.Impact, isLoss bool, cluster, link string, lost []stri
 	at := now.In(loc).Format("2006-01-02 15:04:05 MST")
 	m := notify.Message{Cluster: cluster, At: now, Link: link}
 	if !isLoss {
-		m.Class = notify.ClassNotify
-		m.Title = "all cores reachable again"
-		m.Headline = "Every core answers again."
+		m.Class, m.Level = notify.ClassNotify, notify.LevelOK
+		m.Title = "all cores answer again"
+		m.Headline = fmt.Sprintf("All %d cores answer again.", total)
 		m.Details = []notify.Detail{{Rows: []notify.Fact{{Label: "Since", Value: at}}}}
 		return m
 	}
 	names := strings.Join(lost, ", ")
-	m.Class = notify.ClassOf(i)
-	m.Title = fmt.Sprintf("%s: %s", i, names)
-	m.Headline = fmt.Sprintf("%s: %s. %s", i, names, i.Describe())
+	m.Class, m.Level = notify.ClassOf(i), notify.LevelOf(i)
+	m.Title = fmt.Sprintf("%s not reachable", names)
+	if i == notify.ClusterAtRisk {
+		m.Title += ", cluster at risk"
+	}
+	m.Headline = lossHeadline(i, names, total-len(lost), total)
 	m.Details = []notify.Detail{{Rows: []notify.Fact{
 		{Label: "Not reachable", Value: names},
 		{Label: "Since", Value: at},
 		{Label: "Cores", Value: fmt.Sprintf("%d of %d reachable", total-len(lost), total)},
 	}}}
 	return m
+}
+
+// lossHeadline says which cores are gone and how many of the cluster's cores still answer.
+func lossHeadline(i notify.Impact, names string, reachable, total int) string {
+	if i == notify.ClusterAtRisk {
+		return fmt.Sprintf("%s not reachable. Only %d of %d cores answer, no majority: the cluster cannot make changes and may stop serving.", names, reachable, total)
+	}
+	return fmt.Sprintf("%s not reachable. %d of %d cores answer and carry DHCP and DNS.", names, reachable, total)
+}
+
+// clusterCoreCount is the number of cores in the cluster as the answering cores see it (their peers plus
+// themselves); this instance's own node list is only the fallback, it can be behind the cluster.
+func clusterCoreCount(rows []statusRow) int {
+	n := 0
+	for _, r := range rows {
+		if r.FetchError != "" || !isCoreRole(r.Status.Role) {
+			continue
+		}
+		if c := len(r.Status.PeersVisible) + len(r.Status.PeersUnreachable) + 1; c > n {
+			n = c
+		}
+	}
+	if n == 0 {
+		return len(rows)
+	}
+	return n
 }
 
 func (d notifyDeps) sendLoss(s notify.Settings, lost []string, total int, now time.Time) {

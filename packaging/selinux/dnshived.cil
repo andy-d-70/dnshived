@@ -1,0 +1,10 @@
+; dnsmasq's lease script (dnsmasq_t) reports each lease to the daemon over
+; /run/dnshived/dhcp-lease.sock. The socket gets its own type when the daemon
+; creates it, so dnsmasq may write to this one socket and to no other.
+(type dnshived_lease_sock_t)
+(roletype object_r dnshived_lease_sock_t)
+(typeattributeset file_type (dnshived_lease_sock_t))
+(allow dnshived_lease_sock_t tmpfs_t (filesystem (associate)))
+(typetransition unconfined_service_t var_run_t sock_file "dhcp-lease.sock" dnshived_lease_sock_t)
+(allow dnsmasq_t dnshived_lease_sock_t (sock_file (getattr write)))
+(allow dnsmasq_t unconfined_service_t (unix_stream_socket (connectto)))

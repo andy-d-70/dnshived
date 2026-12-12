@@ -5,6 +5,7 @@ package desired
 
 import (
 	"dnshived/internal/loglevel"
+	"slices"
 	"sync"
 	"time"
 
@@ -29,6 +30,9 @@ type Engine struct {
 	wasCore3Alive  bool
 	rebalanceDelay time.Duration
 
+	// seeded is set once the engine took the cluster's assignment (Seed).
+	seeded bool
+
 	trunkDownSince   map[string]time.Time
 	trunkGracePeriod time.Duration
 
@@ -41,6 +45,8 @@ type Engine struct {
 	// choice instead of each holding on to its own memory.
 	ownerUnserved map[string]ownerUnservedState
 	unservedGrace time.Duration
+	// expectedUnserved: see SetExpectedUnserved.
+	expectedUnserved func(scope string) bool
 
 	// OnGenerationChange fires (async) when generation advances, so the
 	// observer's announced generation can be updated.
@@ -100,6 +106,14 @@ func (e *Engine) DisputeUnservedOwners(scopes []string) {
 			e.ownerUnserved[s] = st
 		}
 	}
+}
+
+// SetExpectedUnserved names the scopes that are not served on purpose; their reassignment is not reported. f must
+// not call back into the engine.
+func (e *Engine) SetExpectedUnserved(f func(scope string) bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.expectedUnserved = f
 }
 
 func (e *Engine) SetUnservedGrace(d time.Duration) {
@@ -184,6 +198,12 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 	// engine's own last answer.
 	currentServing := make(CurrentServing)
 	kept := make(map[string]bool, len(e.current.Assignments))
+	disabled := make(map[string]bool)
+	for _, s := range e.scopes {
+		if s.Disabled {
+			disabled[s.Name] = true
+		}
+	}
 	for _, a := range e.current.Assignments {
 		if a.Owner == "" {
 			continue
@@ -204,7 +224,7 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 			currentServing[a.Scope] = a.Owner
 			continue
 		}
-		if _, observedOther := live.Observed[a.Scope]; !observedOther {
+		if _, observedOther := live.Observed[a.Scope]; !observedOther && !disabled[a.Scope] && (e.expectedUnserved == nil || !e.expectedUnserved(a.Scope)) {
 			why := ""
 			if st.disputed && now.Sub(st.since) < e.unservedGrace {
 				why = ", a peer's map at the same generation names another owner"
@@ -274,6 +294,32 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 	}
 
 	return e.current
+}
+
+// Seed gives an engine that has never been authoritative the cluster's current owners, so a restarted core keeps
+// the scopes it served (stickiness within the unserved grace) instead of computing a map from nothing that hands
+// them to their preferred cores. It acts once and never after the engine was authoritative.
+func (e *Engine) Seed(owners map[string]string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.seeded || e.current.Authoritative || len(owners) == 0 {
+		return false
+	}
+	e.seeded = true
+	known := make(map[string]string, len(e.current.Assignments))
+	for _, a := range e.current.Assignments {
+		known[a.Scope] = a.Owner
+	}
+	out := make([]Assignment, 0, len(e.scopes))
+	for _, sd := range e.scopes {
+		owner := owners[sd.Name]
+		if !slices.Contains(coreRoleOrder, owner) {
+			owner = known[sd.Name]
+		}
+		out = append(out, Assignment{Scope: sd.Name, Owner: owner})
+	}
+	e.current.Assignments = out
+	return true
 }
 
 // Snapshot returns a copy of the current desired-state map.

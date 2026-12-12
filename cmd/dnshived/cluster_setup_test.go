@@ -824,7 +824,7 @@ func TestBootstrapCommitHandler_RemoteFailureReportedNotHidden(t *testing.T) {
 	}
 }
 
-func TestBuildClusterConfig_MgmtOverridesOnlyForDifferingNames(t *testing.T) {
+func TestBuildClusterConfig_MgmtIsAnAliasMappedForEveryCore(t *testing.T) {
 	secrets, err := generateClusterSecrets()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -842,24 +842,16 @@ func TestBuildClusterConfig_MgmtOverridesOnlyForDifferingNames(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: unexpected error: %v", self.Role, err)
 		}
-		want := map[string]string{config.RoleCore3: "eth0"}
-		if !reflect.DeepEqual(cc.Platform.MgmtOverrides, want) {
-			t.Errorf("%s: MgmtOverrides = %v, want %v", self.Role, cc.Platform.MgmtOverrides, want)
+		if cc.Platform.Mgmt != config.MgmtAlias {
+			t.Errorf("%s: Mgmt = %q, want %q", self.Role, cc.Platform.Mgmt, config.MgmtAlias)
 		}
-		if got := cc.Platform.ResolveMgmt(config.RoleCore3); got != "eth0" {
-			t.Errorf("%s: ResolveMgmt(core-3) = %q, want eth0", self.Role, got)
+		want := map[string]string{config.RoleCore1: "ens18", config.RoleCore2: "ens18", config.RoleCore3: "eth0"}
+		if !reflect.DeepEqual(cc.Platform.MgmtOverrides, want) {
+			t.Errorf("%s: MgmtOverrides = %v, want %v (every core, never the probe)", self.Role, cc.Platform.MgmtOverrides, want)
 		}
 		if !cc.ValidateExtended().OK() {
 			t.Errorf("%s: generated config failed validation: %v", self.Role, cc.ValidateExtended().Errors)
 		}
-	}
-
-	cc, err := buildClusterConfig(secrets, nodes[0], nodes[:2], mgmt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cc.Platform.MgmtOverrides != nil {
-		t.Errorf("MgmtOverrides = %v, want nil when every name matches", cc.Platform.MgmtOverrides)
 	}
 }
 
@@ -897,4 +889,17 @@ func openTestAdopt(r *http.Request, code string) (bootstrapAdoptRequest, bool) {
 	}
 	req.Code = code
 	return req, true
+}
+
+func TestEnabledSwitches(t *testing.T) {
+	dir := t.TempDir()
+	on := filepath.Join(dir, "dns-store.enable")
+	off := filepath.Join(dir, "lease-store.enable")
+	if err := os.WriteFile(on, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := enabledSwitches([]string{on, off})
+	if len(got) != 1 || got[0] != "dns-store.enable" {
+		t.Errorf("enabledSwitches = %v, want [dns-store.enable]", got)
+	}
 }

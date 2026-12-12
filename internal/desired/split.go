@@ -14,7 +14,7 @@ import (
 
 // MaxAnnouncedOwners bounds how many scopes a node announces per scope in
 // its handshake; larger maps are announced by hash only.
-const MaxAnnouncedOwners = 512
+const MaxAnnouncedOwners = 4096
 
 const maxDetailScopes = 20
 

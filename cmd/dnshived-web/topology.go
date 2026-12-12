@@ -41,6 +41,8 @@ type topologyVLAN struct {
 type topologyInterface struct {
 	Name  string
 	Label string
+	// Local is the node's own name for Name when it differs (an alias such as trunk1).
+	Local string
 	VLANs []topologyVLAN
 }
 
@@ -61,6 +63,7 @@ type topologyNode struct {
 	FetchError  string
 	IsProbeHost bool
 	MgmtIface   string
+	MgmtLocal   string
 	MgmtVIP     string
 	Interfaces  []topologyInterface
 	// Note is a one-line explanation shown in place of an empty Interfaces
@@ -110,6 +113,9 @@ func buildTopologyNode(node NodeConfig, st nodeStatus, statErr error, c config.C
 
 	if c.Platform != nil {
 		tn.MgmtIface = c.Platform.Mgmt
+		if local := c.Platform.ResolveMgmt(st.Role); local != c.Platform.Mgmt {
+			tn.MgmtLocal = local
+		}
 	}
 
 	if c.MgmtVIP != nil {
@@ -130,7 +136,7 @@ func buildTopologyNode(node NodeConfig, st nodeStatus, statErr error, c config.C
 		byParent[sc.Parent] = append(byParent[sc.Parent], topologyVLAN{
 			ScopeName:       name,
 			VLANID:          sc.VLANID,
-			IfaceName:       ifname.InterfaceName(sc.Parent, sc.VLANID),
+			IfaceName:       ifname.InterfaceName(c.Platform.ResolveParent(st.Role, sc.Parent), sc.VLANID),
 			NodeIP:          sc.NodeIP,
 			VIP:             sc.VIP,
 			VRRPID:          sc.VRRPID,
@@ -151,7 +157,11 @@ func buildTopologyNode(node NodeConfig, st nodeStatus, statErr error, c config.C
 	for _, ifname := range ifaceNames {
 		vlans := byParent[ifname]
 		sort.Slice(vlans, func(i, j int) bool { return vlans[i].VLANID < vlans[j].VLANID })
-		tn.Interfaces = append(tn.Interfaces, topologyInterface{Name: ifname, Label: interfaceLabel(labels, ifname), VLANs: vlans})
+		ti := topologyInterface{Name: ifname, Label: interfaceLabel(labels, ifname), VLANs: vlans}
+		if local := c.Platform.ResolveParent(st.Role, ifname); local != ifname {
+			ti.Local = local
+		}
+		tn.Interfaces = append(tn.Interfaces, ti)
 		delete(byParent, ifname)
 	}
 	// Any scope whose parent isn't in Platform.Workers (stale config, manual
@@ -393,7 +403,7 @@ func buildCombinedTopology(nodes []topologyNode) []topologyInterfaceCombined {
 					sc = &topologyScopeCombined{
 						ScopeName:       v.ScopeName,
 						VLANID:          v.VLANID,
-						IfaceName:       v.IfaceName,
+						IfaceName:       ifname.InterfaceName(iface.Name, v.VLANID),
 						VIP:             v.VIP,
 						VRRPID:          v.VRRPID,
 						PreferredWorker: v.PreferredWorker,
@@ -755,11 +765,11 @@ ds.forEach(function(d){d.addEventListener('toggle',sync)})})();
 <p class="crit">unreachable: {{.FetchError}}</p>
 {{else}}
 <ul>
-{{if .MgmtIface}}<li>mgmt: {{.MgmtIface}}{{if .MgmtVIP}} &mdash; VIP {{.MgmtVIP}}{{end}}</li>{{end}}
+{{if .MgmtIface}}<li>mgmt: {{.MgmtIface}}{{if .MgmtLocal}} &middot; {{.MgmtLocal}}{{end}}{{if .MgmtVIP}} &mdash; VIP {{.MgmtVIP}}{{end}}</li>{{end}}
 {{if .Note}}<li class="dim">{{.Note}}</li>{{end}}
 {{range .Interfaces}}
 <li><details>
-<summary>{{.Label}}{{if ne .Label .Name}} ({{.Name}}){{end}} ({{len .VLANs}} scope(s))</summary>
+<summary>{{.Label}}{{if ne .Label .Name}} ({{.Name}}){{end}}{{if .Local}} &middot; {{.Local}}{{end}} ({{len .VLANs}} scope(s))</summary>
 <ul>
 {{range .VLANs}}
 <li><details>

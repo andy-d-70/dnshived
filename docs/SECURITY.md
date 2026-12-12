@@ -37,7 +37,14 @@ API (9443) and the web UI (8443). To use your own, set
 }
 ```
 
-Client tools support `-tls` and `-tls-skip-verify`.
+Client tools support `-tls` and `-tls-skip-verify`. The latter does not check
+who answers, so a token sent with it can be read by anyone in between.
+
+TLS 1.3 is the minimum everywhere dnshived listens (web UI, core API, setup
+page, probe) and for all connections between nodes; browsers, scripts and
+monitoring tools need it. Only mail to your own mail server also accepts
+TLS 1.2. Generated certificates are ECDSA P-256. All cores share one
+certificate and key, which the nodes pin.
 
 Every probe serves its API over HTTPS (9445) with its own self-signed
 certificate, which the web UI pins by its SHA-256 fingerprint. When a probe
@@ -89,6 +96,9 @@ tokens, because they carry their own authentication:
   PSK-HMAC with nonce and timestamp window.
 - `/api/v1/coord/config/relay`: coordination-plane relay, PSK-HMAC with
   nonce and timestamp window.
+  Both accept timestamps up to 60 s apart; seen nonces are kept in
+  memory, so for about two minutes after a start a request signed before
+  it is refused.
 - `/api/v1/leasesync`, `/fingerprint`, `/snapshot`: peer lease sync.
 
 Ping, the witness endpoints and lease sync also only accept callers
@@ -169,6 +179,25 @@ its own admin token. It never writes `cluster.json` itself.
   oversized (more than 2,000 users, 20,000 reset tokens, fields over
   8 KiB). The probe-host list of `web.json` is replicated the same way
   over `/internal/docs/probe-hosts`, TLS only, with the same token.
+  Once every core offers the configuration journal's `secret-index`
+  document, changes of the users document are ordered by the cores: a
+  change names, per user, reset link and setting, the sha256 of the
+  version it was based on; the first change wins and a later one from
+  the same version is refused with the name of who changed it. A change
+  is kept on disk until the cores confirm it, sent again while they do
+  not answer, and dropped only when they refused it because another
+  change was first. Without a majority of the cores no user change is
+  accepted. A received document is taken item by item, only where it
+  holds what the index names. The probe-host list follows the same rule
+  per probe host (address): adding, removing, renaming and pinning a
+  probe host are ordered by the cores, and a sibling's direct change is
+  answered by fetching the ordered list. The web's core node list
+  (role, address, admin token, display name) is replicated the same way
+  over `/internal/docs/nodes` and follows the same rule per role.
+  `web.json` is written atomically (temp file, fsync, rename). The
+  journal holds the hashes only, never the content. `dnshived-web -reset-user` on the console
+  stays possible without a majority and is ordered as a forced change
+  once the cores answer.
 - **Sessions:** a login form issues an HMAC-SHA256-signed cookie
   (`HttpOnly`, `SameSite=Lax`, `Secure` over TLS) naming the user and a
   per-user session epoch; it is valid on every core (shared key), for
@@ -202,13 +231,20 @@ scopes' `vrrp_id`s.
 
 ## Audit log
 
-`internal/auditlog`: append-only NDJSON (`{ts, actor, node_id, action,
-summary}`) in `/var/lib/dnshived/audit.log`, rotated past 10 MB. The web
-UI writes an entry after every config change via `POST /api/v1/audit`
-(admin token); `node_id` is set by the receiving daemon, never taken
-from the request. `GET /api/v1/audit` exports it. No cryptographic
-integrity: a node compromised enough to falsify it is already trusted
-for everything else.
+`internal/auditlog`: the web UI writes an entry after every config change
+via `POST /api/v1/audit` (admin token); `id`, `ts` and `node_id` are set
+by the receiving daemon, never taken from the request. On a core with a
+cluster key the entries live in an append-only store under
+`/var/lib/dnshived/auditstore` (CRC32C per record, HMAC chain keyed from
+the cluster PSK, fsync before the request is answered) and the cores
+copy them to each other over `/internal/audit/*` (trusted hosts and a
+token derived from the PSK), so every core holds the whole log. Each
+core also appends the NDJSON line to `/var/lib/dnshived/audit.log`
+(`{id, ts, actor, node_id, action, summary}`); past 10 MB it moves to
+`audit.log.1` and an older `.1` is archived, never deleted.
+`GET /api/v1/audit` exports the whole log in time order. The chain
+detects changed or reordered records; a node compromised enough to hold
+the PSK can still write new ones.
 
 ## Privilege separation
 
@@ -242,6 +278,8 @@ suppressed call reports `throttled: true` instead of success.
 added through the API needs no manual allowlist step. Consequence: an
 admin API token alone is enough to get a new scope's interface built;
 it is the same authority that writes `cluster.json`.
+
+The helper opens a second socket, `/run/dnshived/addr-probe.sock` (`root:dnshived-relay`, `0660`, peers checked by uid: root and `dnshived-relay` only). It accepts exactly one command, `probe-address`: an ARP probe (RFC 5227, sender `0.0.0.0`) or an ICMP echo for one address before the relay offers it. The interface must be one of the relay's client interfaces in `/etc/dnshived/relay.json` (never the management interface or a trunk); the address must be a host address inside one of that interface's own IPv4 networks and not one of its own addresses; the wait is clamped to 0.1–2 s; requests are rate-limited (50/s, burst 100) and at most 32 run at once. The relay never joins group `dnshived`, so it cannot reach any other helper command. The relay itself pings through an unprivileged ICMP socket where `net.ipv4.ping_group_range` allows it (the systemd default) and needs the helper only for ARP and as a fallback.
 
 `dnshived --emergency-close-gates` (`ExecStopPost=+`, run as root) asks
 the relay to revoke every scope over its gate socket. The relay's own
@@ -278,16 +316,39 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
 - keepalived and dnsmasq set no `NoNewPrivileges`: under SELinux it
   blocks their transition into `keepalived_t`/`dnsmasq_t`, and in the
   unit's `init_t` they cannot open VRRP sockets or their PID file.
-- Relays, the probe daemon and the web UI run as `dnshived` with only
-  `CAP_NET_BIND_SERVICE` and `NoNewPrivileges`; binding a socket to an
-  interface needs no capability (Linux 5.7+, all supported systems have
-  5.14+).
+- The DNS relay (as `dnshived`), the DHCP relay (as `dnshived-relay`),
+  the probe daemon and the web UI (as `dnshived`) have only `CAP_NET_BIND_SERVICE` and
+  `NoNewPrivileges`; binding a socket to an interface needs no capability
+  (Linux 5.7+, all supported systems have 5.14+).
+- Both relays parse every client's packets and are sandboxed further:
+  read-only system, private `/tmp` and devices, restricted system calls,
+  address families and namespaces. The DNS relay also cannot see the
+  daemon's key and store directories. The DHCP relay keeps `adjtimex`
+  to log and report the clock state; an unsynchronised clock never
+  closes a gate (a clock error must not stop serving).
 - `dnshived-web-helper`: root without any capability (its one command,
   `systemctl restart dnshived-web`, is authorized by uid 0 alone),
   `NoNewPrivileges`, `ProtectSystem=strict`.
 - `dnshived-probe-helper`: root, limited to `CAP_NET_ADMIN`,
   `CAP_DAC_OVERRIDE`, `CAP_CHOWN`, `CAP_FOWNER`, `NoNewPrivileges`;
   `dnshived-probe-vlans@` to `CAP_NET_ADMIN`.
+
+## Clients that flood or forge
+
+**Required on the access switches: DHCP snooping and port security.** The
+relay limits what a misbehaving device can take from the others, but it
+cannot tell forged hardware addresses from real devices.
+
+- DHCP: each client may send 10 requests a second (burst 20) and each
+  network 100 (burst 200). One flooding device is held to its own limit.
+  A flood with random hardware addresses uses up the network's allowance
+  and can fill the pool with offers: new devices may then get no address
+  while it lasts.
+- DNS: each client address may send 1000 queries a second (burst 2000),
+  of which 100 (burst 500) may go on to the resolver, with at most 100
+  waiting there. An interface takes 10 times the per-client rate. Forged
+  source addresses get around per-client limits; use IP source guard or
+  the equivalent where clients are not trusted.
 
 ## LAN autodiscovery
 
@@ -316,6 +377,8 @@ management segment as the boundary:
 | Partition-induced dual-active | witness protocol |
 | Stale node serving after a partition | fencing watermark |
 | Broadcast-delivered dual-active DHCP (VIP ownership does not stop broadcasts, `docs/DESIGN_DECISIONS.md`) | per-scope relay gate, closed by default, authorized only with a current witness token, old owner closed before new opens |
+| One client flooding DHCP or DNS | per-client limits in both relays, before the limit of its network |
+| Forged hardware or source addresses | not prevented by dnshived: DHCP snooping, port security, IP source guard on the switches |
 | Daemon forcing keepalived reloads | helper rate limits; anti-flap bounds legitimate reloads |
 | Unauthorized config write via the web UI | admin role in `webui-users.json`, admin API token per node |
 | Web UI credential leak on one node | same file on every node: treat as cluster-wide, as sensitive as the PSK |
@@ -326,7 +389,7 @@ management segment as the boundary:
 ## Build toolchain
 
 The binaries embed the Go standard library, so the Go that builds a release decides which standard-library
-vulnerabilities it carries. Build releases with Go 1.26.11, 1.25.13 or newer and check them with
+vulnerabilities it carries. Build releases with Go 1.26.12, a current 1.27 or newer and check them with
 `govulncheck ./...` (the CI does both). Go 1.24 and older no longer receive fixes; a scan of 0.9.8.10 built with
-1.24.4 listed 50 reachable vulnerabilities, a scan with 1.26.11 none. A distribution package built with the
+1.24.4 listed 50 reachable vulnerabilities, a scan with 1.26.12 none. A distribution package built with the
 distribution's own Go is only as current as that Go.

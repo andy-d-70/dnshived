@@ -1,3 +1,13 @@
+dnshived (0.9.8.11) unstable; urgency=medium
+
+  * A clock error no longer stops serving; DHCP stays open while a majority of
+    the cores' permissions holds. Hardening of the DNS and DHCP relays, TLS 1.3
+    minimum, DHCP client names and reservation fixes.
+    Web UI: bulk actions on scopes, reservations, leases and probes; DNS records
+    can be disabled; scopes enabled together start in batches.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 10 Dec 2026 20:19:48 +0100
+
 dnshived (0.9.8.10) unstable; urgency=medium
 
   * Performance optimizations: with a hundred scopes the idle CPU is back to

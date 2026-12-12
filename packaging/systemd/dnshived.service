@@ -3,6 +3,9 @@ Description=dnshived cluster daemon (controller)
 After=network-online.target dnshived-helper.service
 Wants=network-online.target
 Requires=dnshived-helper.service
+# A crashed daemon comes back after 1 s so it can renew its witness tokens before they run out and keep its own
+# scopes; systemd never gives up on it (with 5 s it never reached the default limit either).
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
@@ -15,7 +18,7 @@ ExecStopPost=+/usr/local/bin/dnshived --config /etc/dnshived/cluster.json --emer
 # Bounds a hung emergency close.
 TimeoutStopSec=20
 Restart=on-failure
-RestartSec=5
+RestartSec=1
 
 # Unprivileged: everything privileged goes through dnshived-helper. The
 # one capability serves bootstrap mode's setup wizard on :80/:443.

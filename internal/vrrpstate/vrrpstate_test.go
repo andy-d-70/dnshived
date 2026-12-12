@@ -7,9 +7,11 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestVerifyProcessIsKeepalived_WrongComm(t *testing.T) {
@@ -183,4 +185,39 @@ func BenchmarkInstanceStates102(b *testing.B) {
 			}
 		}
 	})
+}
+
+func TestAwaitDump(t *testing.T) {
+	empty := "------< Global definitions >------\n Router ID = x\n------< VRRP Topology >------\n------< VRRP Sockpool >------\n------< Interfaces >------\n Name = lo\n"
+	full := "------< VRRP Topology >------\n VRRP Instance = DNSHIVED_a\n   State = MASTER\n------< Interfaces >------\n"
+	tests := []struct {
+		name    string
+		content string
+		write   bool
+		wantErr string
+	}{
+		{"complete dump without instances", empty, true, NoInstances},
+		{"dump with an instance", full, true, ""},
+		{"no dump at all", "", false, "did not reappear"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "keepalived.data")
+			if tt.write {
+				if err := os.WriteFile(path, []byte(tt.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			data, err := awaitDump(path, 42, 100*time.Millisecond)
+			if tt.wantErr == "" {
+				if err != nil || string(data) != tt.content {
+					t.Fatalf("got %q, %v; want the dump", data, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
 }

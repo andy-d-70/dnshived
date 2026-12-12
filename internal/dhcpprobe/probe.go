@@ -73,6 +73,7 @@ type Offer struct {
 	ServerID net.IP
 	YourIP   net.IP
 	GIAddr   net.IP // relay that handled it; 0.0.0.0 if unrelayed
+	Source   net.IP // sender of the reply; a server answering on the segment itself sends from its own address
 	Router   net.IP
 	DNS      []net.IP
 	Lease    uint32
@@ -238,13 +239,16 @@ func collect(pc net.PacketConn, xid uint32, chaddr []byte, wait time.Duration, s
 
 	buf := make([]byte, 1500)
 	for {
-		n, _, err := pc.ReadFrom(buf)
+		n, from, err := pc.ReadFrom(buf)
 		if err != nil {
 			break // deadline or closed
 		}
 		o, ok := parseOffer(buf[:n], xid, chaddr)
 		if !ok {
 			continue
+		}
+		if ua, isUDP := from.(*net.UDPAddr); isUDP {
+			o.Source = ua.IP
 		}
 		o.At = time.Since(start)
 		out = append(out, o)

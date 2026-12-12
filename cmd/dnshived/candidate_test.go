@@ -309,8 +309,17 @@ func TestApplyCandidateUpdate_StagesTheAccessList(t *testing.T) {
 		t.Fatalf("status = %d", status)
 	}
 	cand, _, _ = loadCandidateConfig(dataDir)
-	if cand.Access != nil {
-		t.Error("a push without the key starts from the live configuration, which has no list")
+	if cand.Access == nil {
+		t.Error("a push without the key must keep the staged list, not fall back to the live one")
+	}
+
+	cleared := base
+	cleared.Access = json.RawMessage(`null`)
+	if status, _ := applyCandidateUpdate(dataDir, cfgPath, cleared); status != http.StatusOK {
+		t.Fatalf("status = %d", status)
+	}
+	if cand, _, _ = loadCandidateConfig(dataDir); cand.Access != nil {
+		t.Error("an explicit null clears the list")
 	}
 
 	bad := base

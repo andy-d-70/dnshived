@@ -7,11 +7,16 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"dnshived/internal/access"
+	"dnshived/internal/dhcpserver"
 	"dnshived/internal/unixsock"
 )
 
@@ -46,6 +51,14 @@ type clientInterface struct {
 
 	removing atomic.Bool
 	wg       sync.WaitGroup
+
+	watch       *watcher
+	watchActive atomic.Bool
+	hear        udpConn
+
+	flood       *floodTracker
+	floodActive atomic.Bool
+	shadow      shadowStats
 }
 
 type metrics struct {
@@ -120,6 +133,13 @@ type Relay struct {
 
 	access       atomic.Pointer[accessState]
 	accessReport *access.Reporter
+
+	local      atomic.Pointer[localServing]
+	shadow     atomic.Pointer[shadowServing]
+	leaseStore *dhcpserver.LeaseStore
+
+	leaseSock     *unixsock.Server
+	leaseSockPath string
 }
 
 type serverSocket struct{ udpConn }
@@ -139,12 +159,24 @@ func (r *Relay) setServerConn(c udpConn) udpConn {
 
 const logThrottleWindow = 30 * time.Second
 
+// sysClassNet is where the kernel lists the interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// currentIfIndex is the interface's index, or 0 when it does not exist. It reads one sysfs file: net.InterfaceByName
+// reads every interface of the host, which made the relay's start take 35 s at 866 client interfaces.
 func currentIfIndex(name string) int {
-	iface, err := net.InterfaceByName(name)
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return 0
+	}
+	b, err := os.ReadFile(filepath.Join(sysClassNet, name, "ifindex"))
 	if err != nil {
 		return 0
 	}
-	return iface.Index
+	idx, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || idx < 0 {
+		return 0
+	}
+	return idx
 }
 
 // resolveServerAddr resolves a client interface's own effective forward-to
@@ -246,6 +278,10 @@ func newClientInterface(ci ClientInterfaceConfig, cfg Config, tracked *atomic.In
 	cif.rateBurst.Store(int32(burst))
 	sid := resolveServerIdentifier(ci.ServerIdentifier, giaddr)
 	cif.serverIdentifier.Store(&sid)
+	cif.watch = newWatcher(time.Duration(cfg.WatchGraceMS)*time.Millisecond, cfg.WatchMisses)
+	cif.watchActive.Store(!cfg.WatchOff)
+	cif.flood = newFloodTracker(floodParamsFor(cfg, ci))
+	cif.floodActive.Store(!cfg.FloodOff)
 	return cif, nil
 }
 
@@ -288,6 +324,7 @@ func (r *Relay) Start() error {
 			defer cif.wg.Done()
 			r.handleServerReplies(cif)
 		}()
+		r.startHear(cif)
 	}
 
 	r.wg.Add(1)
@@ -308,6 +345,9 @@ func (r *Relay) Start() error {
 			return fmt.Errorf("gate socket: %w", err)
 		}
 	}
+	r.applyLocal(r.cfg)
+	r.applyShadow(r.cfg)
+	r.applyLeaseSocket(r.cfg)
 
 	return nil
 }
@@ -322,6 +362,9 @@ func (r *Relay) runGateChecks() {
 			return
 		case now := <-ticker.C:
 			r.gates.checkClock(now)
+			r.sweepWatches(now)
+			r.sweepFloods(now)
+			r.sweepShadow(now)
 		}
 	}
 }
@@ -451,6 +494,11 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 			log.Printf("[RELAY] reconfigure: %s rate limit changed to %d/s burst %d", cif.name, rate, burst)
 		}
 
+		cif.watch.setParams(time.Duration(newCfg.WatchGraceMS)*time.Millisecond, newCfg.WatchMisses)
+		cif.watchActive.Store(!newCfg.WatchOff)
+		cif.flood.setParams(floodParamsFor(newCfg, newCi))
+		cif.floodActive.Store(!newCfg.FloodOff)
+
 		newSid := resolveServerIdentifier(newCi.ServerIdentifier, cif.giaddr)
 		if !newSid.Equal(cif.effectiveServerIdentifier()) {
 			cif.serverIdentifier.Store(&newSid)
@@ -461,6 +509,9 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 	r.applyOptionalLimits(newCfg)
 	r.applyAccess(newCfg)
 	r.cfg = newCfg
+	r.applyLocal(newCfg)
+	r.applyShadow(newCfg)
+	r.applyLeaseSocket(newCfg)
 	r.gates.applyConfig(newCfg.NodeID, newCfg.CoreCount)
 	keep := make(map[string]bool, len(newCfg.ClientInterfaces))
 	for _, ci := range newCfg.ClientInterfaces {
@@ -484,6 +535,9 @@ func (r *Relay) removeClientInterface(cif *clientInterface) {
 	}
 	if cif.reply != nil {
 		cif.reply.Close()
+	}
+	if cif.hear != nil {
+		cif.hear.Close()
 	}
 	cif.wg.Wait()
 
@@ -532,6 +586,7 @@ func (r *Relay) addClientInterface(ci ClientInterfaceConfig, cfg Config) error {
 		defer cif.wg.Done()
 		r.handleServerReplies(cif)
 	}()
+	r.startHear(cif)
 
 	log.Printf("[RELAY] reconfigure: added client interface %s (giaddr %s, server %s)", ci.Name, cif.giaddr, cif.serverAddr)
 	return nil
@@ -549,8 +604,14 @@ func (r *Relay) Stop() {
 	if r.gateServer != nil {
 		r.gateServer.Close()
 	}
+	if r.leaseSock != nil {
+		r.leaseSock.Close()
+	}
+	r.stopLocal()
+	r.shadow.Store(nil)
 	r.closeAll()
 	r.wg.Wait()
+	r.closeLeaseStore()
 }
 
 func (r *Relay) closeAll() {
@@ -565,6 +626,9 @@ func (r *Relay) closeAll() {
 		}
 		if cif.reply != nil {
 			cif.reply.Close()
+		}
+		if cif.hear != nil {
+			cif.hear.Close()
 		}
 	}
 }

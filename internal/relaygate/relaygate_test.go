@@ -35,12 +35,12 @@ func TestAuthorizeSendsTokensAndReturnsDeadline(t *testing.T) {
 	path, seen := fakeRelay(t, `{"ok":true,"deadline":"2026-10-25T12:00:00Z"}`)
 	c := &Client{Path: path}
 	tokens := []json.RawMessage{json.RawMessage(`{"scope":"office"}`), json.RawMessage(`{"scope":"office","arbiter":"core-2"}`)}
-	deadline, err := c.Authorize("office", 7, tokens, "witness renewed")
+	deadline, err := c.Authorize("office", 7, tokens, 1, "witness renewed")
 	if err != nil || deadline != "2026-10-25T12:00:00Z" {
 		t.Fatalf("authorize = %q, %v", deadline, err)
 	}
 	req := (*seen)[0]
-	if req["command"] != "authorize" || req["scope"] != "office" || req["incarnation"] != float64(7) {
+	if req["command"] != "authorize" || req["scope"] != "office" || req["incarnation"] != float64(7) || req["quorum"] != float64(1) {
 		t.Fatalf("request = %v", req)
 	}
 	if len(req["tokens"].([]any)) != 2 {
@@ -51,7 +51,7 @@ func TestAuthorizeSendsTokensAndReturnsDeadline(t *testing.T) {
 func TestRelayErrorIsReturned(t *testing.T) {
 	path, _ := fakeRelay(t, `{"ok":false,"error":"quorum"}`)
 	c := &Client{Path: path}
-	if _, err := c.Authorize("office", 7, nil, ""); err == nil || err.Error() != "quorum" {
+	if _, err := c.Authorize("office", 7, nil, 0, ""); err == nil || err.Error() != "quorum" {
 		t.Fatalf("err = %v, want quorum", err)
 	}
 }
@@ -78,5 +78,24 @@ func TestMissingSocketIsAnError(t *testing.T) {
 	c := &Client{Path: filepath.Join(t.TempDir(), "absent.sock")}
 	if err := c.Revoke("office"); err == nil {
 		t.Fatal("no error for a missing socket")
+	}
+}
+
+func TestShadows(t *testing.T) {
+	path, seen := fakeRelay(t, `{"ok":true,"vlans":{"ens19.42":{"requests_seen":3,"shadow":{"compared":30,"streak":25,"last_difference":"2026-11-28T10:00:00Z"}},"ens19.43":{"requests_seen":1}}}`)
+	got, err := (&Client{Path: path}).Shadows()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, ok := got["ens19.42"]
+	if !ok || v.Compared != 30 || v.Streak != 25 || v.LastDifference == nil || len(got) != 1 {
+		t.Fatalf("%+v", got)
+	}
+	if (*seen)[0]["command"] != "status" {
+		t.Fatalf("asks for the status: %v", *seen)
+	}
+	bad, _ := fakeRelay(t, `{"ok":false,"error":"nope"}`)
+	if _, err := (&Client{Path: bad}).Shadows(); err == nil {
+		t.Fatal("a refusal is an error")
 	}
 }

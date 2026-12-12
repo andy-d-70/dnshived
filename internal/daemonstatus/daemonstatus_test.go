@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestParseShow(t *testing.T) {
@@ -244,5 +245,16 @@ func TestProcessIdentity_VanishedProcessReturnsPIDWithEmptyUser(t *testing.T) {
 	}
 	if gotUser != "" {
 		t.Errorf("user = %q, want empty for a vanished process", gotUser)
+	}
+}
+
+func TestActiveSince_FromMonotonicStampAndBootUptime(t *testing.T) {
+	got := activeSince(100_000_000, 160.5)
+	want := time.Now().Add(-60500 * time.Millisecond)
+	if d := got.Sub(want); d > 50*time.Millisecond || d < -50*time.Millisecond {
+		t.Errorf("activeSince = %v, want about %v", got, want)
+	}
+	if !activeSince(0, 100).IsZero() || !activeSince(200_000_000, 100).IsZero() {
+		t.Error("unknown or future stamps give a zero time")
 	}
 }

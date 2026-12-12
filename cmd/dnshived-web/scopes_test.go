@@ -1519,7 +1519,7 @@ func TestScopesTmpl_RowMenuLabelsFollowTheStateAndDeleteIsMarkedDangerous(t *tes
 	if !strings.Contains(out, `role="menuitem" class="danger">Delete`) {
 		t.Error("expected the list page's delete item to carry the danger class")
 	}
-	if strings.Count(out, ">Disable</button>") != 1 || strings.Count(out, ">Enable</button>") != 1 {
+	if strings.Count(out, `role="menuitem">Disable</button>`) != 1 || strings.Count(out, `role="menuitem">Enable</button>`) != 1 {
 		t.Errorf("expected exactly one Disable (the enabled row) and one Enable (the disabled row) item, got: %s", out)
 	}
 }

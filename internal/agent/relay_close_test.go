@@ -19,7 +19,7 @@ type closeFakeGate struct {
 
 func (f *closeFakeGate) Available() bool     { return f.available }
 func (f *closeFakeGate) SetPSK(string) error { return nil }
-func (f *closeFakeGate) Authorize(string, uint64, []json.RawMessage, string) (string, error) {
+func (f *closeFakeGate) Authorize(string, uint64, []json.RawMessage, int, string) (string, error) {
 	return "", nil
 }
 
