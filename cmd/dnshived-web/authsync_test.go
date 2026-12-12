@@ -181,3 +181,46 @@ func TestReplConflict_ReportsOncePerPairOfContents(t *testing.T) {
 		t.Errorf("reported %d times, want 3 (once per peer and content pair):\n%s", n, logged.String())
 	}
 }
+
+func TestAuthSync_UnsavedChangeStillDropsCachedLogins(t *testing.T) {
+	for _, way := range []string{"change", "adopt"} {
+		t.Run(way, func(t *testing.T) {
+			resetVerifyCache(t)
+			store, _ := newTestStore(t, "admin", "old-password", "admin")
+			a := testRepl(store, &WebConfig{UsersFile: filepath.Join(t.TempDir(), "missing", "users.json")})
+			if _, ok := vwc(store.Verify, "admin", "old-password"); !ok {
+				t.Fatal("seed login failed")
+			}
+			setNew := func(d *webauth.Store) error {
+				hash, err := webauth.HashPassword("new-password")
+				d.Users[0].PasswordHash = hash
+				return err
+			}
+			var err error
+			if way == "change" {
+				err = a.change(setNew)
+			} else {
+				remote, cerr := store.Clone()
+				if cerr != nil {
+					t.Fatal(cerr)
+				}
+				for range 2 {
+					if merr := remote.Mutate("core2", setNew); merr != nil {
+						t.Fatal(merr)
+					}
+				}
+				raw, merr := remote.Marshal()
+				if merr != nil {
+					t.Fatal(merr)
+				}
+				_, _, err = (usersDoc{a}).Adopt(raw, "core2")
+			}
+			if err == nil {
+				t.Fatal("saving into a missing directory succeeded")
+			}
+			if _, ok := vwc(store.Verify, "admin", "old-password"); ok {
+				t.Error("old password still accepted from the cache")
+			}
+		})
+	}
+}

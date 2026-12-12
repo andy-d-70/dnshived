@@ -111,10 +111,10 @@ func (a *authSync) change(fn func(d *webauth.Store) error) error {
 }
 
 func (a *authSync) persist() error {
+	clearVerifyCache()
 	if err := a.store.Save(a.ref.Load().UsersFile); err != nil {
 		return err
 	}
-	clearVerifyCache()
 	go a.pushAll()
 	return nil
 }
@@ -154,10 +154,10 @@ func (d usersDoc) Adopt(raw []byte, from string) (adopted, spread bool, err erro
 	if !adopted {
 		return false, false, nil
 	}
+	clearVerifyCache()
 	if err := a.store.Save(a.ref.Load().UsersFile); err != nil {
 		return true, false, fmt.Errorf("save users document: %w", err)
 	}
-	clearVerifyCache()
 	after := a.store.Meta()
 	log.Printf("[AUTHSYNC] users document %d → %d from %s", before.Version, after.Version, from)
 	if len(kept) > 0 {

@@ -9,6 +9,8 @@ import (
 	"html/template"
 	"log"
 	"net/http"
+	"strconv"
+	"time"
 
 	"dnshived/internal/passpolicy"
 	"dnshived/internal/webauth"
@@ -56,8 +58,12 @@ func handlePasswordForm(ref *configRef) http.HandlerFunc {
 }
 
 func renderPasswordError(w http.ResponseWriter, username, msg string) {
+	renderPasswordStatus(w, http.StatusBadRequest, username, msg)
+}
+
+func renderPasswordStatus(w http.ResponseWriter, status int, username, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.WriteHeader(http.StatusBadRequest)
+	w.WriteHeader(status)
 	passwordTmpl.Execute(w, passwordData{Username: username, Error: msg})
 }
 
@@ -87,7 +93,15 @@ func changePasswordFormHandler(ref *configRef, store *webauth.Store, repl *authS
 			renderPasswordError(w, user.Name, tooWeakMessage(problems))
 			return
 		}
-		if _, ok := store.Verify(user.Name, current); !ok {
+		client := clientAddr(r)
+		switch _, res := verifyFresh(store.Verify, user.Name, current, client); res {
+		case verifyLimited:
+			if wait := loginLimiter.retryAfter(client, time.Now()); wait > 0 {
+				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			}
+			renderPasswordStatus(w, http.StatusTooManyRequests, user.Name, "too many wrong passwords from this address — try again later")
+			return
+		case verifyBad:
 			renderPasswordError(w, user.Name, "current password is incorrect")
 			return
 		}

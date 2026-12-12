@@ -12,6 +12,11 @@
 - The configuration (scopes, DNS records, reservations, DHCP options, domains, settings) can be moved into the replicated database: `POST /api/v1/datadb/migrate` on the core that leads the configuration journal (admin). Every core takes a backup and must find the copy equal to its own files before the database becomes the source; otherwise nothing changes. The files are then written from the database: one edited by hand is kept aside (`overridden-config-*.json`) and replaced. `POST /api/v1/datadb/files` switches back, `GET /api/v1/datadb` shows the state. Needs the configuration journal and 0.9.8.12 on every core. Cluster keys, tokens, certificates and per-node settings stay in each core's file.
 - A core running an older version keeps working while the database is the source, because the files stay current. If an older version changes the configuration, the files become the source again; nothing is overwritten.
 
+**Fixed**
+
+- Web login: a password check that ran while the users changed could keep the old password accepted for up to 12 hours, and so could a change that was applied but could not be saved. Such a result is no longer remembered. The login form now checks the password every time (the cache remains only for scripts that use HTTP Basic authentication), so resubmitting a wrong password counts toward the lockout each time, and the lockout applies to the right password too.
+- Web password change: wrong entries of the current password now count toward the login lockout.
+
 ## 0.9.8.11 — released
 
 **Fixed**
