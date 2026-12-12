@@ -96,6 +96,9 @@ tokens, because they carry their own authentication:
   PSK-HMAC with nonce and timestamp window.
 - `/api/v1/coord/config/relay`: coordination-plane relay, PSK-HMAC with
   nonce and timestamp window.
+  Both accept timestamps up to 60 s apart; seen nonces are kept in
+  memory, so for about two minutes after a start a request signed before
+  it is refused.
 - `/api/v1/leasesync`, `/fingerprint`, `/snapshot`: peer lease sync.
 
 Ping, the witness endpoints and lease sync also only accept callers
@@ -390,7 +393,7 @@ management segment as the boundary:
 ## Build toolchain
 
 The binaries embed the Go standard library, so the Go that builds a release decides which standard-library
-vulnerabilities it carries. Build releases with Go 1.26.11, 1.25.13 or newer and check them with
+vulnerabilities it carries. Build releases with Go 1.26.12, a current 1.27 or newer and check them with
 `govulncheck ./...` (the CI does both). Go 1.24 and older no longer receive fixes; a scan of 0.9.8.10 built with
-1.24.4 listed 50 reachable vulnerabilities, a scan with 1.26.11 none. A distribution package built with the
+1.24.4 listed 50 reachable vulnerabilities, a scan with 1.26.12 none. A distribution package built with the
 distribution's own Go is only as current as that Go.
