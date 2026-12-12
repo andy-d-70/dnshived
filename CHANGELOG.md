@@ -4,6 +4,7 @@
 
 **New**
 
+- Moving a scope to another core: the core that gives it up now releases its permission on the other cores as soon as its relay has closed, and they look at once; until now the new core had to wait up to 15 seconds for the permission to run out, with no DHCP on that scope meanwhile. A core running an older version ignores the release and behaves as before.
 - DHCP keeps answering while the daemon restarts or after it crashes: stopping the daemon no longer closes the relay's DHCP gates; each gate closes when its permission runs out (about 12 seconds), so a daemon that is back within that time causes no gap (a gap of 15 to 20 seconds until now). The relay now also measures how far its own clock runs behind the other cores and closes each gate that much earlier, so a gate never outlives the other cores' permission, even with a wrong clock and no daemon. `dnshived --emergency-close-gates` still closes every gate at once.
 - The other cores no longer report "served by no node" while one core's daemon restarts and its relay keeps answering: a scope whose permission this core still holds is not reported for up to 20 seconds after it was last seen served.
 - DNS without the central dnsmasq (opt-in, per core: `/etc/dnshived/dns-files.enable` and `dns-direct.enable`, daemon restart): the relay answers the configured records and the DHCP clients' names itself and forwards to the cluster's DNS servers directly. While something still needs dnsmasq (a server that is not IPv4 on port 53, a record the relay cannot answer, DNS query logging) it stays in the path and the log says why.
@@ -14,6 +15,7 @@
 
 **Fixed**
 
+- A core that gave up a scope could open its relay's DHCP gate again for a few seconds, when the periodic renewal ran while the core was still closing it. A closed scope is no longer renewed.
 - Web login: a password check that ran while the users changed could keep the old password accepted for up to 12 hours, and so could a change that was applied but could not be saved. Such a result is no longer remembered. The login form now checks the password every time (the cache remains only for scripts that use HTTP Basic authentication), so resubmitting a wrong password counts toward the lockout each time, and the lockout applies to the right password too.
 - Web password change: wrong entries of the current password now count toward the login lockout.
 

@@ -532,6 +532,9 @@ func main() {
 		splitDetail: make(map[string]string),
 		lastHoldKey: "false/false",
 	}
+	// grantsDropped asks for a desired-state pass: a scope was just released.
+	grantsDropped := make(chan struct{}, 1)
+	const dropSettle = 100 * time.Millisecond
 	go func() {
 		// The first pass runs as soon as the peers were probed once, not a full tick later: after a restart this core
 		// can rejoin and reopen its scopes about 5 s sooner.
@@ -539,6 +542,7 @@ func main() {
 		rl.once("start")
 		ticker := time.NewTicker(lease.DefaultRenewInterval)
 		defer ticker.Stop()
+		var lastDropPass time.Time
 		// eventDebounce guards only the event-triggered path against a rapidly
 		// flapping peer causing back-to-back reconciles.
 		const eventDebounce = 750 * time.Millisecond
@@ -547,6 +551,18 @@ func main() {
 			select {
 			case <-ticker.C:
 				rl.once("timer")
+			case <-grantsDropped:
+				// The releases of one close arrive close together; one pass takes them all.
+				time.Sleep(dropSettle)
+				if wait := eventDebounce - time.Since(lastDropPass); wait > 0 {
+					time.Sleep(wait)
+				}
+				select {
+				case <-grantsDropped:
+				default:
+				}
+				lastDropPass = time.Now()
+				rl.once("scope released")
 			case <-observer.Changed():
 				if time.Since(lastEventFired) < eventDebounce {
 					continue
@@ -756,6 +772,12 @@ func main() {
 		}, dataDir(cfg))
 		arbiterMgr.SetTrustedHosts(trustedHostsWithFallback)
 		arbiterMgr.SetNodeID(self.NodeID)
+		arbiterMgr.SetOnDrop(func() {
+			select {
+			case grantsDropped <- struct{}{}:
+			default:
+			}
+		})
 		arbiterMgr.AddRoutes(mux)
 		rl.grants.Store(arbiterMgr)
 		persistStoppers = append(persistStoppers, arbiterMgr.StopPersisting)
