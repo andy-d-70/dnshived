@@ -287,3 +287,29 @@ func TestApplyPasswordChangeHandler_RefusesAHashOutsideTheAllowedSizes(t *testin
 		})
 	}
 }
+
+func TestChangePasswordFormHandler_WrongCurrentPasswordsLockOut(t *testing.T) {
+	resetVerifyCache(t)
+	store, usersFile := newTestStore(t, "admin", "correct-horse", "admin")
+	cfg := &WebConfig{UsersFile: usersFile}
+	post := func(current string) int {
+		form := url.Values{"current_password": {current}, "new_password": {"New-Pass#8342Xq"}, "confirm_password": {"New-Pass#8342Xq"}}
+		req := httptest.NewRequest(http.MethodPost, "/password", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req = withAuthedUser(req, webauth.User{Name: "admin", Role: "admin"})
+		w := httptest.NewRecorder()
+		changePasswordFormHandler(newConfigRef(cfg), store, testRepl(store, cfg))(w, req)
+		return w.Code
+	}
+	for range failThreshold {
+		if code := post("wrong"); code != http.StatusBadRequest {
+			t.Fatalf("wrong current password: status %d, want 400", code)
+		}
+	}
+	if code := post("correct-horse"); code != http.StatusTooManyRequests {
+		t.Fatalf("after %d wrong entries: status %d, want 429", failThreshold, code)
+	}
+	if _, ok := store.Verify("admin", "correct-horse"); !ok {
+		t.Error("password was changed while locked out")
+	}
+}

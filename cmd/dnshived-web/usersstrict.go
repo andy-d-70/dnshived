@@ -267,10 +267,10 @@ func (a *authSync) strictAdopt(remote *webauth.Store, from string) (adopted, spr
 		return false, false, invalidDocError{err.Error()}
 	}
 	a.store.Install(next)
+	clearVerifyCache()
 	if err := a.store.Save(a.ref.Load().UsersFile); err != nil {
 		return true, false, fmt.Errorf("save users document: %w", err)
 	}
-	clearVerifyCache()
 	return true, len(refused) > 0, nil
 }
 

@@ -4,7 +4,11 @@
 package main
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -106,4 +110,46 @@ func TestWatchUsersFile_ReloadsAndClearsCache(t *testing.T) {
 		time.Sleep(500 * time.Millisecond)
 	}
 	t.Fatal("users file change was not picked up within 6 s")
+}
+
+func TestVerifyWithCache_ResultOverlappingAClearIsNotStored(t *testing.T) {
+	resetVerifyCache(t)
+	calls := 0
+	verify := func(string, string) (webauth.User, bool) {
+		calls++
+		if calls == 1 {
+			clearVerifyCache()
+		}
+		return webauth.User{Name: "admin"}, true
+	}
+	for range 2 {
+		if _, ok := vwc(verify, "admin", "pw"); !ok {
+			t.Fatal("login failed")
+		}
+	}
+	if calls != 2 {
+		t.Fatalf("verify ran %d times, want 2: a result from before the clear was reused", calls)
+	}
+}
+
+func TestHandleLoginPost_ChecksTheStoreOnEveryLogin(t *testing.T) {
+	resetVerifyCache(t)
+	store, _ := newTestStore(t, "admin", "old-password", "admin")
+	login := func() int {
+		form := url.Values{"username": {"admin"}, "password": {"old-password"}}
+		r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		handleLoginPost(store, newConfigRef(&WebConfig{}))(w, r)
+		return w.Code
+	}
+	if code := login(); code != http.StatusSeeOther {
+		t.Fatalf("first login: status %d, want 303", code)
+	}
+	if err := store.Upsert("admin", "new-password", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if code := login(); code != http.StatusUnauthorized {
+		t.Fatalf("login with the replaced password: status %d, want 401", code)
+	}
 }

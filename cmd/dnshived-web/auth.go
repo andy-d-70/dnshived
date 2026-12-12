@@ -25,8 +25,9 @@ import (
 // authenticated user from a request's context.
 type userContextKey struct{}
 
-// A successful check stays cached until the users file changes
-// (watchUsersFile clears the cache); a failed one only briefly.
+// Only HTTP Basic requests are cached; the login form checks every time.
+// A successful check stays until the users change (clearVerifyCache), a
+// failed one only briefly.
 const (
 	verifyCacheTTL         = 12 * time.Hour
 	verifyCacheNegativeTTL = 30 * time.Second
@@ -42,6 +43,9 @@ type verifyCacheEntry struct {
 var (
 	verifyCacheMu sync.Mutex
 	verifyCache   = make(map[string]verifyCacheEntry)
+	// verifyGeneration counts the clears, so a check that overlaps one is
+	// not stored.
+	verifyGeneration uint64
 )
 
 // verifyCacheSecret keys the cache's credential digests. It lives only in
@@ -88,10 +92,28 @@ func cachedVerify(key string, now time.Time) (verifyCacheEntry, bool) {
 	return entry, found && now.Before(entry.expires)
 }
 
+// verifyFresh checks the password against the store. A locked-out client
+// is refused before any hashing.
+func verifyFresh(verify func(username, password string) (webauth.User, bool), username, password, client string) (webauth.User, verifyResult) {
+	if loginLimiter.blocked(client, time.Now()) {
+		return webauth.User{}, verifyLimited
+	}
+	select {
+	case pbkdf2Slots <- struct{}{}:
+	case <-time.After(pbkdf2SlotWait):
+		return webauth.User{}, verifyLimited
+	}
+	defer func() { <-pbkdf2Slots }()
+	user, ok := verify(username, password)
+	if !ok {
+		loginLimiter.fail(client, time.Now())
+		return webauth.User{}, verifyBad
+	}
+	return user, verifyOK
+}
+
 // verifyWithCache answers from the cache when it can; otherwise one
-// caller per (user, password) hashes while the others wait for its
-// result, and uncached checks from a locked-out client are refused before
-// any hashing.
+// caller per (user, password) hashes while the others wait for its result.
 func verifyWithCache(verify func(username, password string) (webauth.User, bool), username, password, client string) (webauth.User, verifyResult) {
 	key := verifyCacheKey(username, password)
 	for {
@@ -119,24 +141,32 @@ func verifyWithCache(verify func(username, password string) (webauth.User, bool)
 		verifyInflightMu.Unlock()
 	}()
 
-	if loginLimiter.blocked(client, time.Now()) {
-		return webauth.User{}, verifyLimited
+	generation := cacheGeneration()
+	user, res := verifyFresh(verify, username, password, client)
+	if res != verifyLimited {
+		storeVerify(key, generation, user, res == verifyOK)
 	}
-	select {
-	case pbkdf2Slots <- struct{}{}:
-	case <-time.After(pbkdf2SlotWait):
-		return webauth.User{}, verifyLimited
-	}
-	user, ok := verify(username, password)
-	<-pbkdf2Slots
+	return user, res
+}
 
+func cacheGeneration() uint64 {
+	verifyCacheMu.Lock()
+	defer verifyCacheMu.Unlock()
+	return verifyGeneration
+}
+
+// storeVerify caches a result unless the cache was cleared since generation.
+func storeVerify(key string, generation uint64, user webauth.User, ok bool) {
 	now := time.Now()
 	ttl := verifyCacheTTL
 	if !ok {
 		ttl = verifyCacheNegativeTTL
-		loginLimiter.fail(client, now)
 	}
 	verifyCacheMu.Lock()
+	defer verifyCacheMu.Unlock()
+	if generation != verifyGeneration {
+		return
+	}
 	if len(verifyCache) >= verifyCacheMaxEntries {
 		for k, e := range verifyCache {
 			if !e.ok || now.After(e.expires) {
@@ -147,11 +177,6 @@ func verifyWithCache(verify func(username, password string) (webauth.User, bool)
 	if ok || len(verifyCache) < verifyCacheMaxEntries {
 		verifyCache[key] = verifyCacheEntry{user: user, ok: ok, expires: now.Add(ttl)}
 	}
-	verifyCacheMu.Unlock()
-	if ok {
-		return user, verifyOK
-	}
-	return webauth.User{}, verifyBad
 }
 
 // failLimiter locks a client out of password checks after repeated
@@ -278,6 +303,7 @@ func watchUsersFile(store *webauth.Store, path string, onChange func()) {
 func clearVerifyCache() {
 	verifyCacheMu.Lock()
 	verifyCache = make(map[string]verifyCacheEntry)
+	verifyGeneration++
 	verifyCacheMu.Unlock()
 }
 

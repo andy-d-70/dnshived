@@ -212,7 +212,7 @@ func handleLoginPost(store *webauth.Store, ref *configRef) http.HandlerFunc {
 			return
 		}
 		client := clientAddr(r)
-		user, res := verifyWithCache(store.Verify, name, r.FormValue("password"), client)
+		user, res := verifyFresh(store.Verify, name, r.FormValue("password"), client)
 		switch res {
 		case verifyLimited:
 			if wait := loginLimiter.retryAfter(client, time.Now()); wait > 0 {
