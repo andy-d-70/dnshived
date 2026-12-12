@@ -10,6 +10,30 @@ import "strings"
 // weight land in one row of the matrix. Node loss itself is not an event of one
 // node; it is derived from the cluster view (see Lost).
 func Classify(level, prefix string) Impact {
+	return ClassifyEvent(level, prefix, "")
+}
+
+// quiet are internal bookkeeping events: never a message, never counted.
+var quiet = map[string]bool{"FSM:EPOCH": true, "DESIRED:GEN": true, "FENCING:ADVANCE": true}
+
+// Quiet reports whether an event kind is internal bookkeeping that no one needs to be told about.
+func Quiet(prefix string) bool { return quiet[strings.ToUpper(prefix)] }
+
+// ClassifyEvent is Classify with the event text, for kinds whose weight depends on what happened.
+func ClassifyEvent(level, prefix, message string) Impact {
+	p := strings.ToUpper(prefix)
+	switch {
+	case p == "PROBE:DHCP_FAIL", p == "PROBE:DNS_FAIL", p == "PROBE:WATCH_FAIL":
+		return ServiceDegraded
+	case p == "OUTAGE" && strings.HasPrefix(message, "scopes are held"):
+		return ServiceDegraded
+	case p == "OUTAGE":
+		return Warning
+	case p == "DESIRED:SPLIT" && strings.ToUpper(level) != "INFO":
+		return Warning
+	case p == "AGENT:DECOMMISSION" && strings.HasPrefix(message, "scope ") && strings.Contains(message, "removed from config"):
+		return Info
+	}
 	level = strings.ToUpper(level)
 	switch level {
 	case "DEBUG":
@@ -17,10 +41,9 @@ func Classify(level, prefix string) Impact {
 	case "CRITICAL":
 		return ServiceDegraded
 	}
-	p := strings.ToUpper(prefix)
 	switch {
 	case strings.HasPrefix(p, "AGENT:UNSERVED"), strings.HasPrefix(p, "AGENT:STANDALONE"),
-		strings.HasPrefix(p, "DESIRED:SPLIT"), strings.HasPrefix(p, "AGENT:TOKEN_DENY"):
+		strings.HasPrefix(p, "AGENT:TOKEN_DENY"):
 		return ServiceDegraded
 	case strings.HasPrefix(p, "AGENT:DRIFT"), strings.HasPrefix(p, "AGENT:TOKEN_EXPIRE"),
 		strings.HasPrefix(p, "AGENT:RATE_LIMIT"), strings.HasPrefix(p, "AGENT:SANITY"),

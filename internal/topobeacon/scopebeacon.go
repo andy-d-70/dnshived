@@ -4,6 +4,7 @@
 package topobeacon
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"dnshived/internal/loglevel"
@@ -11,6 +12,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -169,16 +172,30 @@ func (m *ScopeMonitor) applyResult(scope, peerRole string, ok bool) func() {
 func (m *ScopeMonitor) Snapshot() []ScopeStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make([]ScopeStatus, 0, len(m.entries))
+	sorted := make([]*ScopeStatus, 0, len(m.entries))
 	for _, e := range m.entries {
-		out = append(out, *e)
+		sorted = append(sorted, e)
 	}
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && scopeStatusLess(out[j], out[j-1]); j-- {
-			out[j], out[j-1] = out[j-1], out[j]
-		}
+	slices.SortFunc(sorted, func(a, b *ScopeStatus) int {
+		return cmp.Or(strings.Compare(a.Scope, b.Scope), strings.Compare(a.PeerRole, b.PeerRole))
+	})
+	out := make([]ScopeStatus, len(sorted))
+	for i, e := range sorted {
+		out[i] = *e
 	}
 	return out
+}
+
+// PeerReachable reports whether any of roles currently answers scope's beacon on that scope's VLAN.
+func (m *ScopeMonitor) PeerReachable(scope string, roles []string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range roles {
+		if e, ok := m.entries[scopeKey(scope, r)]; ok && e.Reachable {
+			return true
+		}
+	}
+	return false
 }
 
 // Remove drops a (scope, peerRole) pairing from the tracked set entirely.
@@ -186,13 +203,6 @@ func (m *ScopeMonitor) Remove(scope, peerRole string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.entries, scopeKey(scope, peerRole))
-}
-
-func scopeStatusLess(a, b ScopeStatus) bool {
-	if a.Scope != b.Scope {
-		return a.Scope < b.Scope
-	}
-	return a.PeerRole < b.PeerRole
 }
 
 // ListenScopeBeacons binds one real, routed (NOT SO_BINDTODEVICE) UDP

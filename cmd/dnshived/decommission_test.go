@@ -6,12 +6,15 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"dnshived/internal/config"
 )
@@ -90,11 +93,20 @@ func TestSelfDecommission_NoConfigFileStillReExecs(t *testing.T) {
 	t.Cleanup(func() { reExecFunc = origReExec })
 
 	selfDecommission(path, "test")
+	select {
+	case <-reExecCalled:
+		t.Fatal("re-executed although the helper scheduled the restart: the node would announce bootstrap mode for a moment before it is stopped")
+	default:
+	}
 
+	origFinish := finishDecommissionFunc
+	finishDecommissionFunc = func() error { return errors.New("helper gone") }
+	t.Cleanup(func() { finishDecommissionFunc = origFinish })
+	selfDecommission(path, "test")
 	select {
 	case <-reExecCalled:
 	default:
-		t.Fatal("reExecFunc was never called even with no config file to delete")
+		t.Fatal("without a scheduled restart the node must re-execute into bootstrap mode itself")
 	}
 }
 
@@ -180,48 +192,40 @@ func TestComputeTrustedHosts_EmptyThirdAddrOmittedNotPolluted(t *testing.T) {
 	}
 }
 
-func TestNotifyPeersOfSelfRemoval_PushesSelfAddrRemovedFromEveryPeer(t *testing.T) {
-	var received [][]string
+func TestNotifyPeersOfSelfRemoval_SendsOnlyRemovePeerToEveryPeer(t *testing.T) {
+	var mu sync.Mutex
+	calls := map[string]int{}
 	newFakePeer := func() *httptest.Server {
-		mux := http.NewServeMux()
-		mux.HandleFunc("/api/v1/nodes/update-trusted-hosts", func(w http.ResponseWriter, r *http.Request) {
-			var req updateTrustedHostsRequest
-			json.NewDecoder(r.Body).Decode(&req)
-			received = append(received, req.Hosts)
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			calls[r.URL.Path]++
+			mu.Unlock()
 			w.WriteHeader(http.StatusOK)
-		})
-		mux.HandleFunc("/api/v1/nodes/remove-peer", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-		})
-		return httptest.NewServer(mux)
+		}))
 	}
 	peer1 := newFakePeer()
 	defer peer1.Close()
 	peer2 := newFakePeer()
 	defer peer2.Close()
-	peer1Addr := peer1.URL[len("http://"):]
-	peer2Addr := peer2.URL[len("http://"):]
 
 	cfg := &config.Cluster{
-		ControlAddr:  "192.0.2.23:9443", // self — never actually dialed, just stripped from the pushed list
-		Peers:        []string{peer1Addr, peer2Addr},
+		ControlAddr:  "192.0.2.23:9443",
+		Role:         "core-2",
+		Peers:        []string{peer1.URL[len("http://"):], peer2.URL[len("http://"):]},
 		TrustedHosts: []string{"192.0.2.22", "192.0.2.23", "192.0.2.24"},
 		APITokens:    []config.APIToken{{Name: "admin", Role: "admin", Token: "tok"}},
 	}
 
 	notifyPeersOfSelfRemoval(cfg)
 
-	if len(received) != 2 {
-		t.Fatalf("expected 2 peer pushes, got %d", len(received))
+	mu.Lock()
+	defer mu.Unlock()
+	if calls["/api/v1/nodes/remove-peer"] != 2 {
+		t.Errorf("remove-peer calls = %d, want one per peer (2)", calls["/api/v1/nodes/remove-peer"])
 	}
-	for _, hosts := range received {
-		for _, h := range hosts {
-			if h == "192.0.2.23" {
-				t.Errorf("pushed trusted_hosts %v still contains the self address that's decommissioning — the exact bug this test guards against", hosts)
-			}
-		}
-		if len(hosts) != 2 {
-			t.Errorf("pushed trusted_hosts = %v, want exactly the other 2 addresses", hosts)
+	for _, path := range []string{"/api/v1/nodes/update-trusted-hosts", "/api/v1/nodes/reset-role-addressing"} {
+		if calls[path] != 0 {
+			t.Errorf("%s called %d times: a leaving node must not send its own view of the membership", path, calls[path])
 		}
 	}
 }
@@ -335,4 +339,48 @@ func TestListDnsmasqInstances_ToleratesNoUnits(t *testing.T) {
 			t.Errorf("returned a non-matching unit name: %q", u)
 		}
 	}
+}
+
+func TestReleaseOwnGrants_AsksEveryPeerWithTheAdminToken(t *testing.T) {
+	var mu sync.Mutex
+	var got []string
+	peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req releaseGrantsRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		mu.Lock()
+		got = append(got, r.URL.Path+" "+r.Header.Get("Authorization")+" "+req.NodeID)
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer peer.Close()
+
+	releaseOwnGrants(&config.Cluster{
+		NodeID: "core-2-old", ControlAddr: "192.0.2.52:9443",
+		Peers:     []string{peer.URL[len("http://"):], "192.0.2.52:9443"},
+		APITokens: []config.APIToken{{Name: "admin", Role: "admin", Token: "tok"}},
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != "/api/v1/token/release Bearer tok core-2-old" {
+		t.Errorf("release requests = %q, want one to the peer with the admin token and the own node id", got)
+	}
+}
+
+func TestCloseAllGates_NoRelaySocketMeansNothingServed(t *testing.T) {
+	if !closeAllGates(filepath.Join(t.TempDir(), "absent.sock")) {
+		t.Error("a node without a relay gate socket serves no DHCP and may release its ownership")
+	}
+}
+
+func TestWaitAtMost(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+	start := time.Now()
+	waitAtMost(&wg, 50*time.Millisecond)
+	if time.Since(start) > time.Second {
+		t.Error("waitAtMost did not give up")
+	}
+	wg.Done()
+	waitAtMost(&wg, time.Second)
 }

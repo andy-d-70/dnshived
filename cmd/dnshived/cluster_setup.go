@@ -5,7 +5,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
+	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"encoding/hex"
 	"encoding/json"
@@ -14,9 +16,11 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -300,23 +304,23 @@ var bootstrapUnitFunc = func(action, unit string) error {
 // (whichever are non-empty) and starts dnshived-web.
 func writeAndStartWebUI(webUsersJSON, webConfigJSON, tlsCertPEM, tlsKeyPEM []byte) {
 	if len(webUsersJSON) > 0 {
-		if err := os.WriteFile(webUIUsersFile, webUsersJSON, 0o600); err != nil {
+		if err := config.ReplaceFile(webUIUsersFile, webUsersJSON, 0o600); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUIUsersFile, err)
 		}
 		chownDnshived(webUIUsersFile)
 	}
 	if len(webConfigJSON) > 0 {
-		if err := os.WriteFile("/etc/dnshived/web.json", webConfigJSON, 0o640); err != nil {
+		if err := config.ReplaceFile("/etc/dnshived/web.json", webConfigJSON, 0o640); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write web.json: %v", err)
 		}
 		chownDnshived("/etc/dnshived/web.json")
 	}
 	if len(tlsCertPEM) > 0 && len(tlsKeyPEM) > 0 {
-		if err := os.WriteFile(webUITLSCertFile, tlsCertPEM, 0o644); err != nil {
+		if err := config.ReplaceFile(webUITLSCertFile, tlsCertPEM, 0o644); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUITLSCertFile, err)
 		}
 		chownDnshived(webUITLSCertFile)
-		if err := os.WriteFile(webUITLSKeyFile, tlsKeyPEM, 0o600); err != nil {
+		if err := config.ReplaceFile(webUITLSKeyFile, tlsKeyPEM, 0o600); err != nil {
 			loglevel.Warnf("[BOOTSTRAP:WEBUI] write %s: %v", webUITLSKeyFile, err)
 		}
 		chownDnshived(webUITLSKeyFile)
@@ -361,6 +365,7 @@ type generatedProbeConfig struct {
 	ListenAddr        string            `json:"listen_addr"`
 	TrunkParent       string            `json:"trunk_parent"`
 	TrunkParents      []string          `json:"trunk_parents,omitempty"`
+	InterfaceMap      map[string]string `json:"interface_map,omitempty"`
 	MgmtInterface     string            `json:"mgmt_interface,omitempty"`
 	ClusterToken      string            `json:"cluster_token"`
 	ClusterNodes      []probeConfigNode `json:"cluster_nodes"`
@@ -404,6 +409,7 @@ func buildProbeConfig(secrets generatedSecrets, allNodes []clusterNode, probeNod
 		ListenAddr:   probeListenAddr,
 		TrunkParent:  probeNode.TrunkParent,
 		TrunkParents: mgmt.PlatformWorkers,
+		InterfaceMap: probeInterfaceMap(coreCfg.Platform, founderRole(core)),
 		ClusterToken: secrets.ProbeToken,
 		ClusterNodes: nodes,
 		APITokens: []config.APIToken{
@@ -414,6 +420,37 @@ func buildProbeConfig(secrets generatedSecrets, allNodes []clusterNode, probeNod
 		ProbeHelperSocket: defaultProbeHelperSocket,
 		KnownVLANsPath:    defaultKnownVLANsPath,
 	}, nil
+}
+
+func founderRole(cores []clusterNode) string {
+	for _, n := range cores {
+		if n.Self {
+			return n.Role
+		}
+	}
+	return cores[0].Role
+}
+
+// probeInterfaceMap maps each interface alias to role's own name for it. A probe host has no broadcast match of its
+// own, so it starts with the names of the core that adopts it (before aliases it took the cluster names as they were).
+func probeInterfaceMap(p *config.Platform, role string) map[string]string {
+	if p == nil {
+		return nil
+	}
+	out := map[string]string{}
+	add := func(alias, local string) {
+		if config.IsAlias(alias) && local != "" && local != alias {
+			out[alias] = local
+		}
+	}
+	for _, w := range p.Workers {
+		add(w, p.ResolveParent(role, w))
+	}
+	add(p.Mgmt, p.ResolveMgmt(role))
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func pushProbeAdopt(addr, otp string, probeJSON []byte) error {
@@ -445,7 +482,11 @@ func pushProbeAdoptInfo(addr, otp string, probeJSON []byte) (probeTLSPin, error)
 	if err != nil {
 		return pin, err
 	}
-	reply, err := postSealedAdoptBody("http://"+target+"/api/v1/bootstrap/adopt", otp, bootstrap.PurposeProbeAdopt, plain)
+	url, err := contactURL(target, "/api/v1/bootstrap/adopt")
+	if err != nil {
+		return pin, err
+	}
+	reply, err := postSealedAdoptBody(url, otp, bootstrap.PurposeProbeAdopt, plain)
 	if err != nil {
 		return pin, err
 	}
@@ -567,36 +608,44 @@ func buildClusterConfig(secrets generatedSecrets, self clusterNode, allNodes []c
 		mgmtIface = mgmt.Iface
 	}
 	if mgmtIface != "" {
-		cc.Platform = &config.Platform{Mgmt: mgmtIface, Workers: mgmt.PlatformWorkers}
-		// WorkerOverrides is built once here, from every recorded node's own
-		// (already broadcast-correlated, never hand-typed) WorkerOverride.
-		var overrides map[string]map[string]string
-		for _, n := range allNodes {
-			if len(n.WorkerOverride) == 0 {
-				continue
-			}
-			if overrides == nil {
-				overrides = make(map[string]map[string]string)
-			}
-			overrides[n.Role] = n.WorkerOverride
-		}
-		cc.Platform.WorkerOverrides = overrides
-		var mgmtOverrides map[string]string
-		for _, n := range coreNodes(allNodes) {
-			if n.Mgmt == "" || n.Mgmt == mgmtIface {
-				continue
-			}
-			if mgmtOverrides == nil {
-				mgmtOverrides = make(map[string]string)
-			}
-			mgmtOverrides[n.Role] = n.Mgmt
-		}
-		cc.Platform.MgmtOverrides = mgmtOverrides
+		cc.Platform = aliasPlatform(mgmtIface, mgmt.PlatformWorkers, coreNodes(allNodes))
 	}
 	if mgmt.VIP != "" {
 		cc.MgmtVIP = &config.MgmtVIPConfig{VIP: mgmt.VIP, VRRPID: mgmt.VRRPID}
 	}
 	return cc, nil
+}
+
+// aliasPlatform names the founder's interfaces trunk1..N and mgmt and maps them for every core: a core's broadcast-
+// correlated name where one was found, the founder's name otherwise (the founder itself always uses its own).
+func aliasPlatform(mgmtIface string, workers []string, cores []clusterNode) *config.Platform {
+	p := &config.Platform{Mgmt: config.MgmtAlias}
+	for i := range workers {
+		p.Workers = append(p.Workers, config.TrunkAlias(i+1))
+	}
+	if len(cores) == 0 {
+		return p
+	}
+	p.WorkerOverrides = make(map[string]map[string]string, len(cores))
+	p.MgmtOverrides = make(map[string]string, len(cores))
+	for _, n := range cores {
+		if len(workers) > 0 {
+			own := make(map[string]string, len(workers))
+			for i, w := range workers {
+				local := w
+				if v := n.WorkerOverride[w]; v != "" {
+					local = v
+				}
+				own[p.Workers[i]] = local
+			}
+			p.WorkerOverrides[n.Role] = own
+		}
+		p.MgmtOverrides[n.Role] = cmp.Or(n.Mgmt, mgmtIface)
+	}
+	if len(p.WorkerOverrides) == 0 {
+		p.WorkerOverrides = nil
+	}
+	return p
 }
 
 // pushResult is one node's outcome from a commit attempt, shown on the
@@ -621,6 +670,22 @@ type adoptPayload struct {
 	TLSKeyPEM      []byte
 	CoreTLSCertPEM []byte
 	CoreTLSKeyPEM  []byte
+	JournalStamp   []byte
+	DatabaseKeys   []byte
+}
+
+// adoptSwitchFiles are the feature switches a joining core takes over from the core that adopts it.
+var adoptSwitchFiles = []string{cfgJournalEnableFile, dnsStoreEnableFile, leaseStoreEnableFile, dnsFeedEnableFile}
+
+// enabledSwitches returns the base names of the switch files in paths that exist here.
+func enabledSwitches(paths []string) []string {
+	var on []string
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			on = append(on, filepath.Base(p))
+		}
+	}
+	return on
 }
 
 // pushAdoptConfig POSTs the generated cluster.json to a remote node's
@@ -635,11 +700,33 @@ func pushAdoptConfig(addr, otp string, payload adoptPayload) error {
 		TLSKeyPEM:      payload.TLSKeyPEM,
 		CoreTLSCertPEM: payload.CoreTLSCertPEM,
 		CoreTLSKeyPEM:  payload.CoreTLSKeyPEM,
+		Switches:       enabledSwitches(adoptSwitchFiles),
+		JournalStamp:   payload.JournalStamp,
+		DatabaseKeys:   payload.DatabaseKeys,
 	})
 	if err != nil {
 		return err
 	}
-	return postSealedAdopt("http://"+coreBootstrapContactAddr(addr)+"/api/v1/bootstrap/adopt", otp, bootstrap.PurposeCoreAdopt, plain)
+	url, err := contactURL(coreBootstrapContactAddr(addr), "/api/v1/bootstrap/adopt")
+	if err != nil {
+		return err
+	}
+	return postSealedAdopt(url, otp, bootstrap.PurposeCoreAdopt, plain)
+}
+
+var contactHostName = regexp.MustCompile(`^[A-Za-z0-9_]([A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?$`)
+
+// contactURL is the plain HTTP URL of path on a node the operator typed in. Only a host name or address with a port
+// is accepted, so the input cannot choose the path, a query or a user.
+func contactURL(addr, path string) (string, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		_, err = strconv.ParseUint(port, 10, 16)
+	}
+	if ip, ipErr := netip.ParseAddr(host); err != nil || ((ipErr != nil || ip.Zone() != "") && !contactHostName.MatchString(host)) {
+		return "", fmt.Errorf("%q is not a node address (host name or IP address, with a port)", addr)
+	}
+	return "http://" + net.JoinHostPort(host, port) + path, nil
 }
 
 func postSealedAdopt(url, otp, purpose string, plain []byte) error {
@@ -657,7 +744,7 @@ func postSealedAdoptBody(url, otp, purpose string, plain []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: pushConfigTimeout}
+	client := &http.Client{Timeout: pushConfigTimeout, CheckRedirect: noRedirect}
 	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("unreachable: %w", err)
@@ -909,10 +996,7 @@ func bootstrapCommitHandler(cfgPath string, state *builderState) http.HandlerFun
 		}
 
 		if selfSucceeded {
-			go func() {
-				time.Sleep(300 * time.Millisecond)
-				reExecFunc()
-			}()
+			reExecSoon()
 		}
 	}
 }
@@ -963,22 +1047,23 @@ func webUIPort(listenAddr string) string {
 
 // writeLocalClusterConfig is the self case of a commit push.
 func writeLocalClusterConfig(cfgPath string, payload adoptPayload) error {
-	if err := os.WriteFile(cfgPath, payload.ClusterJSON, 0o640); err != nil {
-		return fmt.Errorf("write config: %w", err)
-	}
-
 	if len(payload.CoreTLSCertPEM) > 0 && len(payload.CoreTLSKeyPEM) > 0 {
 		var c config.Cluster
 		if err := json.Unmarshal(payload.ClusterJSON, &c); err == nil && c.TLSCert != "" && c.TLSKey != "" {
 			os.MkdirAll(filepath.Dir(c.TLSCert), 0o755)
 			os.MkdirAll(filepath.Dir(c.TLSKey), 0o755)
-			if err := os.WriteFile(c.TLSCert, payload.CoreTLSCertPEM, 0o644); err != nil {
+			if err := config.ReplaceFile(c.TLSCert, payload.CoreTLSCertPEM, 0o644); err != nil {
 				loglevel.Warnf("[BOOTSTRAP:COMMIT] write core TLS cert %s: %v", c.TLSCert, err)
 			}
-			if err := os.WriteFile(c.TLSKey, payload.CoreTLSKeyPEM, 0o600); err != nil {
+			if err := config.ReplaceFile(c.TLSKey, payload.CoreTLSKeyPEM, 0o600); err != nil {
 				loglevel.Warnf("[BOOTSTRAP:COMMIT] write core TLS key %s: %v", c.TLSKey, err)
 			}
 		}
+	}
+
+	// After the certificate, before the web interface: this file turns the node into a configured one.
+	if err := datastore.Create(cfgPath, payload.ClusterJSON); err != nil {
+		return fmt.Errorf("write config: %w", err)
 	}
 
 	writeAndStartWebUI(payload.WebUsersJSON, payload.WebConfigJSON, payload.TLSCertPEM, payload.TLSKeyPEM)

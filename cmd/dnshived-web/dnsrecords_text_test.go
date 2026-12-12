@@ -141,3 +141,20 @@ func TestFormatDNSRecordLine_ZeroTTLOmitsMarker(t *testing.T) {
 		t.Errorf("line = %q, want no ttl= marker", line)
 	}
 }
+
+func TestRefuseNewWildcards(t *testing.T) {
+	old := []config.DNSRecord{{Type: "A", Name: "*.old.lan", Value: "10.0.0.1"}}
+	if err := refuseNewWildcards(old, old); err != nil {
+		t.Fatalf("an existing wildcard must stay saveable: %v", err)
+	}
+	if err := refuseNewWildcards(old, append(old, config.DNSRecord{Type: "A", Name: "*.new.lan", Value: "10.0.0.2"})); err == nil {
+		t.Fatal("a new wildcard must be refused")
+	}
+	h := []config.LocalDomainHost{{Host: "*.old", Type: "A", Value: "10.0.0.1"}}
+	if err := precheckRecord(nil, h[0], -1); err == nil {
+		t.Fatal("add")
+	}
+	if err := precheckRecord(h, config.LocalDomainHost{Host: "*.old", Type: "A", Value: "10.0.0.9"}, 0); err != nil {
+		t.Fatalf("editing an existing wildcard: %v", err)
+	}
+}

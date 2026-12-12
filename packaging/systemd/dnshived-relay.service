@@ -4,6 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 ExecStart=/usr/local/bin/dnshived-relay --config /etc/dnshived/relay.json
 ExecReload=/bin/kill -HUP $MAINPID
@@ -11,6 +13,8 @@ Restart=on-failure
 RestartSec=2
 User=dnshived-relay
 Group=dnshived-relay
+StateDirectory=dnshived-relay
+StateDirectoryMode=0700
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
@@ -19,6 +23,24 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictRealtime=true
 LockPersonality=true
+ProtectSystem=strict
+ReadWritePaths=-/run/dnshived-relay
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @debug
+# The gate reads the clock state; without this every scope stays closed. No ProtectClock for the same reason.
+SystemCallFilter=adjtimex
+SystemCallErrorNumber=EPERM
 
 # CAP_NET_BIND_SERVICE: binding port 67 as non-root. SO_BINDTODEVICE on
 # each client VLAN interface needs no capability (Linux >= 5.7).

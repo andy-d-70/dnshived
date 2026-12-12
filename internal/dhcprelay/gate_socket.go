@@ -35,15 +35,20 @@ type scopeStatus struct {
 }
 
 type gateReply struct {
-	OK       bool                    `json:"ok"`
-	Error    string                  `json:"error,omitempty"`
-	Deadline string                  `json:"deadline,omitempty"`
-	Version  string                  `json:"version,omitempty"`
-	UptimeS  int64                   `json:"uptime_s,omitempty"`
-	Clock    string                  `json:"clock,omitempty"`
-	Scopes   []scopeStatus           `json:"scopes,omitempty"`
-	Counters *Metrics                `json:"counters,omitempty"`
-	VLANs    map[string]VLANSnapshot `json:"vlans,omitempty"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Deadline string `json:"deadline,omitempty"`
+	Version  string `json:"version,omitempty"`
+	UptimeS  int64  `json:"uptime_s,omitempty"`
+	Clock    string `json:"clock,omitempty"`
+	// ClockMaxErrorUS is the kernel's worst-case clock error bound in µs; it grows between synchronisations and
+	// does not close any scope.
+	ClockMaxErrorUS int64 `json:"clock_maxerror_us,omitempty"`
+	// ClockUnsyncedSince is when the kernel began to report the clock unsynchronised; empty while synchronised.
+	ClockUnsyncedSince string                  `json:"clock_unsynced_since,omitempty"`
+	Scopes             []scopeStatus           `json:"scopes,omitempty"`
+	Counters           *Metrics                `json:"counters,omitempty"`
+	VLANs              map[string]VLANSnapshot `json:"vlans,omitempty"`
 }
 
 // ConfigureGate sets the gate socket path, the track-file directory and the version status reports. Call before Start.
@@ -128,20 +133,24 @@ func (r *Relay) handleGate(req gateRequest, now time.Time) gateReply {
 
 func (r *Relay) gateStatus(now time.Time) gateReply {
 	clock := "unhealthy"
-	if r.gates.clockOK.Load() {
+	if r.gates.clockSynced.Load() {
 		clock = "healthy"
 	}
 	counters := r.Snapshot()
 	reply := gateReply{
-		OK:       true,
-		Version:  r.version,
-		UptimeS:  int64(now.Sub(r.startedAt).Seconds()),
-		Clock:    clock,
-		Counters: &counters,
-		VLANs:    r.VLANSnapshots(),
+		OK:              true,
+		Version:         r.version,
+		UptimeS:         int64(now.Sub(r.startedAt).Seconds()),
+		Clock:           clock,
+		ClockMaxErrorUS: r.gates.clockMaxErr.Load(),
+		Counters:        &counters,
+		VLANs:           r.VLANSnapshots(),
 	}
 	r.gates.mu.Lock()
 	defer r.gates.mu.Unlock()
+	if !r.gates.clockBadSince.IsZero() {
+		reply.ClockUnsyncedSince = r.gates.clockBadSince.Format(time.RFC3339)
+	}
 	for name, g := range r.gates.scopes {
 		st := scopeStatus{Scope: name, Gate: "closed", LastReason: g.reason}
 		if d := g.deadline.Load(); r.gates.allows(g, now) {

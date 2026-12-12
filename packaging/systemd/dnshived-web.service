@@ -4,6 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Never chosen by the out-of-memory killer.
+OOMScoreAdjust=-1000
 Type=simple
 ExecStart=/usr/local/bin/dnshived-web -config /etc/dnshived/web.json
 Restart=on-failure

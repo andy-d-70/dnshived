@@ -23,9 +23,11 @@ import (
 	"syscall"
 	"time"
 
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/cliguard"
 	"dnshived/internal/ifname"
 	"dnshived/internal/instlock"
+	"dnshived/internal/netsnap"
 	"dnshived/internal/rpfilter"
 	"dnshived/internal/unixsock"
 	"dnshived/internal/vrrpstate"
@@ -283,11 +285,15 @@ func main() {
 	go srv.Serve(handleConn, func(_ unixsock.Peer, err error) {
 		log.Printf("[HELPER:DENY] peer not allowed: %v", err)
 	})
+	probeSrv := startProbeSocket(addrprobe.DefaultSocket)
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
 	log.Printf("[HELPER] shutting down, draining in-flight requests")
+	if probeSrv != nil {
+		probeSrv.Close()
+	}
 	if left := srv.Close(); left > 0 {
 		log.Printf("[HELPER:WARN] drain timeout reached, exiting with %d request(s) still in flight", left)
 	}
@@ -615,20 +621,107 @@ func reconcileInterfaceAddrs(iface, nodeIP, vip string, untagged bool) {
 	}
 	wantNode, wantVIP := parseIP(nodeIP), parseIP(vip)
 
-	if !untagged {
-		if link, err := net.InterfaceByName(iface); err == nil {
-			if addrs, err := link.Addrs(); err == nil {
-				for _, ipNet := range staleIPv4(addrs, wantNode, wantVIP) {
-					log.Printf("[HELPER:RECONCILE] %s: removing stale address %s (neither node_ip nor vip)", iface, ipNet.String())
-					run("ip", "addr", "del", ipNet.String(), "dev", iface)
-				}
-			}
+	addrs, addrErr := linkAddrs(iface)
+	if !untagged && addrErr == nil {
+		for _, ipNet := range staleIPv4(addrs, wantNode, wantVIP) {
+			log.Printf("[HELPER:RECONCILE] %s: removing stale address %s (neither node_ip nor vip)", iface, ipNet.String())
+			run("ip", "addr", "del", ipNet.String(), "dev", iface)
 		}
 	}
 
-	if nodeIP != "" {
+	if nodeIP != "" && (addrErr != nil || !hasAddr(addrs, nodeIP)) {
 		run("ip", "addr", "add", nodeIP, "dev", iface)
 	}
+}
+
+// sysClassNet is where the kernel lists the network interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// readLinkAttr reads one attribute of a link from sysfs. Unlike net.InterfaceByName it does not fetch every link of
+// the host, which made each call slower the more VLAN interfaces exist.
+func readLinkAttr(name, attr string) (string, bool) {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return "", false
+	}
+	b, err := os.ReadFile(filepath.Join(sysClassNet, name, attr))
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(b)), true
+}
+
+func isLinkUp(name string) bool {
+	v, ok := readLinkAttr(name, "flags")
+	if !ok {
+		return false
+	}
+	flags, err := strconv.ParseUint(strings.TrimPrefix(v, "0x"), 16, 32)
+	return err == nil && flags&uint64(net.FlagUp) != 0
+}
+
+// addrSnapTTL is how long one listing of the host's addresses serves the consecutive scope requests of a rebuild;
+// every ip command the helper runs drops it at once. Reading all addresses for each scope cost 90 ms per scope at 866
+// scopes.
+const addrSnapTTL = 2 * time.Second
+
+type addrSnapshot struct {
+	mu   sync.Mutex
+	at   time.Time
+	byIx map[int][]net.Addr
+}
+
+var addrSnap addrSnapshot
+
+func (s *addrSnapshot) drop() {
+	s.mu.Lock()
+	s.byIx = nil
+	s.mu.Unlock()
+}
+
+var takeHostAddrs = netsnap.TakeAddrs
+
+func hostAddrs() (map[int][]net.Addr, error) {
+	addrSnap.mu.Lock()
+	defer addrSnap.mu.Unlock()
+	if addrSnap.byIx != nil && time.Since(addrSnap.at) < addrSnapTTL {
+		return addrSnap.byIx, nil
+	}
+	byIx, err := takeHostAddrs()
+	if err != nil {
+		return nil, err
+	}
+	addrSnap.byIx, addrSnap.at = byIx, time.Now()
+	return byIx, nil
+}
+
+func linkAddrs(name string) ([]net.Addr, error) {
+	v, ok := readLinkAttr(name, "ifindex")
+	if !ok {
+		return nil, fmt.Errorf("no interface %s", name)
+	}
+	idx, err := strconv.Atoi(v)
+	if err != nil || idx <= 0 {
+		return nil, fmt.Errorf("interface %s: bad index %q", name, v)
+	}
+	byIx, err := hostAddrs()
+	if err != nil {
+		return nil, err
+	}
+	return byIx[idx], nil
+}
+
+func hasAddr(addrs []net.Addr, cidr string) bool {
+	ip, want, err := net.ParseCIDR(cidr)
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		n, ok := a.(*net.IPNet)
+		if ok && n.IP.Equal(ip) && n.Mask.String() == want.Mask.String() {
+			return true
+		}
+	}
+	return false
 }
 
 func createInterface(req Request) error {
@@ -636,7 +729,9 @@ func createInterface(req Request) error {
 	untagged := req.VLANID == 0
 
 	if !untagged {
-		run("ip", "link", "set", req.Parent, "up")
+		if !isLinkUp(req.Parent) {
+			run("ip", "link", "set", req.Parent, "up")
+		}
 		if err := rpfilter.DisableOnTrunk(req.Parent); err != nil {
 			log.Printf("[HELPER:WARN] %v", err)
 		}
@@ -644,6 +739,10 @@ func createInterface(req Request) error {
 
 	// If interface exists, try to bring it up.
 	if _, err := os.Stat("/sys/class/net/" + iface); err == nil {
+		if isLinkUp(iface) {
+			reconcileInterfaceAddrs(iface, req.NodeIP, req.VIP, untagged)
+			return nil
+		}
 		if err := run("ip", "link", "set", iface, "up"); err != nil {
 			if untagged {
 				return fmt.Errorf("bring up untagged parent interface %s: %w (never deleting real hardware to retry)", iface, err)
@@ -893,8 +992,14 @@ func restartMgmtKeepalived() (throttled bool, err error) {
 // unit without restarting a running one.
 func ensureMgmtKeepalived() error {
 	unit := "dnshived-keepalived-mgmt.service"
-	if err := run("systemctl", "enable", unit); err != nil {
-		return fmt.Errorf("enable %s: %w", unit, err)
+	// "enable" costs about 0.7 s even when nothing changes; it runs only when the unit is not enabled yet.
+	if run("systemctl", "is-enabled", "--quiet", unit) != nil {
+		if err := run("systemctl", "enable", unit); err != nil {
+			return fmt.Errorf("enable %s: %w", unit, err)
+		}
+	}
+	if run("systemctl", "is-active", "--quiet", unit) == nil {
+		return nil
 	}
 	if err := run("systemctl", "start", unit); err != nil {
 		return fmt.Errorf("start %s: %w", unit, err)
@@ -1232,8 +1337,14 @@ func run(name string, args ...string) error {
 			relabelSELinuxDataDir()
 		}
 	}
+	if name == "ip" {
+		addrSnap.drop()
+	}
 	cmd := exec.Command(name, args...)
 	out, err := cmd.CombinedOutput()
+	if name == "ip" {
+		addrSnap.drop()
+	}
 	if err != nil {
 		return fmt.Errorf("%s %v: %s (%w)", name, args, strings.TrimSpace(string(out)), err)
 	}

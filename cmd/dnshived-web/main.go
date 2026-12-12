@@ -18,12 +18,16 @@ import (
 	"dnshived/internal/cliguard"
 	"dnshived/internal/instlock"
 	"dnshived/internal/labprofile"
+	"dnshived/internal/memlimit"
 	"dnshived/internal/passpolicy"
 	"dnshived/internal/tlspin"
 	"dnshived/internal/webauth"
 )
 
 var version = "0.9.7-dev"
+
+// webMemoryShare is the percentage of the host's RAM the web interface's soft memory limit is set to.
+const webMemoryShare = 15
 
 func main() {
 	cfgPath := flag.String("config", "/etc/dnshived/web.json", "dnshived-web config path")
@@ -71,6 +75,12 @@ func main() {
 		os.Exit(0)
 	}
 
+	if msg, err := memlimit.Apply(webMemoryShare); err != nil {
+		log.Printf("[INIT] memory: %s: %v", msg, err)
+	} else {
+		log.Printf("[INIT] memory: %s", msg)
+	}
+
 	cfg, err := loadWebConfig(*cfgPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
@@ -92,6 +102,7 @@ func main() {
 	log.Printf("[INIT] polling %d cluster node(s)", len(cfg.Nodes))
 
 	ref := newConfigRef(cfg)
+	useTemplateShare(templates, ref)
 	tlspin.SetFile(cfg.TLSCert)
 
 	repl := newAuthSync(store, ref)
@@ -107,15 +118,29 @@ func main() {
 	runNotifier(context.Background(), store, ref, repl.selfName)
 	probeDoc := newProbeHostsDoc(ref, *cfgPath, repl.selfName)
 	probeSync := newProbeHostsSyncer(ref, probeDoc, repl.selfName)
+	probeDoc.strict, probeDoc.push, probeDoc.sync = repl.strict, probeSync.PushAll, probeSync.SyncOnce
+	probeHostsShared = probeDoc
 	runProbeHostsSync(context.Background(), probeSync)
 	probeDocHandlers := probeDoc.handlers(probeSync.PushAll)
+	nodesDoc := newNodesDoc(ref, *cfgPath, repl.selfName)
+	nodesSync := newListSyncer(ref, nodesDoc, repl.selfName)
+	nodesDoc.strict, nodesDoc.push, nodesDoc.sync = repl.strict, nodesSync.PushAll, nodesSync.SyncOnce
+	nodesShared = nodesDoc
+	runNodesSync(context.Background(), nodesSync)
+	nodesDocHandlers := nodesDoc.handlers(nodesSync.PushAll)
 	selfNameFn = repl.selfName
 	newCatchUp(ref).run(context.Background())
+	runNodesReconcile(context.Background(), ref, *cfgPath)
 
 	labprofile.Start(func() string { return "/var/lib/dnshived" })
 	startPendingSummaryTicker(ref)
 	startVerifyCacheCleanup()
-	watchUsersFile(store, cfg.UsersFile, func() { go repl.pushAll() })
+	watchUsersFile(store, cfg.UsersFile, func() {
+		go func() {
+			repl.settle()
+			repl.pushAll()
+		}()
+	})
 	go refreshSnapshotLoop(ref)
 	go updates.run(ref)
 
@@ -142,6 +167,8 @@ func main() {
 	mux.HandleFunc("POST /scopes/parked/enable", requirePermission(store, webauth.PermEditScopes, handleParkedEnable(ref)))
 	mux.HandleFunc("POST /scopes/parked/remove", requirePermission(store, webauth.PermEditScopes, handleParkedRemove(ref)))
 	mux.HandleFunc("POST /scopes/{name}/reservations", requirePermission(store, webauth.PermEditScopes, promoteLeaseFormHandler(ref)))
+	mux.HandleFunc("POST /scopes/{name}/reservations/bulk", requirePermission(store, webauth.PermEditScopes, handleReservationsBulk(ref)))
+	mux.HandleFunc("POST /scopes/{name}/leases/bulk", requirePermission(store, webauth.PermEditScopes, handleLeasesBulk(ref)))
 	mux.HandleFunc("POST /scopes/{name}/reservations/delete", requirePermission(store, webauth.PermEditScopes, deleteReservationFormHandler(ref)))
 	mux.HandleFunc("POST /scopes/{name}/reservations/change-mac", requirePermission(store, webauth.PermEditScopes, changeReservationMACFormHandler(ref)))
 	mux.HandleFunc("POST /scopes/{name}/leases/release", requirePermission(store, webauth.PermEditScopes, releaseLeaseFormHandler(ref)))
@@ -151,11 +178,15 @@ func main() {
 	mux.HandleFunc("POST /scopes/{name}/move", requirePermission(store, webauth.PermEditScopes, handleScopeMove(ref)))
 	mux.HandleFunc("POST /scopes/{name}/rebalance", requirePermission(store, webauth.PermEditScopes, handleScopeRebalance(ref)))
 	mux.HandleFunc("POST /scopes/{name}/move-to-node", requirePermission(store, webauth.PermEditScopes, handleScopeMoveToNode(ref)))
+	mux.HandleFunc("POST /scopes/bulk", requirePermission(store, webauth.PermEditScopes, handleScopesBulk(ref)))
+	mux.HandleFunc("GET /scopes/bulk/download/{id}", requirePermission(store, webauth.PermEditScopes, handleScopesBulkDownload()))
 	mux.HandleFunc("POST /scopes/rebalance-all", requirePermission(store, webauth.PermEditScopes, handleScopeRebalanceAll(ref)))
 	mux.HandleFunc("POST /scopes/{name}/delete", requirePermission(store, webauth.PermEditScopes, handleScopeDelete(ref)))
 	mux.HandleFunc("/probes", requirePermission(store, webauth.PermViewStatus, handleProbes(ref)))
 	mux.HandleFunc("/probes/{scope}/{worker}", requirePermission(store, webauth.PermViewStatus, handleProbeDetail(ref)))
 	mux.HandleFunc("POST /probes/{scope}/{worker}/refresh", requirePermission(store, webauth.PermViewStatus, handleProbeRefresh(ref)))
+	mux.HandleFunc("POST /probes/bulk", requirePermission(store, webauth.PermEditScopes, handleProbesBulk(ref)))
+	mux.HandleFunc("POST /probes/bulk/now", requirePermission(store, webauth.PermViewStatus, handleProbesBulkNow(ref)))
 	mux.HandleFunc("POST /probes/{scope}/toggle-probe", requirePermission(store, webauth.PermEditScopes, handleProbeToggle(ref)))
 	mux.HandleFunc("GET /probes/history", requirePermission(store, webauth.PermViewStatus, handleProbeHistory(ref)))
 	mux.HandleFunc("POST /probes/history", requirePermission(store, webauth.PermEditConfig, handleProbeHistorySettings(ref)))
@@ -184,6 +215,9 @@ func main() {
 	mux.HandleFunc("POST /hosts/check", requirePermission(store, webauth.PermEditScopes, handleHostsCheck(ref)))
 	mux.HandleFunc("/hosts", requirePermission(store, webauth.PermViewStatus, handleHosts(ref)))
 	mux.HandleFunc("/simulator", requirePermission(store, webauth.PermViewStatus, handleSimulator(ref)))
+	mux.HandleFunc("GET /dns/store", requirePermission(store, webauth.PermViewStatus, handleDNSStore(ref)))
+	mux.HandleFunc("POST /dns/store/import", requirePermission(store, webauth.PermEditConfig, handleDNSStoreImport(ref)))
+	mux.HandleFunc("POST /dns/store/cutover", requirePermission(store, webauth.PermEditConfig, handleDNSStoreCutover(ref)))
 	mux.HandleFunc("/config/dhcp", requirePermission(store, webauth.PermViewStatus, handleDHCPDNSConfigGet(ref, templates)))
 	mux.HandleFunc("/config/access", requirePermission(store, webauth.PermViewStatus, handleAccessPage(ref, "networks")))
 	mux.HandleFunc("/config/access/hosts", requirePermission(store, webauth.PermViewStatus, handleAccessPage(ref, "hosts")))
@@ -289,6 +323,9 @@ func main() {
 	mux.HandleFunc("POST /internal/docs/probe-hosts", probeDocHandlers.post)
 	mux.HandleFunc("GET /internal/docs/probe-hosts/meta", probeDocHandlers.meta)
 	mux.HandleFunc("GET /internal/docs/probe-hosts", probeDocHandlers.get)
+	mux.HandleFunc("POST /internal/docs/nodes", nodesDocHandlers.post)
+	mux.HandleFunc("GET /internal/docs/nodes/meta", nodesDocHandlers.meta)
+	mux.HandleFunc("GET /internal/docs/nodes", nodesDocHandlers.get)
 
 	mux.HandleFunc("POST /nodes/probe/add", requirePermission(store, webauth.PermEditConfig, addProbeFormHandler(*cfgPath, ref)))
 	mux.HandleFunc("POST /nodes/probe/remove", requirePermission(store, webauth.PermEditConfig, removeProbeFormHandler(*cfgPath, ref)))
@@ -337,6 +374,7 @@ func main() {
 	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(handler)))))
 	primeAccess(ref)
 	go runAccessRefresh(context.Background(), ref)
+	go runProbeNodesCheck(context.Background(), ref)
 
 	if cfg.TLSCert != "" && cfg.TLSKey != "" {
 		if cfg.HTTPAddr != "" {

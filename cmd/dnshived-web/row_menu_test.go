@@ -53,7 +53,7 @@ func TestScopesTmpl_RowActionsLiveInOneMenu(t *testing.T) {
 
 func TestScopesTmpl_RebalanceAllIsQuietRightAlignedAndSaysItIsAPendingChange(t *testing.T) {
 	out := renderScopes(t, []scopeRow{{Name: "alpha", Display: "alpha"}}, false)
-	for _, want := range []string{`class="btn-quiet"`, "(pending change)", `action="/scopes/rebalance-all"`, "justify-content:space-between", "not a trivial change"} {
+	for _, want := range []string{`class="btn-quiet"`, "Rebalance all&hellip;", "staged as a pending change", `action="/scopes/rebalance-all"`, "justify-content:space-between", "not a trivial change"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q", want)
 		}
@@ -207,11 +207,11 @@ func TestScopesTmpl_TableHasFixedColumns(t *testing.T) {
 			t.Errorf("%s: the scope list needs table-layout fixed through the scope-table class and a colgroup", name)
 		}
 	}
-	if got := strings.Count(strings.SplitN(with, "</colgroup>", 2)[0][strings.Index(with, "<colgroup>"):], "<col "); got != 10 {
-		t.Errorf("with the probe column the table has 10 columns, colgroup has %d", got)
+	if got := strings.Count(strings.SplitN(with, "</colgroup>", 2)[0][strings.Index(with, "<colgroup>"):], "<col "); got != 11 {
+		t.Errorf("with the probe column the table has 11 columns, colgroup has %d", got)
 	}
-	if got := strings.Count(strings.SplitN(without, "</colgroup>", 2)[0][strings.Index(without, "<colgroup>"):], "<col "); got != 9 {
-		t.Errorf("without the probe column the table has 9 columns, colgroup has %d", got)
+	if got := strings.Count(strings.SplitN(without, "</colgroup>", 2)[0][strings.Index(without, "<colgroup>"):], "<col "); got != 10 {
+		t.Errorf("without the probe column the table has 10 columns, colgroup has %d", got)
 	}
 	if !strings.Contains(with, "width:22rem") {
 		t.Error("the probe column keeps a fixed width that fits its text")

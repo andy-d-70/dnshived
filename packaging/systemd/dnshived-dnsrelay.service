@@ -4,6 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 ExecStart=/usr/local/bin/dnshived-dnsrelay --config /etc/dnshived/dnsrelay.json
 ExecReload=/bin/kill -HUP $MAINPID
@@ -13,6 +15,34 @@ User=dnshived
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 NoNewPrivileges=true
+# The one process that parses every client's packets: it sees the system read-only
+# and none of the daemon's key or store directories.
+ProtectSystem=strict
+ReadWritePaths=-/run/dnshived
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictRealtime=true
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @mount @debug
+SystemCallErrorNumber=EPERM
+InaccessiblePaths=-/etc/dnshived/cluster.json.d -/etc/dnshived/tls
+InaccessiblePaths=-/var/lib/dnshived/auditstore -/var/lib/dnshived/backups
+InaccessiblePaths=-/var/lib/dnshived/cfgjournal -/var/lib/dnshived/cfgjournal-resync
+InaccessiblePaths=-/var/lib/dnshived/dnsstore -/var/lib/dnshived/leasestore
 # StateDirectory holds only stats.json (cache statistics read by the
 # daemon); not needed for DNS service.
 StateDirectory=dnshived-dnsrelay
@@ -22,8 +52,9 @@ StateDirectory=dnshived-dnsrelay
 # No CAP_NET_RAW: one socket pair per address, no SO_BINDTODEVICE.
 # Logs go to the journal; no log_file is set in dnsrelay.json.
 
-# SIGHUP re-reads allowed_interfaces, interface_acls and rewrites without
-# disturbing other VLANs; every other setting needs a restart.
+# SIGHUP applies every setting of dnsrelay.json without dropping a query, except
+# listen_addr, log_file and max_packet_size, which need a restart (the running
+# value is kept and the journal says so).
 
 # Each upstream holds a pool of persistent sockets and every TCP query
 # holds one fd; raised well above both configured ceilings.

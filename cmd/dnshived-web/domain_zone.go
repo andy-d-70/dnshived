@@ -73,7 +73,11 @@ func domainZoneText(d config.LocalDomain) string {
 		if h.TTL > 0 {
 			t = fmt.Sprintf("%d ", h.TTL)
 		}
-		fmt.Fprintf(&b, "%s %sIN %s %s\n", domHostLabel(h.Host), t, strings.ToUpper(h.Type), rdata)
+		off := ""
+		if h.Disabled {
+			off = "; disabled: "
+		}
+		fmt.Fprintf(&b, "%s%s %sIN %s %s\n", off, domHostLabel(h.Host), t, strings.ToUpper(h.Type), rdata)
 	}
 	return b.String()
 }

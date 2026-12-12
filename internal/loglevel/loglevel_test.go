@@ -154,3 +154,34 @@ func TestStepfLevelFollowsOutcome(t *testing.T) {
 		t.Fatalf("failed step not logged at warning: %q", buf.String())
 	}
 }
+
+func TestOnChangeRepeatsStayQuietWhileEscalated(t *testing.T) {
+	buf := reset(t)
+	WarnOnChange("witness:office", "standalone", "[AGENT:STANDALONE] witness confirmed for %s", "office")
+	for i := 0; i < 5; i++ {
+		WarnOnChange("witness:office", "standalone", "[AGENT:STANDALONE] witness confirmed for %s", "office")
+		InfoOnChange("lone:office", "allowed", "[AGENT:STANDALONE_ALLOWED] scope %s", "office")
+	}
+	if n := strings.Count(buf.String(), "[AGENT:STANDALONE]"); n != 1 {
+		t.Fatalf("standalone warning logged %d times, want 1: %q", n, buf.String())
+	}
+	if n := strings.Count(buf.String(), "[AGENT:STANDALONE_ALLOWED]"); n != 1 {
+		t.Fatalf("allowed line logged %d times while AGENT is escalated, want 1: %q", n, buf.String())
+	}
+	WarnOnChange("witness:office", "deny 1/3 need 2", "[AGENT:TOKEN_DENY] quorum not reached for %s", "office")
+	if !strings.Contains(buf.String(), "TOKEN_DENY") {
+		t.Fatalf("changed outcome not logged: %q", buf.String())
+	}
+}
+
+func TestOnChangeRepeatsLoggedInDebugMode(t *testing.T) {
+	buf := reset(t)
+	if err := Set("debug"); err != nil {
+		t.Fatal(err)
+	}
+	WarnOnChange("witness:x", "a", "[AGENT:STANDALONE] a")
+	WarnOnChange("witness:x", "a", "[AGENT:STANDALONE] a")
+	if n := strings.Count(buf.String(), "[AGENT:STANDALONE]"); n != 2 {
+		t.Fatalf("debug mode logged %d lines, want 2", n)
+	}
+}

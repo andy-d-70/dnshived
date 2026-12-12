@@ -46,7 +46,10 @@ func newCatchUp(ref *configRef) *catchUp {
 		statuses: fetchStatuses,
 		fetchCfg: fetchConfigDirect,
 		push:     pushConfig,
-		audit:    pushAudit,
+		audit: func(n NodeConfig, actor, action, summary string) error {
+			_, err := pushAudit(n, actor, action, summary)
+			return err
+		},
 	}
 }
 
@@ -147,7 +150,7 @@ func (c *catchUp) pass() {
 // a commit derives them, and where nothing can be derived lag keeps the one it
 // has (never the leader's address).
 func catchUpPayload(leaderCfg, lagCfg config.Cluster, lag NodeConfig) configPushPayload {
-	p := clusterPushPayloadFrom(leaderCfg)
+	p := clusterPushPayloadNoBase(leaderCfg)
 	p.Scopes = make(map[string]config.ScopeConfig, len(leaderCfg.Scopes))
 	for name, sc := range leaderCfg.Scopes {
 		sc.NodeIP = ""

@@ -27,6 +27,22 @@ const AccessListVersion = "0.9.8.10~dev-10"
 // the release is higher.
 const OutageRulesVersion = "0.9.8.9~dev-3"
 
+// OwnDHCPVersion is the version every core member must run before a scope may move from dnsmasq to the relays'
+// own DHCP server. It is the first lab build that has it; the release is higher.
+const OwnDHCPVersion = "0.9.8.11~dev-9"
+
+// VLANVRRPVersion is the version every core member must run before a VRRP ID may be used on more than one VLAN
+// (older cores require it to be unique in the whole cluster and refuse such a configuration).
+const VLANVRRPVersion = "0.9.8.11~dev-55"
+
+// DNSDisableVersion is the version every core member must run before a DNS record may be disabled (older cores
+// would keep answering it and drop the mark when they rewrite the configuration).
+const DNSDisableVersion = "0.9.8.11~dev-69"
+
+// DatabaseKeyVersion is the version every core member must run before the cluster key may be changed (older cores
+// take the keys of the replicated stores from it).
+const DatabaseKeyVersion = "0.9.8.11~dev-77"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`

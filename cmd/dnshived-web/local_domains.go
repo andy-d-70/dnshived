@@ -12,8 +12,11 @@ import (
 	"dnshived/internal/config"
 )
 
+// offToken ends the line of a disabled domain record. "|disabled" already means "not probed".
+const offToken = "off"
+
 func formatDomainHostLine(h config.LocalDomainHost) string {
-	return formatDNSRecordLine(config.DNSRecord{
+	line := formatDNSRecordLine(config.DNSRecord{
 		Name: h.Host, Type: h.Type, Value: h.Value,
 		Target: h.Target, Port: h.Port, Priority: h.Priority, Weight: h.Weight,
 		NAPTROrder: h.NAPTROrder, NAPTRFlags: h.NAPTRFlags,
@@ -22,6 +25,10 @@ func formatDomainHostLine(h config.LocalDomainHost) string {
 		RRType: h.RRType, RRDataHex: h.RRDataHex,
 		TTL: h.TTL, ProbeDisabled: h.ProbeDisabled,
 	})
+	if h.Disabled {
+		line += "|" + offToken
+	}
+	return line
 }
 
 func formatDomainHostLines(records []config.LocalDomainHost) string {
@@ -33,12 +40,14 @@ func formatDomainHostLines(records []config.LocalDomainHost) string {
 }
 
 func parseDomainHostLine(line string) (config.LocalDomainHost, error) {
+	line, off := cutOffToken(line)
 	r, err := parseDNSRecordLine(line)
 	if err != nil {
 		return config.LocalDomainHost{}, err
 	}
 	return config.LocalDomainHost{
-		Host: r.Name, Type: r.Type, Value: r.Value,
+		Disabled: off,
+		Host:     r.Name, Type: r.Type, Value: r.Value,
 		Target: r.Target, Port: r.Port, Priority: r.Priority, Weight: r.Weight,
 		NAPTROrder: r.NAPTROrder, NAPTRFlags: r.NAPTRFlags,
 		NAPTRService: r.NAPTRService, NAPTRRegexp: r.NAPTRRegexp,
@@ -220,4 +229,21 @@ func handleLocalDomainDeletePost(ref *configRef) http.HandlerFunc {
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config/domains", "back to the domains")
 	}
+}
+
+// cutOffToken removes the trailing "|off". A field of the record itself that reads "off" stays: the token only counts
+// beyond the fields the type needs.
+func cutOffToken(line string) (string, bool) {
+	parts := strings.Split(strings.TrimRight(line, "\r"), "|")
+	if !strings.EqualFold(strings.TrimSpace(parts[len(parts)-1]), offToken) {
+		return line, false
+	}
+	need := map[string]int{"MX": 4, "SRV": 6, "NAPTR": 8, "CAA": 5, "RAW": 4}[strings.ToUpper(strings.TrimSpace(parts[0]))]
+	if need == 0 {
+		need = 3
+	}
+	if len(parts) <= need {
+		return line, false
+	}
+	return strings.Join(parts[:len(parts)-1], "|"), true
 }

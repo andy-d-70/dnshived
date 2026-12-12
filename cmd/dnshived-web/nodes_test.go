@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1285,5 +1286,52 @@ func TestResolveAddrs_BareHostGetsConventionPort(t *testing.T) {
 	}
 	if got := resolveReplacementControlAddr(malformed, "192.0.2.51:9443"); got != malformed {
 		t.Errorf("resolveReplacementControlAddr(malformed) = %q, want it unchanged", got)
+	}
+}
+
+func TestReplaceStepErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want []string
+	}{
+		{"clean answer", `{"ok":true,"peers_updated":true}`, nil},
+		{"failed steps and warnings", `{"ok":true,"third_node_trusted_hosts_update_error":"unreachable","old_node_decommission_error":"","interface_warnings":["ens20 not seen"]}`,
+			[]string{"interface check: ens20 not seen", "third_node_trusted_hosts_update: unreachable"}},
+		{"not json", `oops`, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := replaceStepErrors([]byte(tt.body))
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("replaceStepErrors = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestListedByMajority(t *testing.T) {
+	const addr = "192.0.2.52:9443"
+	tests := []struct {
+		name     string
+		statuses map[string]nodeStatus
+		want     bool
+	}{
+		{"both survivors list it", map[string]nodeStatus{
+			"core-1": {Role: "core-1", PeersVisible: []string{addr, "192.0.2.26:9443"}},
+			"core-3": {Role: "core-3", PeersUnreachable: []string{addr}},
+		}, true},
+		{"only one of two", map[string]nodeStatus{
+			"core-1": {Role: "core-1", PeersVisible: []string{addr}},
+			"core-3": {Role: "core-3", PeersVisible: []string{"192.0.2.55:9443"}},
+		}, false},
+		{"no core answered", map[string]nodeStatus{"core-1": {}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := listedByMajority(tt.statuses, addr); got != tt.want {
+				t.Errorf("listedByMajority = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }

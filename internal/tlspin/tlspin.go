@@ -138,6 +138,7 @@ func verifyPeer(cs tls.ConnectionState) error {
 // a CA chain and hostname.
 func Config() *tls.Config {
 	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
 		InsecureSkipVerify: true,
 		VerifyConnection:   verifyPeer,
 		ClientSessionCache: tls.NewLRUClientSessionCache(64),

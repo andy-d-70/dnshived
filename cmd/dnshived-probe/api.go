@@ -69,6 +69,7 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 			"tls_port":          probeTLSPort,
 			"tls_fingerprint":   currentFingerprint(),
 			"plain_http":        cfg.plainHTTP(),
+			"cluster_nodes":     cfg.ClusterNodes,
 		})
 	})
 
@@ -285,7 +286,7 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 	} else {
 		log.Printf("[INIT] plain HTTP API is switched off (plain_http=false): only the TLS API on port %s answers", probeTLSPort)
 	}
-	tlsCfg := &tls.Config{GetCertificate: serveLiveCert, MinVersion: tls.VersionTLS12}
+	tlsCfg := &tls.Config{GetCertificate: serveLiveCert, MinVersion: tls.VersionTLS13}
 	go func() {
 		if err := http.Serve(tls.NewListener(tlsLn, tlsCfg), handler); err != nil {
 			log.Fatalf("dnshived-probe TLS API server: %v", err)

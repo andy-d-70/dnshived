@@ -4,8 +4,14 @@
 package dhcpcentralrender
 
 import (
+	"bufio"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dnshived/internal/config"
 )
@@ -245,14 +251,65 @@ func TestReservations_AggregatesAcrossScopesGlobalNoTag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RenderHostsFile: %v", err)
 	}
-	if !strings.Contains(out, "dhcp-host=aa:bb:cc:dd:ee:01,192.168.10.50,nas1") {
+	if !strings.Contains(out, "\naa:bb:cc:dd:ee:01,192.168.10.50,nas1\n") {
 		t.Errorf("missing office's reservation; got:\n%s", out)
 	}
-	// Reservations are global (dhcp-host has no tag: prefix) -- a MAC
-	// is already unambiguous across the whole network.
-	if strings.Contains(out, "dhcp-host=tag:") {
-		t.Error("dhcp-host lines must never be tag-scoped")
+	// A dhcp-hostsfile holds only values; reservations are global, a MAC is unambiguous across the network.
+	if strings.Contains(out, "dhcp-host=") || strings.Contains(out, "tag:") {
+		t.Errorf("hosts file lines must be bare and untagged; got:\n%s", out)
 	}
+}
+
+// dnsmasq itself has to accept the file: it skips a line it cannot read and only says so in its log.
+func TestRenderHostsFile_DnsmasqReadsEveryLine(t *testing.T) {
+	bin, err := exec.LookPath("dnsmasq")
+	if err != nil {
+		bin = "/usr/sbin/dnsmasq"
+		if _, err := os.Stat(bin); err != nil {
+			t.Skip("no dnsmasq here")
+		}
+	}
+	if os.Geteuid() != 0 {
+		t.Skip("dnsmasq needs root for its DHCP socket")
+	}
+	text, err := RenderHostsFile([]config.Reservation{
+		{MAC: "aa:bb:cc:dd:ee:01", IP: "127.0.0.101"},
+		{MAC: "aa:bb:cc:dd:ee:02", IP: "127.0.0.102", Hostname: "nas", ClientID: "01:aa:bb:cc:dd:ee:02"},
+		{MAC: "aa:bb:cc:dd:ee:03", IP: "127.0.0.103", Hostname: "cam", LeaseTime: "infinite"},
+		{MAC: "aa:bb:cc:dd:ee:04", IP: "127.0.0.104", LeaseTime: "2d"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	hosts := filepath.Join(dir, "hosts")
+	if err := os.WriteFile(hosts, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "-d", "--conf-file=/dev/null", "--user=root", "--port=0", "--interface=lo",
+		"--bind-interfaces", "--listen-address=127.0.0.78", "--dhcp-alternate-port=16767,16868",
+		"--dhcp-range=127.0.0.100,127.0.0.110", "--dhcp-hostsfile="+hosts, "--dhcp-leasefile="+filepath.Join(dir, "leases"))
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cancel(); _ = cmd.Wait() }()
+	var log strings.Builder
+	for sc := bufio.NewScanner(stderr); sc.Scan(); {
+		log.WriteString(sc.Text() + "\n")
+		if strings.Contains(sc.Text(), "bad ") {
+			t.Fatalf("dnsmasq refused a line: %s\nfile:\n%s", sc.Text(), text)
+		}
+		if strings.Contains(sc.Text(), "read "+hosts) {
+			return
+		}
+	}
+	t.Fatalf("dnsmasq never read the hosts file:\n%s", log.String())
 }
 
 func TestRender_NetmaskDerivedFromNonSlash24CIDR(t *testing.T) {
@@ -505,5 +562,86 @@ func TestScopeAnswer_MatchesWhatTheRendererWrites(t *testing.T) {
 	}
 	if _, ok := ScopeAnswer(cl, "nope"); ok {
 		t.Error("an unknown scope has no answer")
+	}
+}
+
+func TestPreamble_NoPingAndAuthoritativeByDefault(t *testing.T) {
+	outs := map[string]string{}
+	var err error
+	outs["RenderInitial"], err = RenderInitial("", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderInitial: %v", err)
+	}
+	outs["Render"], err = Render(testCluster(), "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	outs["RenderForParent"], err = RenderForParent(testCluster(), "ens19", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	for name, out := range outs {
+		for _, want := range []string{"\nno-ping\n", "\ndhcp-authoritative\n"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("%s: missing %q; got:\n%s", name, strings.TrimSpace(want), out)
+			}
+		}
+	}
+}
+
+func TestRender_ScopeThatOptsOutOfAuthoritativeTurnsItOff(t *testing.T) {
+	c := testCluster()
+	off, on := false, true
+	sc := c.Scopes["av-dante"]
+	sc.DHCPAuthoritative = &off
+	c.Scopes["av-dante"] = sc
+	sc = c.Scopes["office"]
+	sc.DHCPAuthoritative = &on
+	c.Scopes["office"] = sc
+
+	out, err := Render(c, "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("Render: %v", err)
+	}
+	if strings.Contains(out, "dhcp-authoritative") {
+		t.Errorf("a scope with dhcp_authoritative=false must keep the process non-authoritative; got:\n%s", out)
+	}
+	office, err := RenderForParent(c, "ens19", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	if !strings.Contains(office, "\ndhcp-authoritative\n") {
+		t.Errorf("the ens19 instance holds no opted-out scope and must stay authoritative; got:\n%s", office)
+	}
+	dante, err := RenderForParent(c, "ens20", "/var/lib/dnshived")
+	if err != nil {
+		t.Fatalf("RenderForParent: %v", err)
+	}
+	if strings.Contains(dante, "dhcp-authoritative") {
+		t.Errorf("the ens20 instance holds the opted-out scope; got:\n%s", dante)
+	}
+}
+
+func TestLeaseMax(t *testing.T) {
+	pool := func(start, end string) config.ScopeConfig {
+		return config.ScopeConfig{DHCPRange: [2]string{start, end}}
+	}
+	tests := []struct {
+		name   string
+		scopes map[string]config.ScopeConfig
+		want   int
+	}{
+		{"no scopes", nil, 1000},
+		{"small pool keeps dnsmasq's default", map[string]config.ScopeConfig{"a": pool("10.0.0.10", "10.0.0.20")}, 1000},
+		{"pools add up", map[string]config.ScopeConfig{"a": pool("10.0.0.1", "10.0.3.232"), "b": pool("10.1.0.1", "10.1.0.200")}, 1200},
+		{"bad range ignored", map[string]config.ScopeConfig{"a": pool("10.0.0.9", "10.0.0.1"), "b": pool("x", "")}, 1000},
+		{"huge range capped", map[string]config.ScopeConfig{"a": pool("0.0.0.1", "255.255.255.254")}, 1 << 20},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := leaseMax(config.Cluster{Scopes: tt.scopes}, nil); got != tt.want {
+				t.Errorf("leaseMax = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }

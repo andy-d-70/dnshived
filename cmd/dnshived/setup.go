@@ -354,7 +354,7 @@ func newBootstrapSetupData(hostname, controlPort string, state *builderState) bo
 	for i, name := range candidateNames {
 		candidates = append(candidates, networkCandidate{
 			Name:    name,
-			Label:   fmt.Sprintf("Trunk %d", i+1),
+			Label:   config.TrunkAlias(i + 1),
 			Checked: savedSet[name] || len(workers) == 0,
 		})
 	}
@@ -443,7 +443,7 @@ var bootstrapSetupTmpl = template.Must(template.New("bootstrap-setup").Parse(`<!
 {{if eq .CurrentStep 2}}
 <p class="step-label">Step 2 of 6</p>
 <h2>Network (Platform)</h2>
-<p class="hint">The management interface (the one this node is already reachable on — it answered the request that loaded this page) is pre-filled below — override it if this box actually manages the cluster through a different NIC. Worker trunks are the physical interfaces that will carry tagged VLANs for scopes (DHCP/DNS-served networks); interfaces with no IPv4 address of their own were auto-detected as candidates and are pre-checked, deselectable. Each one gets a stable, purely positional "Trunk N" identity (1-based, in the order checked/listed here) — the same identity every other node in this cluster will use to refer to the same logical trunk, even if its real interface name differs per node/OS.</p>
+<p class="hint">The management interface (the one this node is already reachable on — it answered the request that loaded this page) is pre-filled below — override it if this box actually manages the cluster through a different NIC. Worker trunks are the physical interfaces that will carry tagged VLANs for scopes (DHCP/DNS-served networks); interfaces with no IPv4 address of their own were auto-detected as candidates and are pre-checked, deselectable. The checked trunks are named trunk1, trunk2, ... in this order and the management interface is named mgmt: these are the names the whole cluster uses (in scopes and settings); every node maps them to its own interfaces, whatever its operating system calls them.</p>
 <form method="post" action="/setup/network">
 <label>Management interface: <input type="text" name="mgmt" value="{{.CurrentMgmt}}" placeholder="eth0" required></label><br>
 <p>Worker trunks (optional — needed only once you add scopes):</p>

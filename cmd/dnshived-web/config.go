@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
 	"dnshived/internal/discovery"
 	"dnshived/internal/webauth"
@@ -37,30 +38,38 @@ const newTokenSlots = 5
 // (field-for-field).
 type configPushPayload struct {
 	// Author names the admin who stages the change; the daemon records it per changed field.
-	Author                string                         `json:"author,omitempty"`
-	PSK                   string                         `json:"psk"`
-	TrustedHosts          []string                       `json:"trusted_hosts"`
-	TLSCert               string                         `json:"tls_cert"`
-	TLSKey                string                         `json:"tls_key"`
-	APITokens             []config.APIToken              `json:"api_tokens"`
-	LogLevel              string                         `json:"log_level"`
-	HelperSocket          string                         `json:"helper_socket"`
-	Platform              *config.Platform               `json:"platform"`
-	Scopes                map[string]config.ScopeConfig  `json:"scopes"`
-	ParkedScopes          *map[string]config.ScopeConfig `json:"parked_scopes,omitempty"`
-	ProbeIntervalMS       int                            `json:"probe_interval_ms"`
-	MgmtVIP               *config.MgmtVIPConfig          `json:"mgmt_vip"`
-	DefaultDNSChecks      []config.DNSCheck              `json:"default_dns_checks"`
-	GlobalDNSRecords      []config.DNSRecord             `json:"global_dns_records"`
-	LocalDomains          []config.LocalDomain           `json:"local_domains"`
-	ScopeDefaults         *config.ScopeDefaults          `json:"scope_defaults"`
-	DefaultDHCPOptions    []string                       `json:"default_dhcp_options"`
-	CoreDNSAddress        string                         `json:"core_dns_address"`
-	CoreDHCPAddress       string                         `json:"core_dhcp_address"`
-	CoreDNSQueryLogging   bool                           `json:"core_dns_query_logging"`
-	DNSRelayCacheSize     int                            `json:"dnsrelay_cache_size"`
-	DNSRelayCacheMaxBytes int                            `json:"dnsrelay_cache_max_bytes"`
-	SanityCheckDisabled   bool                           `json:"sanity_check_disabled"`
+	Author string `json:"author,omitempty"`
+	// Base is the cluster-wide part of the document this change was made on; a daemon with the configuration journal
+	// stages only the items that differ between Base and this payload. Commits do not carry it.
+	Base json.RawMessage `json:"base,omitempty"`
+	// OwnOnly asks a core to save only its own secret and identity fields of this change.
+	OwnOnly      bool                           `json:"own_only,omitempty"`
+	PSK          string                         `json:"psk"`
+	TrustedHosts []string                       `json:"trusted_hosts"`
+	TLSCert      string                         `json:"tls_cert"`
+	TLSKey       string                         `json:"tls_key"`
+	APITokens    []config.APIToken              `json:"api_tokens"`
+	LogLevel     string                         `json:"log_level"`
+	HelperSocket string                         `json:"helper_socket"`
+	Platform     *config.Platform               `json:"platform"`
+	Scopes       map[string]config.ScopeConfig  `json:"scopes"`
+	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes,omitempty"`
+	// ReachTargets left out keeps the daemon's list; a list, empty or not, replaces it.
+	ReachTargets          *[]string             `json:"reach_targets,omitempty"`
+	ProbeIntervalMS       int                   `json:"probe_interval_ms"`
+	MgmtVIP               *config.MgmtVIPConfig `json:"mgmt_vip"`
+	DefaultDNSChecks      []config.DNSCheck     `json:"default_dns_checks"`
+	GlobalDNSRecords      []config.DNSRecord    `json:"global_dns_records"`
+	LocalDomains          []config.LocalDomain  `json:"local_domains"`
+	ScopeDefaults         *config.ScopeDefaults `json:"scope_defaults"`
+	DefaultDHCPOptions    []string              `json:"default_dhcp_options"`
+	CoreDNSAddress        string                `json:"core_dns_address"`
+	CoreDHCPAddress       string                `json:"core_dhcp_address"`
+	CoreDNSQueryLogging   bool                  `json:"core_dns_query_logging"`
+	DNSRelayCacheSize     int                   `json:"dnsrelay_cache_size"`
+	DNSRelayCacheMaxBytes int                   `json:"dnsrelay_cache_max_bytes"`
+	ScopeStartBatch       int                   `json:"scope_start_batch"`
+	SanityCheckDisabled   bool                  `json:"sanity_check_disabled"`
 
 	// Access is the access list; left out, the daemon keeps what it has.
 	Access json.RawMessage `json:"access,omitempty"`
@@ -223,6 +232,7 @@ func handleConfigGet(ref *configRef) http.HandlerFunc {
 		data.OnboardTargets, data.ReplaceTargets = onboardAndReplaceTargets(allNodes, cfg.ProbeHosts)
 		data.Discovered = withoutMembers(fetchDiscoveredNodes(node), allNodes, cfg.ProbeHosts)
 		data.ThisVersion = version
+		data.ReachLine, data.ReachTip = reachSummary(fetchAllStatus(cfg, allNodes))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := configFormTmpl.Execute(w, data); err != nil {
 			log.Printf("[ERROR] render config form: %v", err)
@@ -435,6 +445,7 @@ func handleConfigPost(ref *configRef) http.HandlerFunc {
 		payload.BackupRetentionCount = current.BackupRetentionCount
 		payload.BackupPassword = current.BackupPassword
 		payload.BackupReplicateToPeers = current.BackupReplicateToPeers
+		keepUnshownClusterFields(&payload, current)
 
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config", "back to editor")
@@ -493,7 +504,8 @@ func handleScopesConfigPost(ref *configRef) http.HandlerFunc {
 				scopes[name] = sc
 			}
 		}
-		payload := clusterPushPayloadFrom(current)
+		payload := clusterPushPayloadNoBase(current)
+		payload.Base = replicatedBase(baseWithPageLoadRecords(current, r.PostForm, ""))
 		payload.Scopes = scopes
 
 		user, _ := userFromContext(r)
@@ -553,9 +565,14 @@ func handleDNSConfigPost(ref *configRef) http.HandlerFunc {
 			http.Error(w, "could not read current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		payload := clusterPushPayloadFrom(current)
+		payload := clusterPushPayloadNoBase(current)
+		payload.Base = replicatedBase(baseWithPageLoadRecords(current, r.PostForm, ""))
 		payload.Scopes = current.Scopes
 		payload.GlobalDNSRecords = globalRecords
+		if err := refuseNewWildcards(current.GlobalDNSRecords, globalRecords); err != nil {
+			http.Error(w, "bad input: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config/dns#dns", "back to DNS")
@@ -592,6 +609,8 @@ type configCheckResponse struct {
 	Warnings []string `json:"warnings"`
 	// RestartNeeded is the daemon's own answer.
 	RestartNeeded bool `json:"restart_needed"`
+	// Journal: the node staged into the shared pending list of the configuration journal.
+	Journal bool `json:"journal"`
 	// Error and Code are set when the daemon refuses a push outright (no quorum, stale base).
 	Error string `json:"error"`
 	Code  string `json:"code"`
@@ -670,6 +689,8 @@ const saveDoneMarkerHTML = `<span id="save-done" hidden></span>
 // pushConfigAndRenderResult is the shared concurrent push-to-every-node +
 // per-node audit entry + result-page rendering logic.
 func pushConfigAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, onFullSuccess func()) {
+	backLink = template.HTMLEscapeString(backLink)
+	payload.Base = nil
 	payload = withNextRevision(nodesIncludingSelf(cfg), payload)
 	if cfg.CoordinatorNode != nil {
 		pushConfigViaCoordinator(w, cfg, payload, user, backLink, backText, onFullSuccess)
@@ -882,7 +903,7 @@ func pushConfigDirectFanout(w http.ResponseWriter, cfg *WebConfig, payload confi
 			}
 		}
 
-		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td><td>%s</td></tr>\n", res.Node.Name, checkCell, reloadCell)
+		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td><td>%s</td></tr>\n", template.HTMLEscapeString(res.Node.Name), checkCell, reloadCell)
 	}
 	fmt.Fprintf(w, "</table>\n<p><a href=\"%s\">%s</a></p>\n", backLink, backText)
 }
@@ -1150,6 +1171,16 @@ func pushConfigViaCoordinator(w http.ResponseWriter, cfg *WebConfig, payload con
 
 // parseClusterConfigForm builds a configPushPayload from the CLUSTER
 // settings form's posted values.
+// keepUnshownClusterFields fills what the cluster settings page does not show with the staged values, and says
+// what the change was based on.
+func keepUnshownClusterFields(payload *configPushPayload, current config.Cluster) {
+	keep := clusterPushPayloadFrom(current)
+	payload.Access, payload.ParkedScopes, payload.Base = keep.Access, keep.ParkedScopes, keep.Base
+	if payload.ReachTargets == nil {
+		payload.ReachTargets = keep.ReachTargets
+	}
+}
+
 func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayload, error) {
 	f := r.PostForm
 	var platform *config.Platform
@@ -1173,10 +1204,12 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 
 	dnsRelayCacheSize, _ := strconv.Atoi(strings.TrimSpace(f.Get("dnsrelay_cache_size")))
 	dnsRelayCacheMaxBytes, _ := strconv.Atoi(strings.TrimSpace(f.Get("dnsrelay_cache_max_bytes")))
+	scopeStartBatch, _ := strconv.Atoi(strings.TrimSpace(f.Get("scope_start_batch")))
 
 	return configPushPayload{
 		PSK:                   f.Get("psk"),
 		TrustedHosts:          splitLines(f.Get("trusted_hosts")),
+		ReachTargets:          formReachTargets(f),
 		TLSCert:               f.Get("tls_cert"),
 		TLSKey:                f.Get("tls_key"),
 		LogLevel:              f.Get("log_level"),
@@ -1187,6 +1220,7 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 		CoreDNSQueryLogging:   f.Get("core_dns_query_logging") != "",
 		DNSRelayCacheSize:     dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: dnsRelayCacheMaxBytes,
+		ScopeStartBatch:       scopeStartBatch,
 		SanityCheckDisabled:   f.Get("sanity_check_disabled") != "",
 	}, nil
 }
@@ -1275,13 +1309,68 @@ func parentChoices(c config.Cluster) []string {
 // clusterPushPayloadFrom carries every cluster-wide field of an
 // already-loaded config.Cluster into a configPushPayload UNEDITED.
 func clusterPushPayloadFrom(c config.Cluster) configPushPayload {
+	p := clusterPushPayloadNoBase(c)
+	p.Base = replicatedBase(c)
+	return p
+}
+
+// clusterPushPayloadChange asks for next, a changed copy of read. The base must be what was read: with the changed
+// copy as its own base the journal sees no difference and stages nothing.
+func clusterPushPayloadChange(read, next config.Cluster) configPushPayload {
+	p := clusterPushPayloadNoBase(next)
+	p.Base = replicatedBase(read)
+	return p
+}
+
+// replicatedBase is the cluster-wide part of c as the configuration journal compares it; nil if it cannot be built.
+func replicatedBase(c config.Cluster) json.RawMessage {
+	t, err := cfgjournal.Replicated(&c)
+	if err != nil {
+		return nil
+	}
+	b, err := json.Marshal(t)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// baseWithPageLoadRecords is current with the DNS record lists replaced by the copies the form carried from when
+// the page was loaded (hidden orig_* fields), so a text box that holds a whole list counts only the lines the operator
+// changed, not the ones others changed in the meantime.
+func baseWithPageLoadRecords(current config.Cluster, form url.Values, scopeEdit string) config.Cluster {
+	base := current
+	if v, ok := form["orig_global_dns_records"]; ok {
+		if recs, err := parseDNSRecordLines(first(v)); err == nil {
+			base.GlobalDNSRecords = recs
+		}
+	}
+	scopes := make(map[string]config.ScopeConfig, len(current.Scopes))
+	for name, sc := range current.Scopes {
+		key := "orig_scope_dns_records_" + name
+		if name == scopeEdit {
+			key = "orig_dns_records"
+		}
+		if v, ok := form[key]; ok {
+			if recs, err := parseDNSRecordLines(first(v)); err == nil {
+				sc.DNSRecords = recs
+			}
+		}
+		scopes[name] = sc
+	}
+	base.Scopes = scopes
+	return base
+}
+
+func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 	access, _ := marshalAccess(c.Access)
 	parked := make(map[string]config.ScopeConfig, len(c.ParkedScopes))
 	for name, sc := range c.ParkedScopes {
 		parked[name] = sc
 	}
+	reach := append([]string{}, c.ReachTargets...)
 	return configPushPayload{
-		Access: access, ParkedScopes: &parked,
+		Access: access, ParkedScopes: &parked, ReachTargets: &reach,
 		PSK: c.PSK, TrustedHosts: c.TrustedHosts,
 		TLSCert: c.TLSCert, TLSKey: c.TLSKey, APITokens: c.APITokens,
 		LogLevel: c.LogLevel, HelperSocket: c.HelperSocket, Platform: c.Platform,
@@ -1293,6 +1382,7 @@ func clusterPushPayloadFrom(c config.Cluster) configPushPayload {
 		CoreDNSQueryLogging:   c.CoreDNSQueryLogging,
 		DNSRelayCacheSize:     c.DNSRelayCacheSize,
 		DNSRelayCacheMaxBytes: c.DNSRelayCacheMaxBytes,
+		ScopeStartBatch:       c.ScopeStartBatch,
 		SanityCheckDisabled:   c.SanityCheckDisabled,
 		BackupEnabled:         c.BackupEnabled, BackupIntervalHours: c.BackupIntervalHours,
 		BackupRetentionCount: c.BackupRetentionCount, BackupPassword: c.BackupPassword,
@@ -1657,6 +1747,9 @@ type clusterFormData struct {
 
 	// AllNodes backs the Cluster nodes section's rename/replace forms.
 	AllNodes []NodeConfig
+
+	// ReachLine and ReachTip are the cores' reachability-target readout under the reach_targets field.
+	ReachLine, ReachTip string
 
 	MissingRoles []string
 

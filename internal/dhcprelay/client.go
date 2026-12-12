@@ -6,6 +6,7 @@ package dhcprelay
 import (
 	"log"
 	"net"
+	"runtime/debug"
 	"time"
 )
 
@@ -20,8 +21,37 @@ func (r *Relay) handleClientRequests(ci *clientInterface) {
 			r.logThrottled(throttleKey{"client_read_error", ci.name}, "read from %s: %v", ci.name, err)
 			continue
 		}
-		r.handleClientRequest(ci, buf[:n], from)
+		func() {
+			defer r.recoverPacket(ci)
+			r.handleClientRequest(ci, buf[:n], from)
+		}()
 	}
+}
+
+func (r *Relay) clientAllows(ci *clientInterface, mac [6]byte, now time.Time) bool {
+	crate := int(r.clientRateLimit.Load())
+	if crate <= 0 {
+		return true
+	}
+	cburst := int(r.clientRateBurst.Load())
+	switch ci.clients.allow(now, mac, crate, cburst) {
+	case clientLimited:
+		r.metrics.requestsDropped.Add(1)
+		r.metrics.requestsClientLimit.Add(1)
+		ci.stats.drop(dropClientLimited)
+		if r.shouldLog(now, throttleKey{"client_rate_limit", ci.name}) {
+			log.Printf("[RELAY] [RATELIMIT] WARNING dropped DHCP request from client %s on %s: client rate limit exceeded (%d/s burst %d)",
+				net.HardwareAddr(mac[:]), ci.name, crate, cburst)
+		}
+		return false
+	case clientTableFull:
+		ci.stats.clientTableFull.Add(1)
+		if r.shouldLog(now, throttleKey{"client_table_full", ci.name}) {
+			log.Printf("[RELAY] [RATELIMIT] WARNING client table for %s full (%d per VLAN, %d relay-wide); request from %s not limited per client",
+				ci.name, maxTrackedClients, maxTrackedClientsTotal, net.HardwareAddr(mac[:]))
+		}
+	}
+	return true
 }
 
 func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *net.UDPAddr) {
@@ -29,20 +59,10 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	ci.stats.requestsSeen.Add(1)
 	now := time.Now()
 	if !r.gates.allows(ci.gate, now) {
+		r.watchRequest(ci, packet, now)
 		r.metrics.requestsDropped.Add(1)
 		r.metrics.gateClosedRequests.Add(1)
 		ci.stats.drop(dropGateClosed)
-		return
-	}
-
-	rate, burst := int(ci.rateLimit.Load()), int(ci.rateBurst.Load())
-	if !ci.limiter.allow(now, rate, burst) {
-		r.metrics.requestsDropped.Add(1)
-		r.metrics.requestsRateLimited.Add(1)
-		ci.stats.drop(dropRateLimited)
-		if r.shouldLog(now, throttleKey{"rate_limit", ci.name}) {
-			log.Printf("[RELAY] [RATELIMIT] dropped DHCP request from %s on %s: rate limit exceeded (%d/s burst %d)", from, ci.name, rate, burst)
-		}
 		return
 	}
 
@@ -76,6 +96,29 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 		return
 	}
 
+	r.recordFlood(ci, packet, now)
+
+	// The client's own limit comes first, so one device cannot use up the VLAN's allowance.
+	if !r.clientAllows(ci, extractCHAddr(packet), now) {
+		return
+	}
+
+	rate, burst := int(ci.rateLimit.Load()), int(ci.rateBurst.Load())
+	if !ci.limiter.allow(now, rate, burst) {
+		r.metrics.requestsDropped.Add(1)
+		r.metrics.requestsRateLimited.Add(1)
+		ci.stats.drop(dropRateLimited)
+		if r.shouldLog(now, throttleKey{"rate_limit", ci.name}) {
+			log.Printf("[RELAY] [RATELIMIT] dropped DHCP request from %s on %s: rate limit exceeded (%d/s burst %d)", from, ci.name, rate, burst)
+		}
+		return
+	}
+
+	if r.serveLocally(ci, packet, now) {
+		return
+	}
+	shadowed := r.shadowDecode(ci, packet)
+
 	hops := packet[bootpHopsOffset]
 	if hops >= maxHops {
 		r.metrics.requestsDropped.Add(1)
@@ -95,29 +138,6 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 		return
 	}
 
-	if crate := int(r.clientRateLimit.Load()); crate > 0 {
-		cburst := int(r.clientRateBurst.Load())
-		switch ci.clients.allow(now, key.chaddr, crate, cburst) {
-		case clientLimited:
-			r.metrics.requestsDropped.Add(1)
-			r.metrics.requestsClientLimit.Add(1)
-			ci.stats.drop(dropClientLimited)
-			if r.shouldLog(now, throttleKey{"client_rate_limit", ci.name}) {
-				mac := key.chaddr
-				log.Printf("[RELAY] [RATELIMIT] WARNING dropped DHCP request from client %s on %s: client rate limit exceeded (%d/s burst %d)",
-					net.HardwareAddr(mac[:]), ci.name, crate, cburst)
-			}
-			return
-		case clientTableFull:
-			ci.stats.clientTableFull.Add(1)
-			if r.shouldLog(now, throttleKey{"client_table_full", ci.name}) {
-				mac := key.chaddr
-				log.Printf("[RELAY] [RATELIMIT] WARNING client table for %s full (%d per VLAN, %d relay-wide); request from %s not limited per client",
-					ci.name, maxTrackedClients, maxTrackedClientsTotal, net.HardwareAddr(mac[:]))
-			}
-		}
-	}
-
 	switch r.pending.addAt(key, now, &ci.pending, int(r.pendingPerVLAN.Load())) {
 	case addGlobalFull:
 		r.metrics.requestsDropped.Add(1)
@@ -134,7 +154,9 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 		return
 	}
 
+	r.shadowRequest(ci, shadowed, now)
 	if _, err := r.serverConn.Load().WriteToUDP(packet, ci.serverAddr); err != nil {
+		r.shadowCancel(ci, shadowed)
 		r.pending.delete(key)
 		r.metrics.requestsDropped.Add(1)
 		ci.stats.drop(dropUpstreamWrite)
@@ -143,4 +165,12 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	}
 	r.metrics.requestsForwarded.Add(1)
 	ci.stats.requestsForwarded.Add(1)
+}
+
+// recoverPacket keeps one bad packet from ending DHCP on every VLAN.
+func (r *Relay) recoverPacket(ci *clientInterface) {
+	if p := recover(); p != nil {
+		r.metrics.requestsDropped.Add(1)
+		r.logThrottled(throttleKey{"packet_panic", ci.name}, "WARNING packet on %s dropped after a fault: %v\n%s", ci.name, p, debug.Stack())
+	}
 }

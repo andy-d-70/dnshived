@@ -3,18 +3,17 @@
 
 package main
 
-// overviewRasterScriptHTML lets the Overview be arranged on a 12 column grid:
-// every card carries data-w, can be moved and resized in whole grid cells, and
-// can be shown or hidden. The arrangement is kept per browser in localStorage
-// ("dnshived-overview"). Below 1181 px the page keeps its stacked layout and
-// ignores the arrangement. Elements are built with the DOM API only.
-const overviewRasterScriptHTML = `
-<style>
+// overviewRasterStyle goes into the page head: at the end of a large page the Arrange button showed unstyled first.
+const overviewRasterStyle = `<style>
 .ov-h1{display:flex;align-items:center;gap:1rem}
 .ov-h1 .ov-arrange{margin-left:auto;font-size:var(--fs-sm);font-weight:400;min-height:0;padding:.2rem .7rem}
+@media (min-width:1181px){.card-grid:not(.ov-on){padding:.45rem .45rem 0;grid-template-rows:20.1rem 23.1rem 20.55rem}}
 .card-grid.ov-on{grid-template-columns:repeat(12,minmax(0,1fr));grid-template-rows:none;grid-auto-rows:1.5rem;gap:0}
 .card-grid.ov-on>.card{margin:.45rem;height:auto;position:relative}
-.card-grid.ov-on>.card[hidden]{display:none}
+.card-grid.ov-on>.card[hidden]{display:none!important}
+.telemetry{font-variant-numeric:tabular-nums}
+.telemetry th,.telemetry td{white-space:nowrap;text-align:right;padding-left:.2rem;padding-right:.35rem}
+.telemetry th:first-child,.telemetry td:first-child{text-align:left}
 .card-grid.ov-on>.card-wide{display:flex;flex-direction:column}
 .card-grid.ov-on>.card-wide .scrollbox{flex:1;height:auto;max-height:none;min-height:0}
 .ov-edit>.card{outline:2px dashed var(--accent);outline-offset:-2px}
@@ -32,11 +31,18 @@ const overviewRasterScriptHTML = `
 .ov-menu button:disabled{opacity:.4;cursor:default}
 .ov-menu .ov-add{display:block;width:calc(100% - .6rem);margin:.1rem .3rem;text-align:left;padding:.25rem .5rem;border-color:transparent}
 .ov-menu .ov-wide{display:block;width:calc(100% - .6rem);margin:.35rem .3rem .1rem;padding:.3rem .5rem}
-</style>
+</style>`
+
+// overviewRasterScriptHTML lets the Overview be arranged on a 12 column grid:
+// every card carries data-w, can be moved and resized in whole grid cells, and
+// can be shown or hidden. The arrangement is kept per browser in localStorage
+// ("dnshived-overview"). Below 1181 px the page keeps its stacked layout and
+// ignores the arrangement. Elements are built with the DOM API only.
+const overviewRasterScriptHTML = `
 <script>
 (function(){
 var IDS=['nodes','scopes','probes','attn','paths','health','events'];
-var LABELS={nodes:'Cluster nodes',scopes:'Scopes',probes:'Probes',attn:'Needs attention',paths:'Cluster paths',health:'Health checks',events:'Recent events'};
+var LABELS={nodes:'Cluster nodes',scopes:'Scopes',probes:'Probes',attn:'Needs attention',paths:'Telemetry',health:'Health checks',events:'Recent events'};
 var DEF={nodes:{x:0,y:0,w:4,h:14},scopes:{x:4,y:0,w:4,h:14},probes:{x:8,y:0,w:4,h:14},attn:{x:0,y:14,w:4,h:16},paths:{x:4,y:14,w:4,h:16},health:{x:8,y:14,w:4,h:16},events:{x:0,y:30,w:12,h:14}};
 var COLS=12,MINW=2,MINH=4,MAXH=60,KEY='dnshived-overview',MIN_WIDTH=1181;
 function def(){var l={};IDS.forEach(function(i){l[i]={x:DEF[i].x,y:DEF[i].y,w:DEF[i].w,h:DEF[i].h}});return {l:l,off:[]};}
@@ -46,7 +52,7 @@ function validate(c){
   if(!c||typeof c!=='object') return out;
   if(c.l&&typeof c.l==='object') IDS.forEach(function(i){
     var r=c.l[i]; if(!r||!int(r.x)||!int(r.y)||!int(r.w)||!int(r.h)) return;
-    if(r.w<MINW||r.w>COLS||r.x<0||r.x+r.w>COLS||r.y<0||r.y>200||r.h<MINH||r.h>MAXH) return;
+    if(r.w<MINW||r.w>COLS||r.x<0||r.x+r.w>COLS||r.y<0||r.y>=200||r.h<MINH||r.h>MAXH) return;
     out.l[i]={x:r.x,y:r.y,w:r.w,h:r.h};
   });
   if(Array.isArray(c.off)) out.off=c.off.filter(function(i,k,a){return IDS.indexOf(i)>=0&&a.indexOf(i)===k;});
@@ -71,7 +77,17 @@ function resolve(l,off,first){
   IDS.forEach(function(i){ if(!out[i]) out[i]=l[i]; });
   return out;
 }
-window.dnshivedOverview={validate:validate,resolve:resolve,IDS:IDS,def:def};
+// place says where a hidden widget comes back: its default place if free, else below everything shown.
+function place(l,off,id){
+  var shown=resolve(l,off,null),d=DEF[id],r={x:d.x,y:d.y,w:d.w,h:d.h},bottom=0,taken=false;
+  IDS.forEach(function(i){
+    if(i===id||off.indexOf(i)>=0) return;
+    var q=shown[i]; if(hit(r,q)) taken=true; bottom=Math.max(bottom,q.y+q.h);
+  });
+  if(taken) r.y=bottom;
+  return r;
+}
+window.dnshivedOverview={validate:validate,resolve:resolve,place:place,IDS:IDS,def:def};
 var g=document.querySelector('.card-grid');
 if(!g||typeof document.createElement!=='function') return;
 
@@ -157,7 +173,7 @@ function fillMenu(){
   IDS.forEach(function(id){
     var shown=cfg.off.indexOf(id)<0;
     var b=btn((shown?'✓ ':'+ ')+LABELS[id],shown?LABELS[id]+' is on the overview already':'Show '+LABELS[id],shown,function(){
-      cfg.off.splice(cfg.off.indexOf(id),1); cfg.l[id]={x:0,y:200,w:DEF[id].w,h:DEF[id].h}; cfg.l=resolve(cfg.l,cfg.off,id); save(); apply();
+      cfg.l[id]=place(cfg.l,cfg.off,id); cfg.off.splice(cfg.off.indexOf(id),1); cfg.l=resolve(cfg.l,cfg.off,id); save(); apply();
     });
     b.className='ov-add'; menu.appendChild(b);
   });
@@ -182,6 +198,7 @@ if(ab) ab.addEventListener('click',function(){
 });
 window.addEventListener('resize',function(){ if(menu&&!raster()) closeMenu(); else apply(); });
 document.addEventListener('dnshived-pager',fitEvents);
+document.addEventListener('DOMContentLoaded',fitEvents);
 window.addEventListener('storage',function(e){ if(e.key===KEY){ cfg=load(); apply(); } });
 apply();
 })();

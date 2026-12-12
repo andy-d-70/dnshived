@@ -17,14 +17,17 @@ const maxProbe = 1 << 16
 
 // usage is what the cluster and the candidates already take.
 type usage struct {
-	names    map[string]bool
-	vlans    map[string]map[int]bool
-	vrrp     map[int]bool
-	networks []netip.Prefix
+	names map[string]bool
+	vlans map[string]map[int]bool
+	vrrp  map[int]bool
+	// vrrpOnVLAN holds the VRRP IDs used per VLAN ID (0 = untagged); an ID only has to be unique there.
+	vrrpOnVLAN map[int]map[int]bool
+	mgmtVRRP   int
+	networks   []netip.Prefix
 }
 
 func newUsage(ctx Context, all []peer) *usage {
-	u := &usage{names: map[string]bool{}, vlans: map[string]map[int]bool{}, vrrp: map[int]bool{}}
+	u := &usage{names: map[string]bool{}, vlans: map[string]map[int]bool{}, vrrp: map[int]bool{}, vrrpOnVLAN: map[int]map[int]bool{}, mgmtVRRP: ctx.MgmtVRRPID}
 	for _, p := range all {
 		u.names[p.name] = true
 		if u.vlans[p.sc.Parent] == nil {
@@ -32,6 +35,10 @@ func newUsage(ctx Context, all []peer) *usage {
 		}
 		u.vlans[p.sc.Parent][p.sc.VLANID] = true
 		u.vrrp[p.sc.VRRPID] = true
+		if u.vrrpOnVLAN[p.sc.VLANID] == nil {
+			u.vrrpOnVLAN[p.sc.VLANID] = map[int]bool{}
+		}
+		u.vrrpOnVLAN[p.sc.VLANID][p.sc.VRRPID] = true
 		if v := parseVIP(p.sc.VIP); v.ok {
 			u.networks = append(u.networks, v.subnet)
 		}
@@ -106,8 +113,23 @@ func (u *usage) vlanFixes(parent string, current int, skip Fix) []Fix {
 	return []Fix{skip}
 }
 
-func (u *usage) vrrpFixes(current int, skip Fix) []Fix {
+// freeVRRP prefers an ID free in the whole cluster and falls back to one free on vlan.
+func (u *usage) freeVRRP(current, vlan int) (int, bool) {
 	if id, ok := NextFreeVRRPID(u.vrrp, current); ok {
+		return id, true
+	}
+	used := map[int]bool{}
+	for id := range u.vrrpOnVLAN[vlan] {
+		used[id] = true
+	}
+	if u.mgmtVRRP != 0 {
+		used[u.mgmtVRRP] = true
+	}
+	return NextFreeVRRPID(used, current)
+}
+
+func (u *usage) vrrpFixes(current, vlan int, skip Fix) []Fix {
+	if id, ok := u.freeVRRP(current, vlan); ok {
 		return []Fix{{Kind: FixVRRPID, Label: fmt.Sprintf("use VRRP ID %d", id), VRRPID: id}, skip}
 	}
 	return []Fix{skip}
@@ -122,7 +144,7 @@ func (u *usage) networkFixes(current netip.Prefix, sc config.ScopeConfig, skip F
 	}
 	fixes := []Fix{{Kind: FixNetwork, Label: "move it to " + n.String(), Network: n.String()}}
 	vlan, vok := NextFreeVLAN(u.vlans[sc.Parent], sc.VLANID)
-	vrrp, rok := NextFreeVRRPID(u.vrrp, sc.VRRPID)
+	vrrp, rok := u.freeVRRP(sc.VRRPID, vlan)
 	if vok && rok {
 		fixes = append(fixes, Fix{Kind: FixNetwork, Label: fmt.Sprintf("move it to %s with VLAN %d and VRRP ID %d", n, vlan, vrrp),
 			Network: n.String(), VLANID: vlan, VRRPID: vrrp, Parent: sc.Parent})

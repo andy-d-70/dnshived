@@ -587,3 +587,21 @@ func TestHandleConfig_DHCPAffectingFailedLegNeverWaitsButStillProceeds(t *testin
 		t.Errorf("log = %v, want the second (reachable) peer still relayed to despite the first failing", log)
 	}
 }
+
+func TestSignedBeforeStart(t *testing.T) {
+	const started = 1_000_000
+	cases := []struct {
+		name    string
+		now, ts int64
+		want    bool
+	}{
+		{"signed before, just after start", started + 10, started - 5, true},
+		{"signed after start", started + 10, started + 1, false},
+		{"signed before, nonce window over", started + nonceMaxAge, started - 5, false},
+	}
+	for _, c := range cases {
+		if got := signedBeforeStart(c.now, c.ts, started); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+}

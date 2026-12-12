@@ -17,6 +17,24 @@ const (
 	ClassError   = "Error"
 )
 
+// Levels say how a message looks: an alarm, a warning, or everything fine.
+const (
+	LevelOK    = "ok"
+	LevelWarn  = "warn"
+	LevelAlarm = "alarm"
+)
+
+// LevelOf is the level of an impact.
+func LevelOf(i Impact) string {
+	switch i {
+	case ClusterAtRisk, NodeLost, ServiceDegraded:
+		return LevelAlarm
+	case Warning:
+		return LevelWarn
+	}
+	return LevelOK
+}
+
 // Fact is one labelled value; Link, when set, makes the value a link.
 type Fact struct {
 	Label, Value, Link string
@@ -33,6 +51,7 @@ type Detail struct {
 // the details of an alert come below a separator.
 type Message struct {
 	Class    string
+	Level    string
 	Cluster  string
 	At       time.Time
 	Title    string

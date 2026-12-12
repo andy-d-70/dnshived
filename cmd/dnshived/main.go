@@ -5,7 +5,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -26,16 +28,19 @@ import (
 	"time"
 
 	"dnshived/internal/activation"
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/agent"
 	"dnshived/internal/arbiter"
 	"dnshived/internal/auditlog"
 	"dnshived/internal/auth"
 	"dnshived/internal/backup"
+	"dnshived/internal/cfgjournal"
 	"dnshived/internal/cliguard"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
 	"dnshived/internal/coordplane"
 	"dnshived/internal/daemonstatus"
+	"dnshived/internal/datastore"
 	"dnshived/internal/desired"
 	"dnshived/internal/dhcpcentralrender"
 	"dnshived/internal/dhcplease"
@@ -43,6 +48,7 @@ import (
 	"dnshived/internal/discovery"
 	"dnshived/internal/dnscentralrender"
 	"dnshived/internal/dnsmasqlog"
+	"dnshived/internal/dnsrelayrender"
 	"dnshived/internal/eventlog"
 	"dnshived/internal/fencing"
 	"dnshived/internal/fsm"
@@ -53,6 +59,7 @@ import (
 	"dnshived/internal/lease"
 	"dnshived/internal/leasesync"
 	"dnshived/internal/loglevel"
+	"dnshived/internal/reachtargets"
 	"dnshived/internal/relaygate"
 	"dnshived/internal/state"
 	"dnshived/internal/sysinfo"
@@ -140,6 +147,12 @@ func driftActionText(f agent.PlaneHealth) string {
 	}
 	if f.What == "lease_db_conflict" {
 		return "report only, never auto-resolved"
+	}
+	if f.What == "neighbour_table" {
+		return "report only: raise net.ipv4.neigh.default.gc_thresh3 on this host"
+	}
+	if f.What == "trunk_missing" {
+		return "report only: map the name to this core's interface"
 	}
 	if f.What == "trunk_link_down" {
 		return "every scope on this trunk force-closed until carrier returns"
@@ -231,7 +244,7 @@ func main() {
 	config.LocalName = ifname.Resolve
 	setBeaconLinkUp(defaultHelperSocket)
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, err := datastore.Load(*cfgPath)
 	if err != nil {
 		if *checkConfig {
 			fmt.Printf("✖ Config invalid: %v\n", err)
@@ -253,6 +266,16 @@ func main() {
 	}
 	go loglevel.Summarize(context.Background())
 	currentConfig.Store(cfg)
+	if dnsStoreEnabled() {
+		dnsrelayrender.TableFile = filepath.Join(dataDir(cfg), "dnstable.bin")
+		if dnsFeedEnabled() {
+			dnsrelayrender.FeedSocket = filepath.Join(dataDir(cfg), "dnsfeed.sock")
+		}
+	} else if dnsFilesEnabled() {
+		dnsrelayrender.TableFile = filepath.Join(dataDir(cfg), fileTableName)
+	} else {
+		dnsrelayrender.RetiredTableFiles = []string{filepath.Join(dataDir(cfg), "dnstable.bin"), filepath.Join(dataDir(cfg), fileTableName)}
+	}
 	labprofile.Start(func() string { return dataDir(currentConfig.Load()) })
 	outage.rules.active.Store(cfg.OutageRulesActive)
 	accessGate.active.Store(cfg.AccessListActive)
@@ -288,6 +311,7 @@ func main() {
 	}
 
 	cliguard.CheckUser("dnshived", cliguard.Daemon, serviceUser)
+	applyMemoryLimit()
 
 	daemonLock, err = acquireInstanceLock(filepath.Join(dataDir(cfg), "daemon.lock"))
 	if errors.Is(err, errInstanceRunning) {
@@ -349,7 +373,7 @@ func main() {
 
 	if cfg.LegacyDryRun {
 		loglevel.Warnf("[CONFIG:WARN] dry_run no longer exists — removing it from %s. This node SERVES real DHCP/DNS.", *cfgPath)
-		if err := config.Save(*cfgPath, cfg); err != nil {
+		if err := datastore.Save(*cfgPath, cfg); err != nil {
 			loglevel.Warnf("[CONFIG:ERROR] remove dry_run from %s: %v", *cfgPath, err)
 		}
 	}
@@ -364,6 +388,11 @@ func main() {
 
 	engine := desired.New(self.Generation, scopeDefs, 60*time.Second, 0)
 	engine.SetTrunkGraceRange(10*time.Second, 55*time.Second)
+	// A scope waiting for its start batch is unserved on purpose: do not report its owner as dropped.
+	engine.SetExpectedUnserved(func(scope string) bool {
+		a := accessAgent.Load()
+		return a != nil && a.StartExpected(scope)
+	})
 	leaseMgr := lease.NewManager(cfg.Role, lease.DefaultTTL)
 
 	watermark, err := fencing.NewWatermark(dataDir(cfg))
@@ -373,9 +402,16 @@ func main() {
 	loglevel.Infof("[FENCING:INIT] watermark loaded: %s", watermark.Current())
 
 	ag := agent.New(cfg.Role, self.NodeID, self.Incarnation, cfg.PSK, dataDir(cfg), cfg.Scopes, observer)
+	persistStoppers = append(persistStoppers, observer.StopPersisting, ag.StopPersisting)
 	// The relay gate is used whenever the relay's socket exists on this node (checked on every authorize, so a
 	// relay that starts later is picked up).
 	ag.SetRelayGate(&relaygate.Client{Path: relaygate.DefaultPath})
+	startFeatures()
+	reach := reachtargets.New(addrprobe.ICMP)
+	reach.SetTargets(cfg.ReachTargets)
+	reachMon.Store(reach)
+	go reach.Run(context.Background())
+	ag.SetReachTargets(reach)
 	ag.SetTLS(cfg.TLSEnabled())
 	ag.SetGlobalDNSRecords(cfg.GlobalDNSRecords)
 	ag.SetLocalDomains(cfg.LocalDomains)
@@ -390,6 +426,7 @@ func main() {
 	ag.SetCoreDNSQueryLogging(cfg.CoreDNSQueryLogging)
 	ag.SetDNSRelayCacheSize(cfg.DNSRelayCacheSize)
 	ag.SetDNSRelayCacheMaxBytes(cfg.DNSRelayCacheMaxBytes)
+	ag.SetScopeStartBatch(cfg.ScopeStartBatch)
 	accessAgent.Store(ag)
 	applyAccessToAgent(ag, cfg)
 	ag.SetSanityCheckDisabled(cfg.SanityCheckDisabled)
@@ -496,6 +533,10 @@ func main() {
 		lastHoldKey: "false/false",
 	}
 	go func() {
+		// The first pass runs as soon as the peers were probed once, not a full tick later: after a restart this core
+		// can rejoin and reopen its scopes about 5 s sooner.
+		waitObservedOnce(observer.ObservedOnce, 5*time.Second, 100*time.Millisecond)
+		rl.once("start")
 		ticker := time.NewTicker(lease.DefaultRenewInterval)
 		defer ticker.Stop()
 		// eventDebounce guards only the event-triggered path against a rapidly
@@ -716,6 +757,7 @@ func main() {
 		arbiterMgr.SetTrustedHosts(trustedHostsWithFallback)
 		arbiterMgr.SetNodeID(self.NodeID)
 		arbiterMgr.AddRoutes(mux)
+		persistStoppers = append(persistStoppers, arbiterMgr.StopPersisting)
 	}
 
 	var leaseSyncHandler *leasesync.Handler
@@ -814,10 +856,10 @@ func main() {
 				if err := json.Unmarshal(document, &upd); err != nil {
 					return http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()}, "", false
 				}
-				before, beforeErr := config.Load(*cfgPath)
+				before, beforeErr := datastore.Load(*cfgPath)
 				status, body = applyConfigUpdate(*cfgPath, upd, ag, engine, authMw)
 				if status == http.StatusOK {
-					if fresh, err := config.Load(*cfgPath); err == nil {
+					if fresh, err := datastore.Load(*cfgPath); err == nil {
 						checksum = fresh.ConfigDocumentHash()
 						if beforeErr == nil {
 							dhcpAffecting = dhcpConfigChanged(before, fresh)
@@ -870,6 +912,8 @@ func main() {
 			"paths":             observer.FallbackStatuses(),
 			"topology":          ag.TopoSightings(),
 			"topology_trunks":   ag.TopoBeaconTrunks(),
+			"trunk_filters":     ag.TopoTrunkFilters(),
+			"store_problems":    storeProblems(time.Now()),
 			"scope_paths":       ag.ScopeBeaconSnapshot(),
 			"scopes_hash":       scopesHash,
 			"config_hash":       configHash,
@@ -877,12 +921,18 @@ func main() {
 			"config_revision":   fresh.ConfigRevision,
 			"membership_epoch":  fresh.MembershipEpoch,
 			"outage_rules":      outageStatus(),
+			"config_journal":    cfgJournalStatus(),
+			"lease_store":       leaseStoreStatus(),
 			"configured_scopes": configuredScopes,
 			"iot_scopes":        iotScopes,
 			"disabled_scopes":   disabledScopes,
-			"plane_warnings":    planeWarnings.strings(),
+			"plane_warnings":    append(planeWarnings.strings(), ag.RefusedConfigs()...),
 			"mgmt_vip_state":    ag.CachedMgmtVIPState(),
 			"holds_mgmt_vip":    ag.CachedMgmtVIPState() == "MASTER",
+			"decommissioning":   decommissioning.Load(),
+			"reach_targets":     reachStatus(),
+			"os":                osName(),
+			"features":          featuresOf(fresh),
 		}
 	}
 	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
@@ -1069,6 +1119,14 @@ func main() {
 		writeJSON(w, http.StatusOK, map[string]interface{}{"lines": lines})
 	})
 
+	cutoverRelay := &relaygate.Client{Path: relaygate.DefaultPath}
+	mux.HandleFunc("GET /api/v1/dhcp/cutover/{scope}", cutoverHandler(ag, observer, cutoverRelay))
+	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
+	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
+	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }
+	pskChangeGuard = func() activation.Result { return evaluateActivation(observer, activation.DatabaseKeyVersion) }
+	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
+
 	mux.HandleFunc("GET /api/v1/leases/{scope}", func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
 		cfg := currentConfig.Load()
@@ -1077,8 +1135,7 @@ func main() {
 			writeJSON(w, http.StatusOK, map[string]interface{}{"leases": []dhcplease.Lease{}})
 			return
 		}
-		path := filepath.Join(dataDir(cfg), dhcpcentralrender.CoreDHCPLeaseFileName)
-		all, err := dhcplease.ParseFile(path)
+		all, err := currentLeases(cfg, time.Now())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -1102,12 +1159,23 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mac and ip are both required"})
 			return
 		}
-		if err := ag.ReleaseLease(r.PathValue("scope"), mac, ip); err != nil {
+		err := ag.ReleaseLease(r.PathValue("scope"), mac, ip)
+		if rt := leaseStore.Load(); rt != nil {
+			released, serr := rt.releaseStoreLease(r.PathValue("scope"), mac, ip, time.Now())
+			if released {
+				err = nil
+			} else if serr != nil && err == nil {
+				err = serr
+			}
+		}
+		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"released": true})
 	}))
+
+	mux.HandleFunc("POST /api/v1/leases/{scope}/ping", authMw.RequireAdmin(leasePingHandler()))
 
 	// System stats — load average, memory, uptime from /proc.
 	mux.HandleFunc("/api/v1/system", func(w http.ResponseWriter, r *http.Request) {
@@ -1206,36 +1274,8 @@ func main() {
 	mux.HandleFunc("GET /api/v1/config", authMw.RequireAdmin(configGetHandler(func() string { return *cfgPath }, &configResponses)))
 	mux.HandleFunc("GET /api/v1/config/stamp", authMw.RequireAdmin(configStampHandler(func() string { return *cfgPath }, func() string { return dataDir(currentConfig.Load()) })))
 
-	mux.HandleFunc("GET /api/v1/probe-config", authMw.RequireProbeOrReadonly(func(w http.ResponseWriter, r *http.Request) {
-		current, err := loadConfigShared(*cfgPath)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()})
-			return
-		}
-		scopes := make(map[string]interface{}, len(current.Scopes))
-		for name, sc := range current.Scopes {
-			scopes[name] = map[string]interface{}{
-				"parent":           sc.Parent,
-				"vlan_id":          sc.VLANID,
-				"vip":              sc.VIP,
-				"node_ip":          sc.NodeIP,
-				"gateway":          sc.Gateway,
-				"dhcp_range":       sc.DHCPRange,
-				"preferred_worker": sc.PreferredWorker,
-				"dns_records":      sc.DNSRecords,
-				"probe_disabled":   sc.ProbeDisabled,
-			}
-		}
-		clusterHasUpstream := current.ScopeDefaults != nil && len(current.ScopeDefaults.Upstream) > 0
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"node_id":              self.NodeID,
-			"role":                 self.Role,
-			"scopes":               scopes,
-			"incarnation":          self.Incarnation,
-			"default_dns_checks":   current.EffectiveDefaultDNSChecks(),
-			"cluster_has_upstream": clusterHasUpstream,
-		})
-	}))
+	mux.HandleFunc("GET /api/v1/probe-config", authMw.RequireProbeOrReadonly(probeConfigHandler(func() string { return *cfgPath }, self,
+		func(c *config.Cluster) []probeConfigNode { return liveCoreNodes(c, observer.Snapshot()) })))
 
 	// POST /api/v1/config — the web UI's write path.
 	mux.HandleFunc("POST /api/v1/config", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -1254,7 +1294,14 @@ func main() {
 		writeJSON(w, status, body)
 	}))
 
-	mux.HandleFunc("GET /api/v1/candidate", authMw.RequireAdmin(candidateGetHandler(func() string { return dataDir(currentConfig.Load()) }, &candidateResponses)))
+	legacyCandidateGet := candidateGetHandler(func() string { return dataDir(currentConfig.Load()) }, &candidateResponses)
+	mux.HandleFunc("GET /api/v1/candidate", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		if j := cfgJournal.Load(); j != nil {
+			j.handleCandidateGet(func() string { return dataDir(currentConfig.Load()) })(w, r)
+			return
+		}
+		legacyCandidateGet(w, r)
+	}))
 	mux.HandleFunc("POST /api/v1/candidate", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		var upd configUpdate
 		if err := json.NewDecoder(r.Body).Decode(&upd); err != nil {
@@ -1264,7 +1311,50 @@ func main() {
 		status, body := applyCandidateUpdate(dataDir(currentConfig.Load()), *cfgPath, upd)
 		writeJSON(w, status, body)
 	}))
+	mux.HandleFunc("GET /api/v1/journal/docs/{name}", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "the configuration journal is off on this core"})
+			return
+		}
+		j.handleDocGet(w, r)
+	}))
+	mux.HandleFunc("POST /api/v1/journal/docs/{name}/changes", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "the configuration journal is off on this core"})
+			return
+		}
+		j.handleDocChange(w, r)
+	}))
+	mux.HandleFunc("POST /api/v1/pending/stage", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "the configuration journal is off on this core"})
+			return
+		}
+		j.handlePendingStage(func() string { return dataDir(currentConfig.Load()) })(w, r)
+	}))
+	mux.HandleFunc("POST /api/v1/pending/commit", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "the configuration journal is off on this core"})
+			return
+		}
+		j.handlePendingCommit(func() string { return dataDir(currentConfig.Load()) })(w, r)
+	}))
 	mux.HandleFunc("DELETE /api/v1/candidate", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		if j := cfgJournal.Load(); j != nil {
+			cfgWriteMu.Lock()
+			err := j.discardLocked(dataDir(currentConfig.Load()), func(string, cfgjournal.Staged) bool { return true }, true)
+			cfgWriteMu.Unlock()
+			if err != nil {
+				writeJSON(w, proposeStatus(err), proposeError(err))
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "discarded"})
+			return
+		}
 		if err := discardCandidateConfig(dataDir(currentConfig.Load())); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "discard candidate: " + err.Error()})
 			return
@@ -1273,6 +1363,17 @@ func main() {
 	}))
 	mux.HandleFunc("DELETE /api/v1/candidate/scopes/{scope}", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		scope := r.PathValue("scope")
+		if j := cfgJournal.Load(); j != nil {
+			cfgWriteMu.Lock()
+			err := j.discardLocked(dataDir(currentConfig.Load()), scopePick(scope), false)
+			cfgWriteMu.Unlock()
+			if err != nil {
+				writeJSON(w, proposeStatus(err), proposeError(err))
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]string{"status": "reverted"})
+			return
+		}
 		if err := discardCandidateScope(dataDir(currentConfig.Load()), *cfgPath, scope); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revert scope: " + err.Error()})
 			return
@@ -1285,8 +1386,10 @@ func main() {
 	mux.HandleFunc("POST /api/v1/nodes/replace", authMw.RequireAdmin(replaceNodeHandler(*cfgPath, observer, ag, arbiterMgr, leaseSyncHandler)))
 	mux.HandleFunc("POST /api/v1/nodes/update-peer", authMw.RequireAdmin(updatePeerHandler(*cfgPath, observer, ag)))
 	mux.HandleFunc("POST /api/v1/nodes/update-trusted-hosts", authMw.RequireAdmin(updateTrustedHostsHandler(*cfgPath, observer, arbiterMgr, leaseSyncHandler)))
+	go runPeerHeal(context.Background(), *cfgPath, self.Role, observer, arbiterMgr, leaseSyncHandler)
 	mux.HandleFunc("POST /api/v1/nodes/reset-role-addressing", authMw.RequireAdmin(resetRoleAddressingHandler(*cfgPath, observer, ag)))
 	mux.HandleFunc("POST /api/v1/nodes/remove-peer", authMw.RequireAdmin(removePeerHandler(*cfgPath, observer, ag, arbiterMgr, leaseSyncHandler)))
+	mux.HandleFunc("POST /api/v1/token/release", authMw.RequireAdmin(releaseGrantsHandler(arbiterMgr)))
 	mux.HandleFunc("POST /api/v1/nodes/inspect", authMw.RequireAdmin(inspectNodeHandler()))
 
 	mux.HandleFunc("GET /api/v1/discovered-nodes", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
@@ -1306,15 +1409,25 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 			return
 		}
-		if err := auditLogger.Append(req.Actor, self.NodeID, req.Action, req.Summary); err != nil {
+		if err := auditLogger.Append(req.Actor, self.NodeID, req.Action, req.Summary); errors.Is(err, auditlog.ErrFileCopy) {
+			loglevel.Warnf("[AUDIT] %v", err)
+		} else if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "append: " + err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "replicated": auditLogger.Store() != nil})
 	}))
 
 	// GET /api/v1/audit — export.
 	mux.HandleFunc("GET /api/v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		if st := auditLogger.Store(); st != nil {
+			w.Header().Set("Content-Type", "application/x-ndjson")
+			w.Header().Set("X-Audit-Merged", "1")
+			if err := st.Export(w); err != nil {
+				loglevel.Warnf("[AUDIT:ERROR] export: %v", err)
+			}
+			return
+		}
 		data, err := auditLogger.ReadAll()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "read audit log: " + err.Error()})
@@ -1335,6 +1448,7 @@ func main() {
 
 	// POST /api/v1/backups — create a backup right now, on demand, separate
 	// from the automated ticker above.
+	mux.HandleFunc("POST /api/v1/reach-targets", authMw.RequireAdmin(handleSetReachTargets(*cfgPath)))
 	mux.HandleFunc("POST /api/v1/backups", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Password string `json:"password"`
@@ -1482,6 +1596,13 @@ func main() {
 		w.Write([]byte("<html><body><h1>dnshived " + version + "</h1></body></html>"))
 	})
 
+	startDNSStore(mux, authMw, ag, machine, observer, trustedHostsWithFallback)
+	startFileTable()
+	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
+	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
+	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
+	migrationChecker{path: *cfgPath, machine: machine, observer: observer}.routes(mux, authMw.RequireAdmin)
+
 	// Wrap all routes with auth middleware (no-op when api_tokens is empty).
 	handler := authMw.Wrap(mux)
 
@@ -1493,6 +1614,7 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
 	}
 	if cfg.TLSEnabled() {
 		loglevel.Infof("[http] listening on %s (TLS)", addr)
@@ -1528,6 +1650,7 @@ type reconcileLoop struct {
 	hashFor      *config.Cluster
 	hash, hashV2 string
 	lastHoldKey  string
+	seedDone     bool
 }
 
 // configHashes returns cur's two content hashes, recomputed only when the live
@@ -1570,6 +1693,21 @@ func (rl *reconcileLoop) once(reason string) {
 		rl.machine.FloorToken(rl.watermark.Current())
 	}
 
+	if !rl.seedDone {
+		if rl.engine.Snapshot().Authoritative {
+			rl.seedDone = true
+		} else if owners, from, gen, ok := seedSource(rl.observer.PeerDesiredMaps()); ok && rl.engine.Seed(owners) {
+			rl.seedDone = true
+			var mine []string
+			for scope, owner := range owners {
+				if owner == rl.role {
+					mine = append(mine, scope)
+				}
+			}
+			rl.ag.AllowReclaim(mine)
+			loglevel.Infof("[DESIRED:SEED] took the cluster's assignment of %d scope(s) from %s (generation %d) before computing its own; %d of them were this core's", len(owners), from, gen, len(mine))
+		}
+	}
 	core1Alive, core2Alive, core3Alive := rl.observer.CoreRoleLiveness()
 	observedServing := rl.collectObservedServing()
 	desiredMap := rl.engine.Reconcile(st, desired.WorkerLiveness{
@@ -1603,6 +1741,7 @@ func (rl *reconcileLoop) once(reason string) {
 	cur := currentConfig.Load()
 	curHash, curHashV2 := rl.configHashes(cur)
 	rl.observer.UpdateConfigState(cur.ConfigRevision, curHash, curHashV2, cur.MembershipEpoch)
+	rl.observer.SetJournalRev(journalRev())
 	startHold, memberHold := outage.evaluate(cur, curHash, curHashV2, peerViews(rl.observer.Snapshot()), time.Now())
 	holdKey := fmt.Sprintf("%v/%v", startHold != "", memberHold != "")
 	if holdKey != rl.lastHoldKey {
@@ -1642,6 +1781,29 @@ func (rl *reconcileLoop) once(reason string) {
 	rl.observer.UpdateServing(newServing)
 	rl.observer.UpdateTrunkHealth(rl.ag.TrunkHealth())
 	rl.observer.UpdateTrunkScore(rl.ag.LocalTrunkScores())
+}
+
+// waitObservedOnce returns once observed reports true or after limit, checking every step.
+func waitObservedOnce(observed func() bool, limit, step time.Duration) {
+	deadline := time.Now().Add(limit)
+	for !observed() && time.Now().Before(deadline) {
+		time.Sleep(step)
+	}
+}
+
+// seedSource picks the cluster's current assignment from the peers: the authoritative announced map with the
+// highest generation (ties: the first role in name order).
+func seedSource(peers []cluster.PeerDesired) (owners map[string]string, from string, gen uint64, ok bool) {
+	sort.Slice(peers, func(i, j int) bool { return peers[i].Role < peers[j].Role })
+	for _, p := range peers {
+		if !p.Authoritative || len(p.Owners) == 0 {
+			continue
+		}
+		if !ok || p.Generation > gen {
+			owners, from, gen, ok = p.Owners, p.Role, p.Generation, true
+		}
+	}
+	return owners, from, gen, ok
 }
 
 func (rl *reconcileLoop) compareDesiredMaps(m desired.Map, owners map[string]string) {
@@ -2103,13 +2265,20 @@ type configUpdate struct {
 	CoreDNSQueryLogging   bool                          `json:"core_dns_query_logging"`
 	DNSRelayCacheSize     int                           `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                           `json:"dnsrelay_cache_max_bytes"`
-	SanityCheckDisabled   bool                          `json:"sanity_check_disabled"`
+	// OwnOnly: another core stages the shared part of this change; save only this core's own fields.
+	OwnOnly bool `json:"own_only,omitempty"`
+	// ScopeStartBatch left out (an older web interface) keeps the stored value.
+	ScopeStartBatch     *int `json:"scope_start_batch,omitempty"`
+	SanityCheckDisabled bool `json:"sanity_check_disabled"`
 
 	// Access is the access list: absent leaves it unchanged, null clears it.
 	Access json.RawMessage `json:"access"`
 
 	// ParkedScopes absent (an older sender) leaves the parked scopes unchanged; a map, empty or not, replaces them.
 	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes"`
+	// ReachTargets absent (an older sender) leaves the reachability targets unchanged; a list, empty or not, replaces
+	// them (empty = the default gateway).
+	ReachTargets *[]string `json:"reach_targets"`
 
 	BackupEnabled          bool   `json:"backup_enabled"`
 	BackupIntervalHours    int    `json:"backup_interval_hours"`
@@ -2128,6 +2297,10 @@ type configUpdate struct {
 	// ConfigBaseRevision is the revision the change was staged on; nil means the sender does
 	// not say (an older web UI), and nothing is checked.
 	ConfigBaseRevision *int64 `json:"config_base_revision"`
+	// Base is the cluster-wide part of the document the web read before it made this change (cfgjournal.Replicated);
+	// with the configuration journal only the items that differ between Base and this update are staged. Older
+	// daemons ignore it.
+	Base json.RawMessage `json:"base,omitempty"`
 }
 
 // applyTo overwrites every editable field on c with u's values.
@@ -2147,6 +2320,12 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 			c.ParkedScopes = *u.ParkedScopes
 		}
 	}
+	if u.ReachTargets != nil {
+		c.ReachTargets = nil
+		if len(*u.ReachTargets) > 0 {
+			c.ReachTargets = append([]string(nil), *u.ReachTargets...)
+		}
+	}
 	c.ProbeIntervalMS = u.ProbeIntervalMS
 	c.MgmtVIP = u.MgmtVIP
 	c.DefaultDNSChecks = u.DefaultDNSChecks
@@ -2159,6 +2338,9 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 	c.CoreDNSQueryLogging = u.CoreDNSQueryLogging
 	c.DNSRelayCacheSize = u.DNSRelayCacheSize
 	c.DNSRelayCacheMaxBytes = u.DNSRelayCacheMaxBytes
+	if u.ScopeStartBatch != nil {
+		c.ScopeStartBatch = *u.ScopeStartBatch
+	}
 	c.SanityCheckDisabled = u.SanityCheckDisabled
 	c.BackupEnabled = u.BackupEnabled
 	c.BackupIntervalHours = u.BackupIntervalHours
@@ -2170,7 +2352,10 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine *desired.Engine, authMw *auth.Middleware) (status int, body interface{}) {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	current, err := config.Load(cfgPath)
+	if upd.ConfigCatchUp && cfgJournal.Load() != nil {
+		return http.StatusConflict, map[string]string{"error": "the configuration journal keeps every core in step; a catch-up push is not used"}
+	}
+	current, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()}
 	}
@@ -2183,20 +2368,49 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 	if err != nil {
 		return http.StatusBadRequest, map[string]string{"error": err.Error()}
 	}
+	dnsBefore := dnsRecordsDigest(current)
 	upd.applyTo(current)
 	accessUpd.applyTo(current)
+	if !upd.ConfigCatchUp && dnsConfigFrozen() && dnsRecordsDigest(current) != dnsBefore {
+		return http.StatusConflict, map[string]string{"error": "the DNS records are managed by the DNS store now; change them on the DNS store page"}
+	}
 
 	result := current.ValidateExtended()
 	if !result.OK() {
 		return http.StatusBadRequest, result
 	}
+	if err := cmp.Or(checkConflicts(currentConfig.Load(), current), checkFeatureGates(currentConfig.Load(), current)); err != nil && !upd.ConfigCatchUp {
+		return http.StatusConflict, map[string]string{"error": err.Error()}
+	}
+
+	if j := cfgJournal.Load(); j != nil {
+		before, err := datastore.Load(cfgPath)
+		if err != nil {
+			return http.StatusInternalServerError, map[string]string{"error": "load current config: " + err.Error()}
+		}
+		if err := j.saveThroughJournal(before, current, upd.Author); err != nil {
+			return proposeStatus(err), proposeError(err)
+		}
+		if current, err = datastore.Load(cfgPath); err != nil {
+			return http.StatusInternalServerError, map[string]string{"error": "reload: " + err.Error()}
+		}
+		currentConfig.Store(current)
+		applyLiveConfig(current, clusterChanged, ag, engine, authMw)
+		return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings, "restart_needed": clusterChanged}
+	}
 
 	current.StampRevision(upd.ConfigRevision, upd.ConfigRevisionAt, upd.ConfigRevisionOrigin, time.Now)
-	if err := config.Save(cfgPath, current); err != nil {
+	if err := datastore.Save(cfgPath, current); err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "save: " + err.Error()}
 	}
 	currentConfig.Store(current)
+	applyLiveConfig(current, clusterChanged, ag, engine, authMw)
+	return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings, "restart_needed": clusterChanged}
+}
 
+// applyLiveConfig hands a saved configuration to the running daemon. An identity change (cluster key, certificate,
+// platform) needs a restart instead.
+func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Agent, engine *desired.Engine, authMw *auth.Middleware) {
 	if !clusterChanged && ag != nil {
 		applyAccessToAgent(ag, current)
 		ag.HotReloadScopes(current.Scopes)
@@ -2212,16 +2426,24 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 		ag.SetGlobalDNSRecords(current.GlobalDNSRecords)
 		ag.SetLocalDomains(current.LocalDomains)
 		ag.SetDefaultDHCPOptions(current.DefaultDHCPOptions)
+		if r := reachMon.Load(); r != nil {
+			r.SetTargets(current.ReachTargets)
+		}
 		if current.ScopeDefaults != nil {
 			ag.SetCentralDNSUpstream(current.ScopeDefaults.Upstream)
+			ag.SetNodeIPSuffixes(current.ScopeDefaults.NodeIPSuffixes)
+			ag.SetVRRPUnicast(current.ScopeDefaults.VRRPUnicast)
 		} else {
 			ag.SetCentralDNSUpstream(nil)
+			ag.SetNodeIPSuffixes(nil)
+			ag.SetVRRPUnicast(nil)
 		}
 		ag.SetCoreDNSAddress(current.CoreDNSAddress)
 		ag.SetCoreDHCPAddress(current.CoreDHCPAddress)
 		ag.SetCoreDNSQueryLogging(current.CoreDNSQueryLogging)
 		ag.SetDNSRelayCacheSize(current.DNSRelayCacheSize)
 		ag.SetDNSRelayCacheMaxBytes(current.DNSRelayCacheMaxBytes)
+		ag.SetScopeStartBatch(current.ScopeStartBatch)
 		ag.SetSanityCheckDisabled(current.SanityCheckDisabled)
 		if err := loglevel.Set(current.LogLevel); err != nil {
 			loglevel.Warnf("[CONFIG:WARN] %v", err)
@@ -2230,8 +2452,6 @@ func applyConfigUpdate(cfgPath string, upd configUpdate, ag *agent.Agent, engine
 			authMw.SetTokens(current.APITokens)
 		}
 	}
-
-	return http.StatusOK, map[string]interface{}{"ok": true, "warnings": result.Warnings, "restart_needed": clusterChanged}
 }
 
 func clusterIdentityFieldsChanged(c *config.Cluster, upd configUpdate) bool {
@@ -2244,18 +2464,24 @@ func clusterIdentityFieldsChanged(c *config.Cluster, upd configUpdate) bool {
 // emergencyCloseAllGates closes every configured scope's DHCP gate and
 // returns an exit code; it never blocks.
 func emergencyCloseAllGates(cfg *config.Cluster) int {
-	// The relay is the gate: revoke every scope there. Its own deadline is the backstop if this does not reach it.
-	relayClient := &relaygate.Client{Path: relaygate.DefaultPath}
+	closeAllGates(relaygate.DefaultPath)
+	return 0
+}
+
+// closeAllGates revokes every scope at the relay and reports whether this node now verifiably serves no DHCP: the
+// revoke succeeded, or there is no relay gate socket at all. On false the relay's own deadline is the backstop.
+func closeAllGates(socket string) bool {
+	relayClient := &relaygate.Client{Path: socket}
 	if !relayClient.Available() {
 		loglevel.Infof("[EMERGENCY] no relay gate socket on this node: nothing to revoke")
-		return 0
+		return true
 	}
 	if err := relayClient.RevokeAll(); err != nil {
 		loglevel.Warnf("[EMERGENCY] relay revoke-all failed: %v (the relay deadline still closes every scope)", err)
-		return 0
+		return false
 	}
 	loglevel.Infof("[EMERGENCY] relay: every scope revoked")
-	return 0
+	return true
 }
 
 // helperSocketFor is the config's helper_socket, or the default path when
@@ -2291,4 +2517,21 @@ func applyConfigFormat(path, mode string) {
 			loglevel.Infof("[CONFIG] the configuration is now stored split (%s.d, manifest and one part per domain and scope); the single file is kept as %s.pre-split", path, filepath.Base(path))
 		}
 	}
+}
+
+var reachMon atomic.Pointer[reachtargets.Monitor]
+
+type reachTargetsStatus struct {
+	OK      bool                        `json:"ok"`
+	Why     string                      `json:"why"`
+	Targets []reachtargets.TargetStatus `json:"targets"`
+}
+
+func reachStatus() *reachTargetsStatus {
+	r := reachMon.Load()
+	if r == nil {
+		return nil
+	}
+	ok, why := r.Verdict()
+	return &reachTargetsStatus{OK: ok, Why: why, Targets: r.Status()}
 }

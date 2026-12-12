@@ -6,12 +6,16 @@ Wants=network-online.target
 # priority decides the MASTER per scope. Never enabled at boot.
 
 [Service]
+# The out-of-memory killer takes the daemon, which restarts, before this.
+OOMScoreAdjust=-900
 Type=simple
 ExecStart=/usr/sbin/keepalived -n --dont-respawn -f /var/lib/dnshived/keepalived.conf --pid /run/dnshived/keepalived.pid --vrrp_pid /run/dnshived/keepalived-vrrp.pid
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=2
 TimeoutStopSec=2s
+# About two open files per scope (VRRP sockets); the default 1024 ran out at about 500 scopes.
+LimitNOFILE=65536
 
 # Root, but only the capabilities VRRP and the VIPs need. No
 # NoNewPrivileges: under SELinux it blocks the transition to keepalived_t.

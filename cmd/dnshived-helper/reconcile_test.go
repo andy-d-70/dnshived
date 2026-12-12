@@ -6,6 +6,7 @@ package main
 import (
 	"net"
 	"testing"
+	"time"
 )
 
 func mustCIDR(t *testing.T, s string) *net.IPNet {
@@ -67,5 +68,86 @@ func TestStaleIPv4(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestHasAddr_SameAddressAndPrefixOnly(t *testing.T) {
+	_, n24, _ := net.ParseCIDR("192.168.2.52/24")
+	n24.IP = net.ParseIP("192.168.2.52").To4()
+	_, n16, _ := net.ParseCIDR("10.0.0.5/16")
+	n16.IP = net.ParseIP("10.0.0.5").To4()
+	addrs := []net.Addr{n24, n16}
+	if !hasAddr(addrs, "192.168.2.52/24") {
+		t.Error("the node address with its prefix is there")
+	}
+	if hasAddr(addrs, "192.168.2.52/16") {
+		t.Error("another prefix must be added again")
+	}
+	if hasAddr(addrs, "192.168.2.53/24") || hasAddr(addrs, "bogus") {
+		t.Error("a missing or invalid address is not there")
+	}
+}
+
+func TestIsLinkUp_LoopbackIsUpAndAMissingLinkIsNot(t *testing.T) {
+	if !isLinkUp("lo") {
+		t.Error("lo is up on every test host")
+	}
+	if isLinkUp("no-such-link-xyz") {
+		t.Error("a missing link is not up")
+	}
+}
+
+func TestLinkAddrs_LoopbackFromSysfsIndex(t *testing.T) {
+	addrs, err := linkAddrs("lo")
+	if err != nil {
+		t.Fatalf("linkAddrs(lo): %v", err)
+	}
+	if !hasAddr(addrs, "127.0.0.1/8") {
+		t.Errorf("lo addresses = %v, want 127.0.0.1/8", addrs)
+	}
+	if hasAddr(addrs, "127.0.0.1/24") {
+		t.Error("hasAddr must match address and prefix")
+	}
+	if _, err := linkAddrs("definitely-missing-xyz"); err == nil {
+		t.Error("linkAddrs of a missing link must fail")
+	}
+}
+
+func TestReadLinkAttr_RefusesPathTricks(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../lo", "lo/../lo", "a/b"} {
+		if _, ok := readLinkAttr(name, "flags"); ok {
+			t.Errorf("readLinkAttr(%q) succeeded, want refused", name)
+		}
+	}
+}
+
+func TestHostAddrs_ReusedUntilAnIPCommandOrExpiry(t *testing.T) {
+	old := takeHostAddrs
+	t.Cleanup(func() { takeHostAddrs = old; addrSnap.drop() })
+	addrSnap.drop()
+	calls := 0
+	takeHostAddrs = func() (map[int][]net.Addr, error) { calls++; return map[int][]net.Addr{}, nil }
+
+	for range 20 {
+		if _, err := hostAddrs(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("20 lookups took %d kernel dumps, want 1", calls)
+	}
+	if err := run("ip", "-V"); err != nil {
+		t.Skipf("ip not usable here: %v", err)
+	}
+	hostAddrs()
+	if calls != 2 {
+		t.Errorf("after an ip command the next lookup must read the kernel again, dumps = %d", calls)
+	}
+	addrSnap.mu.Lock()
+	addrSnap.at = time.Now().Add(-addrSnapTTL - time.Second)
+	addrSnap.mu.Unlock()
+	hostAddrs()
+	if calls != 3 {
+		t.Errorf("an expired listing must be read again, dumps = %d", calls)
 	}
 }

@@ -9,6 +9,9 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -516,8 +519,28 @@ func probeScopeNow(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracke
 	if !known {
 		return ScopeProbeResult{}, false, fmt.Errorf("unknown scope %q", scope)
 	}
-	tokens := fetchTokens(cfg)
+	result, published = probeScopeIn(cfg, store, tracker, events, debounce, scope, clusterView{byNodeID, defaultChecks, fetchTokens(cfg)})
+	return result, published, nil
+}
 
+// reprobeScope is probeScopeIn for a changed scope; one the view no longer has is gone.
+func reprobeScope(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracker, events *eventlog.Ring, debounce *ownershipDebounce, scope string, view clusterView) {
+	if !slices.Contains(mergedScopeNames(view.byNodeID), scope) {
+		return
+	}
+	probeScopeIn(cfg, store, tracker, events, debounce, scope, view)
+}
+
+func fetchClusterView(cfg *ProbeConfig) (clusterView, error) {
+	byNodeID, defaultChecks, err := fetchAllScopes(cfg)
+	if err != nil {
+		return clusterView{}, err
+	}
+	return clusterView{byNodeID, defaultChecks, fetchTokens(cfg)}, nil
+}
+
+func probeScopeIn(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracker, events *eventlog.Ring, debounce *ownershipDebounce, scope string, view clusterView) (result ScopeProbeResult, published bool) {
+	byNodeID, defaultChecks, tokens := view.byNodeID, view.defaultChecks, view.tokens
 	probeStart := time.Now()
 	result = probeOneScope(cfg, scope, byNodeID, defaultChecks, tokens, true)
 	elapsed := time.Since(probeStart)
@@ -539,7 +562,7 @@ func probeScopeNow(cfg *ProbeConfig, store *resultStore, tracker *probeLogTracke
 	}
 	recordScopeLeg("dhcp", scope, target, dhcpView, dhcpFlags)
 	recordScopeLeg("dns", scope, target, dnsView, []string{"manual"})
-	return result, published, nil
+	return result, published
 }
 
 // queueWaitMS reports how much of elapsed sat beyond expectedFloor (the
@@ -579,7 +602,12 @@ func fetchAllScopes(cfg *ProbeConfig) (map[string]probeConfigResponse, []config.
 			log.Printf("[PROBE:FETCH] %v", r.err)
 			continue
 		}
+		for name, sc := range r.resp.Scopes {
+			sc.Parent = cfg.localParent(sc.Parent)
+			r.resp.Scopes[name] = sc
+		}
 		byNodeID[r.resp.NodeID] = r.resp
+		rememberNodeReport(r.resp)
 		if len(r.resp.DefaultDNSChecks) > 0 {
 			defaultChecks = r.resp.DefaultDNSChecks
 		}
@@ -634,7 +662,32 @@ func isCoreRole(role string) bool {
 }
 
 // ifaceExistsFn checks whether a named interface exists on this host.
-var ifaceExistsFn = func(name string) (*net.Interface, error) { return net.InterfaceByName(name) }
+var ifaceExistsFn = sysLink
+
+// sysClassNet is where the kernel lists the interfaces; a variable for tests.
+var sysClassNet = "/sys/class/net"
+
+// sysLink reads one interface (index, MAC) from sysfs. net.InterfaceByName reads every interface of the host, which
+// made each scope check cost more the more scope VLANs the probe host has.
+func sysLink(name string) (*net.Interface, error) {
+	if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '/') {
+		return nil, fmt.Errorf("bad interface name %q", name)
+	}
+	dir := filepath.Join(sysClassNet, name)
+	b, err := os.ReadFile(filepath.Join(dir, "ifindex"))
+	if err != nil {
+		return nil, fmt.Errorf("no interface %s", name)
+	}
+	idx, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return nil, fmt.Errorf("interface %s: bad index", name)
+	}
+	ifi := &net.Interface{Index: idx, Name: name}
+	if mac, err := os.ReadFile(filepath.Join(dir, "address")); err == nil {
+		ifi.HardwareAddr, _ = net.ParseMAC(strings.TrimSpace(string(mac)))
+	}
+	return ifi, nil
+}
 
 func clusterConvergence(cfg *ProbeConfig) (converged bool, served, total int) {
 	type fetchResult struct {
@@ -666,6 +719,15 @@ func clusterConvergence(cfg *ProbeConfig) (converged bool, served, total int) {
 		}
 		for _, s := range r.resp.Serving {
 			servingSet[s] = true
+		}
+	}
+	for _, r := range results {
+		if r.err != nil {
+			continue
+		}
+		// A disabled scope is never served, so it must not be waited for.
+		for _, s := range r.resp.DisabledScopes {
+			delete(configuredSet, s)
 		}
 	}
 	total = len(configuredSet)
@@ -706,7 +768,7 @@ const (
 
 func probeDHCPOptions(iface string) dhcpprobe.Options {
 	opts := dhcpprobe.DefaultOptions()
-	ifi, err := net.InterfaceByName(iface)
+	ifi, err := sysLink(iface)
 	if err != nil || len(ifi.HardwareAddr) != 6 {
 		return opts
 	}
@@ -964,7 +1026,30 @@ func validateDHCPAnswer(scope string, dhcpResult dhcpprobe.Result, byNodeID map[
 			return true, ""
 		}
 	}
-	return false, fmt.Sprintf("answered by %v (relay %v), expected token owner %s (%s)", dhcpResult.Servers, giaddrsOf(dhcpResult.Offers), tok.Owner, ownerIP)
+	// The DHCP server inside the relay answers on the segment itself: no relay address, the scope VIP as server
+	// identifier (option 54), sent from the serving core's own address.
+	for _, o := range dhcpResult.Offers {
+		if o.Source != nil && o.Source.String() == ownerIP {
+			return true, ""
+		}
+	}
+	return false, fmt.Sprintf("answered by %v (relay %v, from %v), expected token owner %s (%s)", dhcpResult.Servers, giaddrsOf(dhcpResult.Offers), sourcesOf(dhcpResult.Offers), tok.Owner, ownerIP)
+}
+
+// sourcesOf returns the distinct senders across offers, for validateDHCPAnswer's failure reason.
+func sourcesOf(offers []dhcpprobe.Offer) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, o := range offers {
+		if o.Source == nil {
+			continue
+		}
+		if s := o.Source.String(); !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // giaddrsOf returns the distinct, non-empty GIAddr values across offers,

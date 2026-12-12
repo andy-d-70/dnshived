@@ -64,7 +64,7 @@ func trackState(t *testing.T, dir, scope string) string {
 func TestGateStartsClosedAndWritesFault(t *testing.T) {
 	dir := t.TempDir()
 	r := gateRelay(t, dir)
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	ci := r.clientIfaces[0]
 	if r.gates.allows(ci.gate, time.Now()) {
 		t.Fatal("a fresh scope is open before authorize")
@@ -93,7 +93,7 @@ func TestAuthorizeOpensAndCountsDistinctArbiters(t *testing.T) {
 	dir := t.TempDir()
 	r := gateRelay(t, dir)
 	now := time.Now()
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	tokens := []json.RawMessage{
 		signedToken(t, "office", "core-1", "core-2", now.Add(-5*time.Second), now.Add(30*time.Second)),
 		signedToken(t, "office", "core-1", "core-3", now.Add(-5*time.Second), now.Add(40*time.Second)),
@@ -151,7 +151,7 @@ func TestDeadlineClosesBothLegsAndTheTrackFile(t *testing.T) {
 	dir := t.TempDir()
 	r := gateRelay(t, dir)
 	now := time.Now()
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	tokens := []json.RawMessage{
 		signedToken(t, "office", "core-1", "core-2", now.Add(-5*time.Second), now.Add(20*time.Second)),
 		signedToken(t, "office", "core-1", "core-3", now.Add(-5*time.Second), now.Add(20*time.Second)),
@@ -179,7 +179,7 @@ func TestRevokeAndRevokeAllClose(t *testing.T) {
 	dir := t.TempDir()
 	r := gateRelay(t, dir)
 	now := time.Now()
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	for _, scope := range []string{"office", "dante"} {
 		g := r.gates.scope(scope)
 		g.deadline.Store(now.Add(time.Hour).UnixNano())
@@ -197,14 +197,13 @@ func TestRevokeAndRevokeAllClose(t *testing.T) {
 	}
 }
 
-func TestClockUnhealthyClosesEveryScope(t *testing.T) {
+func TestUnsynchronisedClockKeepsEveryScopeOpen(t *testing.T) {
 	r := gateRelay(t, t.TempDir())
 	now := time.Now()
-	r.gates.clockOK.Store(true)
 	r.gates.scope("office").deadline.Store(now.Add(time.Hour).UnixNano())
-	r.gates.clockOK.Store(false)
-	if r.gates.allows(r.clientIfaces[0].gate, now) {
-		t.Fatal("open scope admitted with an unhealthy clock")
+	r.gates.applyClock(now, clockStateError, syscall.Timex{Status: clockUnsynced, Maxerror: 16_000_000}, nil)
+	if !r.gates.allows(r.clientIfaces[0].gate, now) {
+		t.Fatal("an unsynchronised clock closed an authorized scope")
 	}
 }
 
@@ -217,7 +216,8 @@ func TestClockHealthyRules(t *testing.T) {
 	}{
 		{"synchronised", 0, syscall.Timex{Maxerror: 1000}, true},
 		{"unsynced flag", 0, syscall.Timex{Status: clockUnsynced, Maxerror: 1000}, false},
-		{"maxerror over 2 s", 0, syscall.Timex{Maxerror: 2_000_001}, false},
+		{"maxerror over 2 s is not judged", 0, syscall.Timex{Maxerror: 2_000_500}, true},
+		{"maxerror at the kernel limit is not judged", 0, syscall.Timex{Maxerror: 16_000_000}, true},
 		{"TIME_ERROR state", clockStateError, syscall.Timex{Maxerror: 1000}, false},
 	}
 	for _, c := range cases {
@@ -249,10 +249,106 @@ func TestGateCommandsAndStatus(t *testing.T) {
 func TestRetainClosesScopesRemovedFromConfig(t *testing.T) {
 	r := gateRelay(t, t.TempDir())
 	now := time.Now()
-	r.gates.clockOK.Store(true)
+	r.gates.clockSynced.Store(true)
 	r.gates.scope("dante").deadline.Store(now.Add(time.Hour).UnixNano())
 	r.gates.retain(map[string]bool{"office": true}, now)
 	if _, ok := r.gates.scopes["dante"]; ok {
 		t.Fatal("removed scope still tracked")
+	}
+}
+
+// The gate stays closed without the clock state, so the service sandbox must leave adjtimex callable.
+func TestRelayUnitAllowsClockRead(t *testing.T) {
+	data, err := os.ReadFile("../../packaging/systemd/dnshived-relay.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := false
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
+		switch {
+		case line == "ProtectClock=true":
+			t.Error("ProtectClock=true blocks adjtimex")
+		case strings.HasPrefix(line, "SystemCallFilter=~"):
+			allowed = false // a later deny wins over an earlier allow
+		case strings.HasPrefix(line, "SystemCallFilter=") && strings.Contains(line, "adjtimex"):
+			allowed = true
+		}
+	}
+	if !allowed {
+		t.Error("adjtimex is not allowed after the last SystemCallFilter deny line")
+	}
+}
+
+func clockGateTable(t *testing.T) *gateTable {
+	t.Helper()
+	silenceLog(t)
+	return newGateTable()
+}
+
+func TestClockStateIsReportedNeverEnforced(t *testing.T) {
+	g := clockGateTable(t)
+	office := g.scope("office")
+	now := time.Now()
+	office.deadline.Store(now.Add(2 * time.Hour).UnixNano())
+	unsynced := syscall.Timex{Status: clockUnsynced, Maxerror: 16_000_000}
+	steps := []struct {
+		name   string
+		at     time.Duration
+		state  int
+		tx     syscall.Timex
+		err    error
+		synced bool
+	}{
+		{"start unsynchronised", 0, clockStateError, unsynced, nil, false},
+		{"unsynchronised for an hour", time.Hour, clockStateError, unsynced, nil, false},
+		{"adjtimex unreadable", time.Hour + 10*time.Second, 0, syscall.Timex{}, syscall.EPERM, false},
+		{"synchronised, growing bound", time.Hour + 20*time.Second, 0, syscall.Timex{Maxerror: 2_000_500}, nil, true},
+	}
+	for _, st := range steps {
+		g.applyClock(now.Add(st.at), st.state, st.tx, st.err)
+		if g.clockSynced.Load() != st.synced {
+			t.Errorf("%s: synced %v, want %v", st.name, g.clockSynced.Load(), st.synced)
+		}
+		if !g.allows(office, now.Add(st.at)) || !office.eligible {
+			t.Errorf("%s: scope closed", st.name)
+		}
+	}
+	if got := g.clockMaxErr.Load(); got != 2_000_500 {
+		t.Errorf("status maxerror %d, want the last reported bound", got)
+	}
+	if !g.clockBadSince.IsZero() {
+		t.Error("unsynchronised-since not cleared after synchronisation")
+	}
+}
+
+func TestAuthorizeOpensOnTokensGrantedAheadOfTheRelayClock(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	toks := []json.RawMessage{
+		signedToken(t, "office", "core-1", "a", now.Add(4*time.Second), now.Add(19*time.Second)),
+		signedToken(t, "office", "core-1", "b", now.Add(4*time.Second), now.Add(19*time.Second)),
+	}
+	if _, err := r.gates.authorize("office", toks, 7, 0, "test", now); err != nil {
+		t.Fatalf("a relay clock 4 s behind refused the tokens: %v", err)
+	}
+	if !r.gates.allows(r.clientIfaces[0].gate, now) {
+		t.Fatal("scope not open")
+	}
+	if r.gates.lastSkewWarn.IsZero() {
+		t.Error("clock behind the arbiters not reported")
+	}
+}
+
+func TestSkewWarningIgnoresUnsignedTokens(t *testing.T) {
+	r := gateRelay(t, t.TempDir())
+	now := time.Now()
+	forged := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7, GrantedAt: now.Add(30 * time.Second),
+		ExpiresAt: now.Add(45 * time.Second), Arbiter: "x"}
+	r.gates.mu.Lock()
+	r.gates.warnSkewLocked("office", []arbiter.Token{forged}, now)
+	r.gates.mu.Unlock()
+	if !r.gates.lastSkewWarn.IsZero() {
+		t.Error("an unsigned token was reported as clock skew")
 	}
 }

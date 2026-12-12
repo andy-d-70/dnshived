@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +80,20 @@ func TestIsSender(t *testing.T) {
 	}
 }
 
+func TestIsSender_SkipsALeavingCore(t *testing.T) {
+	rows := []statusRow{
+		{Node: NodeConfig{Name: "core-1"}, Status: nodeStatus{Decommissioning: true}},
+		{Node: NodeConfig{Name: "core-2"}},
+		{Node: NodeConfig{Name: "core-3"}},
+	}
+	if isSender(rows, "core-1") {
+		t.Error("a core that is leaving the cluster sends alarms from its cut-off view")
+	}
+	if !isSender(rows, "core-2") {
+		t.Error("with the first core leaving, the next reachable core must send")
+	}
+}
+
 func TestNotifyTick_OnlyTheSenderActs(t *testing.T) {
 	r := newNotifyRig(t, notifySettings(), "core-3")
 	r.deps.tick()
@@ -98,12 +113,12 @@ func TestNotifyTick_NodeLossIsOneMessageAndRecoveryToo(t *testing.T) {
 	r.rows[1].FetchError = "down"
 	r.deps.tick()
 	r.deps.tick()
-	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Node lost") {
+	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Error: core-2 not reachable") {
 		t.Fatalf("one loss goes to both destinations of impact 2, once: %+v", r.sent)
 	}
 	r.rows[2].FetchError = "down"
 	r.deps.tick()
-	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "Cluster at risk") {
+	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "cluster at risk") {
 		t.Fatalf("two lost is impact 1: %q", got)
 	}
 	r.sent = nil
@@ -346,17 +361,25 @@ func TestHandleNotifyPost_Schedules(t *testing.T) {
 }
 
 func TestRecordSend_FormatAndLogRoundTrip(t *testing.T) {
+	var mu sync.Mutex // the handler runs on the server's goroutines
 	var got []string
+	sent := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(got)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			var b struct{ Action, Summary string }
 			json.NewDecoder(r.Body).Decode(&b)
+			mu.Lock()
 			got = append(got, b.Action+"\t"+b.Summary)
+			mu.Unlock()
 			w.Write([]byte(`{"ok":true}`))
 			return
 		}
 		var out strings.Builder
-		for _, g := range got {
+		for _, g := range sent() {
 			p := strings.SplitN(g, "\t", 2)
 			j, _ := json.Marshal(map[string]string{"ts": "2026-11-20T10:00:00Z", "action": p[0], "summary": p[1]})
 			out.Write(j)
@@ -375,12 +398,12 @@ func TestRecordSend_FormatAndLogRoundTrip(t *testing.T) {
 	recordSend(cfg, "recover", d, "subj 2", "", errors.New("smtp down"))
 	recordSend(cfg, "alert: Warning", d, "subj 3", "dropped, quiet schedule Nights", nil)
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) && len(got) < 3 {
+	for time.Now().Before(deadline) && len(sent()) < 3 {
 		time.Sleep(20 * time.Millisecond)
 	}
 	rows := fetchNotifyLog([]NodeConfig{n, n}, 10)
 	if len(rows) != 3 {
-		t.Fatalf("rows: %+v (got %v)", rows, got)
+		t.Fatalf("rows: %+v (got %v)", rows, sent())
 	}
 	if !rows[0].Bad && rows[0].Subject != "subj 2" {
 		t.Logf("order is newest first: %+v", rows)
@@ -417,5 +440,123 @@ func TestNotifyTick_SummaryCountsTheRoutineBackups(t *testing.T) {
 	}
 	if !strings.Contains(sum.body, "Backups") || !strings.Contains(sum.body, "2 of 2 written, 1 not on every core") || !strings.Contains(sum.subject, "warning") {
 		t.Errorf("%s\n%s", sum.subject, sum.body)
+	}
+}
+
+func TestLossHeadline(t *testing.T) {
+	got := lossHeadline(notify.ClusterAtRisk, "core-3", 1, 2)
+	if !strings.Contains(got, "core-3 not reachable") || !strings.Contains(got, "Only 1 of 2 cores answer, no majority") || strings.Contains(got, "DHCP") {
+		t.Errorf("at-risk headline = %q", got)
+	}
+	if strings.Contains(got, "Two or more") {
+		t.Errorf("headline still uses the generic sentence: %q", got)
+	}
+	got = lossHeadline(notify.NodeLost, "core-2", 2, 3)
+	if !strings.Contains(got, "2 of 3 cores answer") {
+		t.Errorf("node-lost headline = %q", got)
+	}
+}
+
+func TestClusterCoreCount_FromTheCoresNotTheWebList(t *testing.T) {
+	rows := []statusRow{
+		{Node: NodeConfig{Name: "core-1"}, FetchError: "restarting"},
+		{Node: NodeConfig{Name: "core-2"}, Status: nodeStatus{Role: "core-2", PeersVisible: []string{"a:9443"}, PeersUnreachable: []string{"b:9443"}}},
+	}
+	if got := clusterCoreCount(rows); got != 3 {
+		t.Errorf("core count = %d, want 3 (the web list holds only 2 nodes; the cluster has 3)", got)
+	}
+	if got := clusterCoreCount([]statusRow{{FetchError: "x"}, {FetchError: "y"}}); got != 2 {
+		t.Errorf("without an answering core the web list is the fallback, got %d", got)
+	}
+}
+
+func TestIsSender_AReplacedCoreThatCameBackDoesNotSend(t *testing.T) {
+	peers := func(role string, p ...string) nodeStatus { return nodeStatus{Role: role, PeersVisible: p} }
+	stale := []statusRow{
+		{Node: NodeConfig{Name: "core-1", Addr: "10.0.0.1:9443"}, Status: peers("core-1", "10.0.0.2:9443", "10.0.0.3:9443")},
+		{Node: NodeConfig{Name: "core-2", Addr: "10.0.0.2:9443"}, Status: peers("core-2", "10.0.0.11:9443", "10.0.0.3:9443")},
+		{Node: NodeConfig{Name: "core-3", Addr: "10.0.0.3:9443"}, Status: peers("core-3", "10.0.0.11:9443", "10.0.0.2:9443")},
+	}
+	if isSender(stale, "core-1") {
+		t.Error("the old core-1 is no peer of the others any more and must not send")
+	}
+	if !isSender(stale, "core-2") {
+		t.Error("the next listed member sends")
+	}
+	alone := stale[:1]
+	if !isSender(alone, "core-1") {
+		t.Error("a core that is the only one answering still sends")
+	}
+}
+
+func scopeRig(t *testing.T) *notifyRig {
+	t.Helper()
+	s := notifySettings()
+	s.Matrix["5"] = []string{"a"}
+	r := newNotifyRig(t, s, "core-1")
+	for i := range r.rows {
+		r.rows[i].Node.Addr = r.rows[i].Node.Name + ":9443"
+	}
+	for i := range r.rows {
+		for j := range r.rows {
+			if i != j {
+				r.rows[i].Status.PeersVisible = append(r.rows[i].Status.PeersVisible, r.rows[j].Node.Addr)
+			}
+		}
+		r.rows[i].Status.Role = r.rows[i].Node.Name
+		r.rows[i].Status.ConfiguredScopes = []string{"office", "lab", "old"}
+		r.rows[i].Status.DisabledScopes = []string{"old"}
+	}
+	r.rows[0].Status.Serving = []string{"office"}
+	r.rows[1].Status.Serving = []string{"lab"}
+	return r
+}
+
+func TestNotifyTick_UnservedScopeAfterTwoTicksAndBackGreen(t *testing.T) {
+	r := scopeRig(t)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("every scope served, a disabled one does not count: %+v", r.sent)
+	}
+	r.rows[1].Status.Serving = nil
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("one tick without a server is a takeover in progress, not an alarm: %+v", r.sent)
+	}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 1 || r.sent[0].subject != "[c1] Error: lab has no DHCP server" || !strings.Contains(r.sent[0].body, "No core serves lab") {
+		t.Fatalf("still unserved on the next tick is an alarm (impact 3 goes to b): %+v", r.sent)
+	}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 1 {
+		t.Fatalf("the same scope is not reported again: %+v", r.sent)
+	}
+	r.rows[2].Status.Serving = []string{"lab"}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1].subject, "Notify: every scope is served again") || !strings.Contains(r.sent[1].body, "lab") {
+		t.Fatalf("recovery is one green message: %+v", r.sent)
+	}
+}
+
+func TestNotifyTick_ShortGapIsNoAlarm(t *testing.T) {
+	r := scopeRig(t)
+	r.rows[1].Status.Serving = nil
+	r.deps.tick()
+	r.rows[2].Status.Serving = []string{"lab"}
+	r.now = r.now.Add(time.Minute)
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("a scope served again on the next tick sends nothing: %+v", r.sent)
+	}
+}
+
+func TestUnservedScopes_UnknownWithoutCores(t *testing.T) {
+	rows := []statusRow{{Node: NodeConfig{Name: "core-1"}, FetchError: "down", Status: nodeStatus{Role: "core-1", ConfiguredScopes: []string{"x"}}}}
+	if got, known := unservedScopes(rows); known || got != nil {
+		t.Errorf("no core answers: nothing is known (%v %v)", got, known)
 	}
 }

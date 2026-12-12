@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 
 	"dnshived/internal/access"
+	"dnshived/internal/dhcpserver"
 )
 
 // Config is the relay's standalone configuration.
@@ -48,6 +50,27 @@ type Config struct {
 	// until every core runs a version that has the list.
 	Access       *access.Config `json:"access,omitempty"`
 	AccessAlways []string       `json:"access_always,omitempty"`
+
+	WatchOff     bool `json:"watch_off,omitempty"`
+	WatchGraceMS int  `json:"watch_grace_ms,omitempty"`
+	WatchMisses  int  `json:"watch_misses,omitempty"`
+
+	ShadowOff bool `json:"shadow_off,omitempty"`
+
+	// Flood report: 0 = default (4 requests per lease, burst 10, at least 60 per hour, suspicious over 3x and
+	// heavy over 20x the budget).
+	FloodOff          bool `json:"flood_off,omitempty"`
+	FloodPerLease     int  `json:"flood_per_lease,omitempty"`
+	FloodBurst        int  `json:"flood_burst,omitempty"`
+	FloodFloorPerHour int  `json:"flood_floor_per_hour,omitempty"`
+	FloodSuspect      int  `json:"flood_suspect,omitempty"`
+	FloodHeavy        int  `json:"flood_heavy,omitempty"`
+
+	// ServeDir holds the lease store of the scopes this relay answers itself.
+	ServeDir string `json:"serve_dir,omitempty"`
+
+	// LeaseSocket is where the daemon syncs the leases of locally answered scopes with the cluster; empty = no sync.
+	LeaseSocket string `json:"lease_socket,omitempty"`
 }
 
 type ClientInterfaceConfig struct {
@@ -74,9 +97,21 @@ type ClientInterfaceConfig struct {
 	// interface stays closed.
 	Scope string `json:"scope,omitempty"`
 
+	// LeaseSecs and PoolSize are the scope's lease time and number of pool addresses, for the flood report
+	// (0 = 12 h / no VLAN check).
+	LeaseSecs int `json:"lease_secs,omitempty"`
+	PoolSize  int `json:"pool_size,omitempty"`
+
 	// Network is the scope's subnet in CIDR form. The access list judges DHCP by the client's network, because a
 	// DHCP client has no source address yet.
 	Network string `json:"network,omitempty"`
+
+	// Serve makes the relay answer this scope itself instead of forwarding it.
+	Serve *dhcpserver.Scope `json:"serve,omitempty"`
+
+	// Shadow lets the relay compute, next to the central server's answer, the answer its own server would give
+	// for this scope and compare both; it never sends anything. Ignored where Serve is set.
+	Shadow *dhcpserver.Scope `json:"shadow,omitempty"`
 }
 
 func LoadConfig(path string) (*Config, error) {
@@ -107,6 +142,24 @@ func (c *Config) Validate() error {
 
 	if c.RateLimit < 0 {
 		return fmt.Errorf("rate_limit must not be negative")
+	}
+	for name, v := range map[string]int{"flood_per_lease": c.FloodPerLease, "flood_burst": c.FloodBurst, "flood_floor_per_hour": c.FloodFloorPerHour, "flood_suspect": c.FloodSuspect, "flood_heavy": c.FloodHeavy} {
+		if v < 0 || v > 1_000_000 {
+			return fmt.Errorf("%s must be between 0 (default) and 1000000", name)
+		}
+	}
+	if c.WatchGraceMS < 0 || c.WatchMisses < 0 {
+		return fmt.Errorf("watch_grace_ms and watch_misses must not be negative")
+	}
+	if shadow := c.shadowConfig(); shadow != nil {
+		if err := shadow.Validate(); err != nil {
+			return fmt.Errorf("shadow: %w", err)
+		}
+	}
+	if serve := c.serveConfig(); serve != nil {
+		if err := serve.Validate(); err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
 	}
 	if c.RateBurst < 0 {
 		return fmt.Errorf("rate_burst must not be negative")
@@ -182,4 +235,55 @@ func (c *Config) Validate() error {
 		}
 	}
 	return nil
+}
+
+// serveConfig collects the locally served scopes; nil when there are none. Each scope is bound to its
+// interface and named like the relay's scope.
+func (c *Config) serveConfig() *dhcpserver.Config {
+	return c.scopesOf(func(ci ClientInterfaceConfig) *dhcpserver.Scope { return ci.Serve })
+}
+
+// shadowConfig collects the shadowed scopes (never ones served locally), with probing off; nil when there are
+// none or shadow_off is set.
+func (c *Config) shadowConfig() *dhcpserver.Config {
+	if c.ShadowOff {
+		return nil
+	}
+	out := c.scopesOf(func(ci ClientInterfaceConfig) *dhcpserver.Scope {
+		if ci.Serve != nil {
+			return nil
+		}
+		return ci.Shadow
+	})
+	if out != nil {
+		for i := range out.Scopes {
+			out.Scopes[i].Probe = dhcpserver.ProbeOff
+			out.Scopes[i].ProbeExempt = nil
+			for j := range out.Scopes[i].Reservations {
+				out.Scopes[i].Reservations[j].Probe = ""
+			}
+		}
+	}
+	return out
+}
+
+func (c *Config) scopesOf(pick func(ClientInterfaceConfig) *dhcpserver.Scope) *dhcpserver.Config {
+	var out dhcpserver.Config
+	for _, ci := range c.ClientInterfaces {
+		sc := pick(ci)
+		if sc == nil {
+			continue
+		}
+		s := *sc
+		s.Reservations = slices.Clone(sc.Reservations)
+		s.Name, s.Interface = ci.Scope, ci.Name
+		if s.Name == "" {
+			s.Name = ci.Name
+		}
+		out.Scopes = append(out.Scopes, s)
+	}
+	if len(out.Scopes) == 0 {
+		return nil
+	}
+	return &out
 }

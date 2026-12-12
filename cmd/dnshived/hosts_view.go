@@ -5,10 +5,9 @@ package main
 
 import (
 	"net/http"
-	"path/filepath"
 	"strings"
+	"time"
 
-	"dnshived/internal/dhcpcentralrender"
 	"dnshived/internal/dhcplease"
 	"dnshived/internal/neighbors"
 )
@@ -31,11 +30,12 @@ func registerHostsViewRoutes(mux *http.ServeMux) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "too many scopes"})
 			return
 		}
-		all, err := dhcplease.ParseFile(filepath.Join(dataDir(cfg), dhcpcentralrender.CoreDHCPLeaseFileName))
+		all, err := currentLeases(cfg, time.Now())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
 		}
+		arp, arpErr := neighbors.ListAll()
 		out := make(map[string]hostsViewScope, len(names))
 		for _, name := range names {
 			sc, ok := cfg.Scopes[name]
@@ -50,12 +50,10 @@ func registerHostsViewRoutes(mux *http.ServeMux) {
 					}
 				}
 			}
-			if iface, _, _, ok := scopeNeighborView(sc); ok {
-				if list, err := neighbors.List(iface); err == nil {
-					v.NeighborsOK = true
-					if list != nil {
-						v.Neighbors = list
-					}
+			if iface, _, _, ok := scopeNeighborView(sc); ok && arpErr == nil {
+				v.NeighborsOK = true
+				if list := arp[iface]; list != nil {
+					v.Neighbors = list
 				}
 			}
 			out[name] = v

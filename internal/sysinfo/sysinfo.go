@@ -26,7 +26,25 @@ type Info struct {
 	// OS is this host's own short OS identification (e.g. "Debian GNU/Linux 13
 	// (trixie)").
 	OS string `json:"os,omitempty"`
+
+	// Absent means not known: an older daemon, the first moments after a start, or a kernel without the figure.
+	CPUBusyPct     *int     `json:"cpu_busy_pct,omitempty"`
+	CPUStealPct    *int     `json:"cpu_steal_pct,omitempty"`
+	SwapTotalMB    *int64   `json:"swap_total_mb,omitempty"`
+	SwapUsedMB     *int64   `json:"swap_used_mb,omitempty"`
+	DiskPath       string   `json:"disk_path,omitempty"`
+	DiskTotalMB    int64    `json:"disk_total_mb,omitempty"`
+	DiskUsedMB     int64    `json:"disk_used_mb,omitempty"`
+	DiskPct        int      `json:"disk_used_pct,omitempty"`
+	PressureIO     *float64 `json:"pressure_io_avg60,omitempty"`
+	PressureCPU    *float64 `json:"pressure_cpu_avg60,omitempty"`
+	PressureMemory *float64 `json:"pressure_memory_avg60,omitempty"`
 }
+
+var cpu = newCPUMeter("/proc", time.Now())
+
+// writtenDirs are where dnshived writes; the fullest of their filesystems is reported.
+var writtenDirs = []string{"/var/lib/dnshived", "/var/log", "/etc/dnshived"}
 
 // Collect reads system info from /proc.
 func Collect() Info {
@@ -81,6 +99,12 @@ func Collect() Info {
 	}
 
 	info.OS = readOSPrettyName()
+
+	info.CPUBusyPct, info.CPUStealPct = cpu.read(time.Now())
+	info.SwapTotalMB, info.SwapUsedMB = swap("/proc")
+	d := fullestDisk(writtenDirs)
+	info.DiskPath, info.DiskTotalMB, info.DiskUsedMB, info.DiskPct = d.Path, d.TotalMB, d.UsedMB, d.Pct
+	info.PressureIO, info.PressureCPU, info.PressureMemory = pressure("/proc", "io"), pressure("/proc", "cpu"), pressure("/proc", "memory")
 
 	return info
 }

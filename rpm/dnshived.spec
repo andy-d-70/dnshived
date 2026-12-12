@@ -16,6 +16,7 @@
 # value.
 %{!?_unitdir: %global _unitdir /usr/lib/systemd/system}
 %{!?_tmpfilesdir: %global _tmpfilesdir /usr/lib/tmpfiles.d}
+%{!?_sysctldir: %global _sysctldir /usr/lib/sysctl.d}
 
 # The Go binaries are built with -s -w, so there is no debug info for
 # find-debuginfo to extract.
@@ -90,6 +91,8 @@ done
 %install
 rm -rf %{buildroot}
 install -D -m 0644 debian/dnshived.tmpfiles %{buildroot}%{_tmpfilesdir}/dnshived.conf
+install -D -m 0644 packaging/sysctl/90-dnshived-neigh.conf %{buildroot}%{_sysctldir}/90-dnshived-neigh.conf
+install -D -m 0644 packaging/selinux/dnshived.cil %{buildroot}/usr/share/selinux/packages/dnshived.cil
 install -d %{buildroot}%{_prefix}/bin
 for b in %{core_binaries} %{probe_binaries} dnshived-dnsrelay; do
     install -m 0755 builds/$b %{buildroot}%{_prefix}/bin/$b
@@ -125,6 +128,32 @@ exit 0
 mkdir -p /etc/dnshived /var/lib/dnshived /var/log/dnshived
 chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
 systemd-tmpfiles --create %{_tmpfilesdir}/dnshived.conf || :
+# ARP table limits for many scopes; by name, so a file of the same name in /etc/sysctl.d wins.
+neigh_applied=no
+for s in /usr/lib/systemd/systemd-sysctl /lib/systemd/systemd-sysctl; do
+    if [ -x "$s" ] && "$s" 90-dnshived-neigh.conf >/dev/null 2>&1; then
+        neigh_applied=yes
+        break
+    fi
+done
+[ "$neigh_applied" = yes ] || sysctl -q -p /usr/lib/sysctl.d/90-dnshived-neigh.conf >/dev/null 2>&1 || :
+
+# Services that are not restarted here get the unit's out-of-memory score on their running processes.
+for u in dnshived-keepalived.service dnshived-keepalived-mgmt.service dnshived-dnsrelay.service \
+        dnshived-dnsmasq@core-dhcp.service dnshived-dnsmasq@core-dns.service; do
+    cg=$(systemctl show -p ControlGroup --value "$u" 2>/dev/null) || continue
+    [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/cgroup.procs" ] || continue
+    for p in $(cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null); do
+        echo -900 2>/dev/null >"/proc/$p/oom_score_adj" || :
+    done
+done
+
+# Raise the open-file limit of a keepalived that is already running (its unit now allows more); no restart.
+if command -v prlimit >/dev/null 2>&1; then
+    for p in $(systemctl show -p ControlGroup --value dnshived-keepalived.service 2>/dev/null | xargs -r -I{} cat /sys/fs/cgroup{}/cgroup.procs 2>/dev/null); do
+        prlimit --pid "$p" --nofile=65536:65536 >/dev/null 2>&1 || :
+    done
+fi
 
 # A fresh install does not seed cluster.json (the node boots into
 # bootstrap mode); cluster.json.example ships as schema reference.
@@ -152,6 +181,13 @@ if command -v semanage >/dev/null 2>&1 && command -v restorecon >/dev/null 2>&1;
     semanage fcontext -a -t dnsmasq_lease_t "/var/lib/dnshived/leases-.*" 2>/dev/null || :
     semanage fcontext -a -t dnsmasq_var_log_t "/var/lib/dnshived/dnsmasq-.*\.log" 2>/dev/null || :
     restorecon -R /var/lib/dnshived/ >/dev/null 2>&1 || :
+fi
+
+# SELinux: lets dnsmasq's lease script reach the daemon. Loaded before the
+# daemon restarts below, so that it creates its socket with the new type.
+if command -v semodule >/dev/null 2>&1; then
+    semodule -X 200 -i /usr/share/selinux/packages/dnshived.cil ||
+        echo "dnshived: SELinux module not loaded; DHCP client names will not resolve while SELinux is enforcing" >&2
 fi
 
 systemctl daemon-reload >/dev/null 2>&1 || :
@@ -223,10 +259,15 @@ exit 0
 
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
+if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then
+    semodule -X 200 -r dnshived >/dev/null 2>&1 || :
+fi
 exit 0
 
 %files
 %{_tmpfilesdir}/dnshived.conf
+%{_sysctldir}/90-dnshived-neigh.conf
+/usr/share/selinux/packages/dnshived.cil
 %{_prefix}/bin/dnshived
 %{_prefix}/bin/dnshived-helper
 %{_prefix}/bin/dnshived-web

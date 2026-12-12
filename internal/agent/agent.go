@@ -7,6 +7,7 @@ package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -15,17 +16,21 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"text/template"
 	"time"
 
@@ -61,9 +66,19 @@ import (
 // clock drift between nodes.
 const tokenSafetyMargin = 2 * time.Second
 
+// helperScopeBatch keeps one add-scopes request well below the helper's 64 KiB request limit.
+const helperScopeBatch = 200
+
 // settlingDuration is how long after entering STABLE the agent withholds
 // starting new scopes.
 const settlingDuration = 15 * time.Second
+
+// settlingBlocks reports whether the settling window keeps a scope closed that would otherwise open. A scope this
+// core owned in the cluster's map before it restarted (reclaim) and that no peer serves opens at once; the witness
+// grant still decides.
+func settlingBlocks(reclaim, peerServing bool) bool {
+	return !reclaim || peerServing
+}
 
 // keepalivedPIDFile is the consolidated keepalived unit's PID file, used
 // in direct (non-privsep) mode.
@@ -102,15 +117,27 @@ type AuthorityInputs struct {
 	// compared with the peers after a start; it only stops a scope from starting.
 	MembershipHold string
 	StartHold      string
+
+	// Disabled is the operator's switch for the scope's DHCP and DNS.
+	Disabled bool
+
+	// StartQueued: many scopes were enabled at once and this one's batch has not come. It only stops a start.
+	StartQueued bool
 }
 
 // scopeServeAllowed is the SINGLE safety predicate.
 func scopeServeAllowed(in AuthorityInputs) (bool, string) {
+	if in.Disabled {
+		return false, "disabled by operator"
+	}
 	if in.State != fsm.StateStable {
 		return false, "not STABLE: " + string(in.State)
 	}
 	if in.MembershipHold != "" {
 		return false, "membership: " + in.MembershipHold
+	}
+	if !in.CurrentlyServing && in.StartQueued {
+		return false, "waiting for its start batch"
 	}
 	if !in.CurrentlyServing && in.StartHold != "" {
 		return false, "config not verified: " + in.StartHold
@@ -308,18 +335,25 @@ func vrrpPriority(serve, allowed bool) int {
 type relayGateway interface {
 	Available() bool
 	SetPSK(psk string) error
-	Authorize(scope string, incarnation uint64, tokens []json.RawMessage, reason string) (string, error)
+	Authorize(scope string, incarnation uint64, tokens []json.RawMessage, quorum int, reason string) (string, error)
 	Revoke(scope string) error
+}
+
+// reachVerdict tells whether this core reaches a majority of the cluster's external targets.
+type reachVerdict interface {
+	Verdict() (ok bool, why string)
 }
 
 type Agent struct {
 	mu          sync.Mutex
 	constructMu sync.Mutex
+	ramp        startRamp
 	// mgmtRestartPending: the last mgmt-VIP config change wasn't applied
 	// (reload failed), so the next render applies it again even if the file is
 	// unchanged.
 	mgmtRestartPending bool
 	topoTrunks         []string
+	topoFiltered       map[string]string
 	topoRunner         *topobeacon.Runner
 	topoCtx            context.Context
 	role               string
@@ -356,10 +390,10 @@ type Agent struct {
 	// centralDNSUpstream is dnsmasq.central's own upstream forwarders.
 	centralDNSUpstream []string
 
-	nodeIPSuffixes map[string]string
+	nodeIPSuffixes atomic.Pointer[map[string]string]
 
 	// vrrpUnicast is the cluster-wide default for scopes without vrrp_unicast.
-	vrrpUnicast *bool
+	vrrpUnicast atomic.Pointer[bool]
 
 	// coreDNSAddress/coreDHCPAddress are the two core instances' own loopback
 	// bind addresses.
@@ -384,7 +418,11 @@ type Agent struct {
 	// successfully started at least once.
 	relayReady bool
 
-	coreDNSReady  bool
+	coreDNSReady bool
+	// refusedConfigs holds, per file, the configuration dnsmasq refused last. Guarded by mu.
+	refusedConfigs map[string]refusedConfig
+	// ownDHCPUnused: see noteOwnDHCPUnused. Guarded by mu.
+	ownDHCPUnused map[string]string
 	coreDHCPReady bool
 
 	// dnsRelayReady is whether the node-wide dnshived-dnsrelay instance has
@@ -431,6 +469,7 @@ type Agent struct {
 	coreDHCPHostsHash string
 
 	coreDNSDynamicHostsHash string
+	refusedNames            map[string]bool // guarded by coreDNSDynamicHostsMu
 	coreDNSDynamicHostsMu   sync.Mutex
 
 	// coreDHCPHostsMu serializes applyCoreDHCPHostsFile end to end (read
@@ -439,6 +478,11 @@ type Agent struct {
 
 	localDHCPLeases *leasesync.Store
 	peerDHCPLeases  *leasesync.Store
+
+	// storeDHCPLeases are the active leases of the replicated lease store (the relays' own DHCP server and
+	// the dnsmasq import), set by the daemon; not exchanged with peers, every core reads the store itself.
+	storeLeasesMu   sync.Mutex
+	storeDHCPLeases []leasesync.SyncedLease
 
 	leaseGapCounts map[string]map[string]int
 
@@ -461,6 +505,8 @@ type Agent struct {
 	// scopeMonitor holds the live KindScope beacon state once
 	// StartScopeBeacons has been called.
 	scopeMonitor      *topobeacon.ScopeMonitor
+	reach             reachVerdict
+	peerOnVLANFn      func(scope string) bool // tests only; nil uses scopeMonitor
 	scopeBeaconRunner *topobeacon.ScopeBeaconRunner
 	// scopeProbeFn asks the beacon scheduler to probe scopes at once; tests replace it.
 	scopeProbeFn        func(names ...string)
@@ -480,7 +526,11 @@ type Agent struct {
 
 	// Convergence settling — wall-clock (see settlingDuration).
 	stableSince time.Time
-	lastState   fsm.State
+
+	// reclaim holds the scopes this core owned in the cluster's map when it restarted (AllowReclaim); they skip the
+	// first settling window when no peer serves them.
+	reclaim   map[string]bool
+	lastState fsm.State
 
 	// startedAt is when this Agent (and therefore this daemon process) came
 	// into existence — set once here, never mutated.
@@ -504,6 +554,10 @@ type Agent struct {
 	helperClient *helper.Client
 	// vrrpDumpOverride replaces the helper call in tests.
 	vrrpDumpOverride func() ([]byte, error)
+	// reloadKeepalivedOverride replaces the helper reload in tests.
+	reloadKeepalivedOverride func() (bool, error)
+	// emptyKeepalivedReloadAt is the last reload asked for because keepalived ran without its instances.
+	emptyKeepalivedReloadAt time.Time
 
 	// relayGate, when set, is the DHCP relay's authority gate: a scope's gate is
 	// opened on the relay by authorize with the held witness tokens, and closed
@@ -519,6 +573,10 @@ type Agent struct {
 	// mgmtVIPStateMu guards mgmtVIPStateCached.
 	mgmtVIPStateMu     sync.Mutex
 	mgmtVIPStateCached string
+
+	// leaseSync: the cluster's lease store replicates (set by the daemon); lets locally answered scopes run on
+	// several cores.
+	leaseSync atomic.Bool
 }
 
 // New creates an agent.
@@ -590,17 +648,25 @@ func (a *Agent) scopeCount() int {
 	return len(a.allScopes())
 }
 
+// witnessConnsPerCore is how many token requests may be under way to one core. A round renews every served scope
+// with every core and has to end well before a permission does.
+const witnessConnsPerCore = 8
+
+// slowRenewal is when a renewal round is reported.
+const slowRenewal = 5 * time.Second
+
 // newWitnessClient builds the bounded, reusable HTTP client used for every
 // acquireWitness/renewWitness call.
 func newWitnessClient(useTLS bool) *http.Client {
 	c := &http.Client{
 		Timeout: 3 * time.Second,
 		Transport: &http.Transport{
-			MaxIdleConns:      10,
-			MaxConnsPerHost:   2,
-			IdleConnTimeout:   30 * time.Second,
-			DisableKeepAlives: false,
-			DialContext:       (&net.Dialer{Timeout: 1 * time.Second}).DialContext,
+			MaxIdleConns:        64,
+			MaxIdleConnsPerHost: witnessConnsPerCore,
+			MaxConnsPerHost:     witnessConnsPerCore,
+			IdleConnTimeout:     30 * time.Second,
+			DisableKeepAlives:   false,
+			DialContext:         (&net.Dialer{Timeout: 1 * time.Second}).DialContext,
 		},
 	}
 	if useTLS {
@@ -652,8 +718,16 @@ func relayRefused(err error) bool {
 }
 
 // relayCluster is the view the relay config is rendered from: the scopes, this node's ID and the core peers.
+// SetLeaseSync records whether DHCP leases replicate between the cores; the relay config follows on the next
+// refresh.
+func (a *Agent) SetLeaseSync(on bool) { a.leaseSync.Store(on) }
+
 func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.Cluster {
-	c := config.Cluster{Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID}
+	c := config.Cluster{
+		Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID,
+		DefaultDHCPOptions: a.defaultDHCPOptions,
+		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
+	}
 	if a.observer != nil {
 		c.Peers = a.observer.AllPeerAddrs()
 	}
@@ -678,7 +752,14 @@ func (a *Agent) authorizeRelay(scope string) error {
 	if err := a.relayGate.SetPSK(a.psk); err != nil {
 		return err
 	}
-	if _, err := a.relayGate.Authorize(scope, a.incarnation, tokens, "witness held"); err != nil {
+	quorum, reason := 0, "witness held"
+	if needed, standalone, viaFailure := a.requiredArbiterQuorum(scope); standalone {
+		quorum, reason = needed, "the only configured core"
+		if viaFailure {
+			reason = "every peer unreachable past the fail-grace period; " + a.reachWhy()
+		}
+	}
+	if _, err := a.relayGate.Authorize(scope, a.incarnation, tokens, quorum, reason); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -793,12 +874,36 @@ func (a *Agent) SetCentralDNSUpstream(upstream []string) {
 	a.dnsRenderVer.Add(1)
 }
 
+// SetNodeIPSuffixes may be called at any time; readers see the old or the new map, never a mix.
 func (a *Agent) SetNodeIPSuffixes(suffixes map[string]string) {
-	a.nodeIPSuffixes = suffixes
+	if suffixes == nil {
+		a.nodeIPSuffixes.Store(nil)
+		return
+	}
+	m := maps.Clone(suffixes)
+	a.nodeIPSuffixes.Store(&m)
+}
+
+func (a *Agent) nodeIPSuffixMap() map[string]string {
+	if m := a.nodeIPSuffixes.Load(); m != nil {
+		return *m
+	}
+	return nil
+}
+
+// SetReachTargets sets the external reachability verdict a core needs before it serves alone after its peers failed.
+// Call it before Run.
+func (a *Agent) SetReachTargets(r reachVerdict) {
+	a.reach = r
 }
 
 func (a *Agent) SetVRRPUnicast(on *bool) {
-	a.vrrpUnicast = on
+	if on == nil {
+		a.vrrpUnicast.Store(nil)
+		return
+	}
+	v := *on
+	a.vrrpUnicast.Store(&v)
 }
 
 func (a *Agent) SetCoreDNSAddress(address string) {
@@ -829,6 +934,11 @@ func (a *Agent) SetPlatform(platform *config.Platform) {
 
 func (a *Agent) localParent(canonical string) string {
 	return a.platform.ResolveParent(a.role, canonical)
+}
+
+// ScopeInterface is the VLAN interface name sc has on this node.
+func (a *Agent) ScopeInterface(sc config.ScopeConfig) string {
+	return ifname.InterfaceName(a.localParent(sc.Parent), sc.VLANID)
 }
 
 // resolveScopeParents returns a copy of scopes with every entry's own
@@ -882,6 +992,9 @@ func (a *Agent) StartTopoBeacon(ctx context.Context, role string, interval time.
 	a.mu.Unlock()
 	if !a.RefreshTopoBeacon() {
 		loglevel.Infof("[AGENT:SKIP] topology beacon has no interface yet (no scopes, no mgmt interface) — picked up as soon as one is configured")
+	}
+	if interval > 0 {
+		go a.keepTrunkFiltersOff(ctx, interval)
 	}
 	return store
 }
@@ -998,7 +1111,7 @@ func (a *Agent) resolveScopePeerAddr(sc config.ScopeConfig, role string) string 
 			return addr
 		}
 	}
-	suffix := a.nodeIPSuffixes[role]
+	suffix := a.nodeIPSuffixMap()[role]
 	if suffix == "" {
 		return ""
 	}
@@ -1016,7 +1129,7 @@ func configScopeAddr(sc config.ScopeConfig, role string) string {
 
 // unicastOn is the scope's vrrp_unicast, else the cluster default, else false (multicast).
 func (a *Agent) unicastOn(sc config.ScopeConfig) bool {
-	on := a.vrrpUnicast
+	on := a.vrrpUnicast.Load()
 	if sc.VRRPUnicast != nil {
 		on = sc.VRRPUnicast
 	}
@@ -1238,9 +1351,22 @@ func (a *Agent) ConstructPlane() {
 	}
 	sort.Strings(names)
 
+	registered := false
+	if a.helperClient != nil && len(names) > 0 {
+		registered = true
+		for i := 0; i < len(names); i += helperScopeBatch {
+			batch := names[i:min(i+helperScopeBatch, len(names))]
+			if err := a.helperClient.AddScopes(batch); err != nil {
+				loglevel.Warnf("[AGENT:WARN] register %d scope(s) with the helper at once: %v — registering one by one", len(batch), err)
+				registered = false
+				break
+			}
+		}
+	}
+
 	built := 0
 	for _, name := range names {
-		if a.constructScope(name, allScopes[name]) {
+		if a.constructScope(name, allScopes[name], registered) {
 			a.mu.Lock()
 			a.ready[name] = time.Now()
 			a.mu.Unlock()
@@ -1296,19 +1422,42 @@ func (a *Agent) servesScopes() bool {
 	return true
 }
 
-func (a *Agent) constructScope(name string, sc config.ScopeConfig) bool {
+// leftoverDnsmasqRunning reports whether a per-scope dnsmasq unit from an old version still runs. Stopping one that
+// systemd does not know costs a systemctl call per scope (about 3 s for 100 scopes at every start).
+func leftoverDnsmasqRunning(st daemonstatus.Status) bool {
+	switch st.ActiveState {
+	case "", "inactive", "failed":
+		return false
+	}
+	return true
+}
+
+// leftoverDnsmasq is leftoverDnsmasqRunning for a scope; when systemd could not be asked it says yes, so the
+// unit is stopped as before.
+func (a *Agent) leftoverDnsmasq(scope string) bool {
+	c := a.unitCache()
+	if c.Get("dnshived-dnsmasq@*.service").Error != "" {
+		return true
+	}
+	return leftoverDnsmasqRunning(c.Get("dnshived-dnsmasq@" + scope + ".service"))
+}
+
+// constructScope builds one scope's interface; registered says the helper already knows the scope.
+func (a *Agent) constructScope(name string, sc config.ScopeConfig, registered bool) bool {
 	sc.Parent = a.localParent(sc.Parent)
 	iface := ifname.InterfaceName(sc.Parent, sc.VLANID)
 
 	if !a.shouldSkipInterfaceRebuild(name, iface) {
-		if err := a.createInterface(name, sc); err != nil {
+		if err := a.createInterface(name, sc, registered); err != nil {
 			loglevel.Warnf("[AGENT:ERROR] scope %s: create interface %s: %v", name, iface, err)
 			return false
 		}
 	}
 
-	if err := a.stopDnsmasqUnit(name); err != nil {
-		loglevel.Warnf("[AGENT:WARN] scope %s: stop leftover per-scope dnsmasq: %v (continuing)", name, err)
+	if a.leftoverDnsmasq(name) {
+		if err := a.stopDnsmasqUnit(name); err != nil {
+			loglevel.Warnf("[AGENT:WARN] scope %s: stop leftover per-scope dnsmasq: %v (continuing)", name, err)
+		}
 	}
 
 	if sc.DNSMasqDisabled {
@@ -1371,7 +1520,8 @@ func (a *Agent) constructRelayPlane() bool {
 // relayScopes and restarts dnshived-relay only when the rendered content
 // changed or the unit isn't running.
 func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
-	cfg, err := relayrender.RenderRelayConfig(a.relayCluster(relayScopes), relayrender.DefaultServerAddr)
+	opts := relayrender.Options{LeaseSync: a.leaseSync.Load()}
+	cfg, err := relayrender.RenderRelayConfigWith(a.relayCluster(relayScopes), relayrender.DefaultServerAddr, opts)
 	if err != nil {
 		return false, false, fmt.Errorf("render relay config: %w", err)
 	}
@@ -1390,7 +1540,8 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 		return false, false, nil
 	}
 
-	if err := relayrender.WriteRelayConfig(RelayConfigPath, a.relayCluster(relayScopes), relayrender.DefaultServerAddr); err != nil {
+	a.noteOwnDHCPUnused(a.relayCluster(relayScopes))
+	if err := relayrender.WriteRelayConfigWith(RelayConfigPath, a.relayCluster(relayScopes), relayrender.DefaultServerAddr, opts); err != nil {
 		return false, false, fmt.Errorf("write relay config: %w", err)
 	}
 
@@ -1477,6 +1628,10 @@ func (a *Agent) constructDNSRelayPlane() bool {
 }
 
 func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
+	if a.unitInTransition("dnshived-dnsrelay.service") {
+		loglevel.Infof("[AGENT:DNSRELAY_WAIT] dnshived-dnsrelay is still starting or stopping — applying its configuration next round")
+		return false, true, nil
+	}
 	cluster := config.Cluster{
 		Scopes:                a.resolveScopeParents(scopes),
 		CoreDNSAddress:        a.coreDNSAddress,
@@ -1503,6 +1658,17 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	cacheHash := contentHash(string(cacheData))
 
 	a.mu.Lock()
+	unknownCache := a.dnsRelayCacheHash == ""
+	a.mu.Unlock()
+	if unknownCache {
+		if h := a.dnsRelayStartedWith(); h != "" {
+			a.mu.Lock()
+			a.dnsRelayCacheHash = h
+			a.mu.Unlock()
+		}
+	}
+
+	a.mu.Lock()
 	changed := a.dnsRelayConfigHash != hash
 	cacheChanged := a.dnsRelayCacheHash != cacheHash
 	a.mu.Unlock()
@@ -1526,6 +1692,9 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 		if err != nil {
 			return true, false, fmt.Errorf("restart dnshived-dnsrelay: %w", err)
 		}
+		if !throttled {
+			a.recordDNSRelayStart(cacheHash)
+		}
 	}
 	if throttled {
 		return true, true, nil
@@ -1536,6 +1705,48 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	a.dnsRelayCacheHash = cacheHash
 	a.mu.Unlock()
 	return true, false, nil
+}
+
+// dnsRelayAppliedFile records the cache settings the running DNS relay process was started with, and its PID: cache
+// settings take effect only at a restart, so a freshly started daemon would otherwise restart the DNS relay (a DNS
+// gap on every scope, cache lost) just to be sure.
+const dnsRelayAppliedFile = "dnsrelay-applied.json"
+
+type dnsRelayApplied struct {
+	CacheHash string `json:"cache_hash"`
+	PID       int    `json:"pid"`
+}
+
+// dnsRelayStartedWith returns the cache hash the running DNS relay was started with, or "" when that process is not
+// the one recorded.
+func (a *Agent) dnsRelayStartedWith() string {
+	b, err := os.ReadFile(filepath.Join(a.dataDir, dnsRelayAppliedFile))
+	if err != nil {
+		return ""
+	}
+	var rec dnsRelayApplied
+	if json.Unmarshal(b, &rec) != nil || rec.CacheHash == "" || rec.PID <= 0 {
+		return ""
+	}
+	st := a.unitCache().Get("dnshived-dnsrelay.service")
+	if st.ActiveState != "active" || st.PID != rec.PID {
+		return ""
+	}
+	return rec.CacheHash
+}
+
+func (a *Agent) recordDNSRelayStart(cacheHash string) {
+	st := a.unitCache().Get("dnshived-dnsrelay.service")
+	if st.ActiveState != "active" || st.PID <= 0 {
+		return
+	}
+	b, err := json.Marshal(dnsRelayApplied{CacheHash: cacheHash, PID: st.PID})
+	if err != nil {
+		return
+	}
+	if err := atomicWriteFile(filepath.Join(a.dataDir, dnsRelayAppliedFile), b, 0o640); err != nil {
+		loglevel.Warnf("[AGENT:WARN] record the DNS relay start: %v", err)
+	}
 }
 
 // refreshDNSRelayConfig is constructDNSRelayPlane's steady-state
@@ -1634,6 +1845,21 @@ func (a *Agent) unitActive(unit string) bool {
 	return a.unitCache().Get(unit).ActiveState == "active"
 }
 
+// unitInTransition reports a unit that is starting, stopping or reloading: restarting it then only queues another job
+// behind the running one (with hundreds of scopes the DNS relay's start took longer than the helper waits, and each
+// failed restart started the next).
+func (a *Agent) unitInTransition(unit string) bool {
+	st := a.unitCache().Get(unit)
+	if st.ActiveState == "" && st.Error != "" {
+		return true
+	}
+	switch st.ActiveState {
+	case "activating", "deactivating", "reloading":
+		return true
+	}
+	return false
+}
+
 func (a *Agent) unitsChanged() {
 	a.unitCache().Invalidate()
 }
@@ -1714,54 +1940,111 @@ func mergeReservations(real []config.Reservation, local, peer []leasesync.Synced
 	return out
 }
 
+// publishableName is what a client's name must look like to go into the DNS hosts file: labels of letters, digits,
+// "-" and "_", so that it cannot add names or lines of its own.
+var publishableName = regexp.MustCompile(`^[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?)*$`)
+
+// domainNames lists every configured name of the local domains, disabled ones too: a client must not take one.
+func domainNames(domains []config.LocalDomain) []config.DNSRecord {
+	return append(config.ExpandedLocalDomainRecords(domains), config.DisabledLocalDomainRecords(domains)...)
+}
+
 // dynamicDNSHosts computes the DHCP-name-to-DNS sync entries to publish
-// via central DNS's own reload-capable addn-hosts file.
-func dynamicDNSHosts(scopes map[string]config.ScopeConfig, global []config.DNSRecord, local, peer []leasesync.SyncedLease) []dnscentralrender.DynamicHostEntry {
+// via central DNS's own reload-capable addn-hosts file. Configured names
+// win; of two clients with one name the earlier lease keeps it.
+func dynamicDNSHosts(scopes map[string]config.ScopeConfig, global []config.DNSRecord, local, peer []leasesync.SyncedLease) (published []dnscentralrender.DynamicHostEntry, refused []string) {
 	staticNames := make(map[string]bool)
 	reservedMAC := make(map[string]bool)
+	taken := func(name string) { staticNames[strings.ToLower(strings.TrimSuffix(name, "."))] = true }
 	for _, sc := range scopes {
 		for _, r := range sc.DNSRecords {
-			staticNames[strings.ToLower(r.Name)] = true
+			taken(r.Name)
 		}
 		for _, res := range sc.Reservations {
 			reservedMAC[strings.ToLower(res.MAC)] = true
-			if res.Hostname != "" {
-				staticNames[strings.ToLower(res.Hostname)] = true
+			for _, n := range res.DNSNames() {
+				taken(n)
 			}
 		}
 	}
 	for _, r := range global {
-		staticNames[strings.ToLower(r.Name)] = true
+		taken(r.Name)
+	}
+
+	// When an address was first leased may be known to one view only; the choice between two clients of one
+	// name must not depend on which view a core happens to hold.
+	first := map[string]int64{}
+	for _, entries := range [][]leasesync.SyncedLease{local, peer} {
+		for _, l := range entries {
+			key := strings.ToLower(l.MAC) + " " + l.IP
+			if l.LeasedAt != 0 && (first[key] == 0 || l.LeasedAt < first[key]) {
+				first[key] = l.LeasedAt
+			}
+		}
 	}
 
 	seenMAC := make(map[string]bool)
-	var out []dnscentralrender.DynamicHostEntry
-	add := func(entries []leasesync.SyncedLease) {
+	var named []leasesync.SyncedLease
+	for _, entries := range [][]leasesync.SyncedLease{local, peer} {
 		for _, l := range entries {
 			key := strings.ToLower(l.MAC)
 			if seenMAC[key] {
 				continue
 			}
 			seenMAC[key] = true
-			if l.Hostname == "" || reservedMAC[key] {
-				continue
+			if l.Hostname != "" && !reservedMAC[key] {
+				l.LeasedAt = first[key+" "+l.IP]
+				named = append(named, l)
 			}
-			if staticNames[strings.ToLower(l.Hostname)] {
-				continue
-			}
-			out = append(out, dnscentralrender.DynamicHostEntry{Hostname: l.Hostname, IP: l.IP})
 		}
 	}
-	add(local)
-	add(peer)
-	return out
+	slices.SortFunc(named, func(x, y leasesync.SyncedLease) int {
+		if (x.LeasedAt == 0) != (y.LeasedAt == 0) {
+			if x.LeasedAt == 0 {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(cmp.Compare(x.LeasedAt, y.LeasedAt), cmp.Compare(strings.ToLower(x.MAC), strings.ToLower(y.MAC)))
+	})
+	holder := make(map[string]string, len(named))
+	for _, l := range named {
+		name := strings.ToLower(strings.TrimSuffix(l.Hostname, "."))
+		switch h, held := holder[name]; {
+		case !publishableName.MatchString(name):
+			refused = append(refused, fmt.Sprintf("%q from %s (%s): not a host name", l.Hostname, l.MAC, l.IP))
+		case staticNames[name]:
+			refused = append(refused, fmt.Sprintf("%q from %s (%s): a configured name", l.Hostname, l.MAC, l.IP))
+		case held:
+			refused = append(refused, fmt.Sprintf("%q from %s (%s): held by %s", l.Hostname, l.MAC, l.IP, h))
+		default:
+			holder[name] = l.MAC
+			published = append(published, dnscentralrender.DynamicHostEntry{Hostname: l.Hostname, IP: l.IP})
+		}
+	}
+	return published, refused
+}
+
+// logRefusedNames logs each DHCP name that is not published once, when it first appears. The caller holds
+// coreDNSDynamicHostsMu.
+func (a *Agent) logRefusedNames(refused []string) {
+	now := make(map[string]bool, len(refused))
+	for _, r := range refused {
+		now[r] = true
+		if !a.refusedNames[r] {
+			loglevel.Warnf("[AGENT:DNSNAME] not publishing %s", r)
+		}
+	}
+	a.refusedNames = now
 }
 
 func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err error) {
 	a.coreDNSDynamicHostsMu.Lock()
 	defer a.coreDNSDynamicHostsMu.Unlock()
 
-	entries := dynamicDNSHosts(a.allScopes(), a.globalDNSRecords, a.localDHCPLeases.Snapshot(), a.peerDHCPLeases.Snapshot())
+	local, peer := a.dhcpLeaseViews()
+	entries, refused := dynamicDNSHosts(a.allScopes(), append(domainNames(a.localDomains), a.globalDNSRecords...), local, peer)
+	a.logRefusedNames(refused)
 	text, err := dnscentralrender.RenderDynamicHosts(entries)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DNS dynamic hosts file: %w", err)
@@ -1800,9 +2083,17 @@ func (a *Agent) HandleLocalLeaseEvent(action, mac, ip, hostname string, expiresA
 		return
 	}
 	var wireAction string
+	var leasedAt int64
 	switch action {
 	case "add", "old":
-		a.localDHCPLeases.Upsert(leasesync.SyncedLease{MAC: mac, IP: ip, ExpiresAt: expiresAt, Hostname: hostname})
+		l := leasesync.SyncedLease{MAC: mac, IP: ip, ExpiresAt: expiresAt, Hostname: hostname}
+		if action == "add" {
+			l.LeasedAt = time.Now().Unix()
+		}
+		a.localDHCPLeases.Upsert(l)
+		if got, ok := a.localDHCPLeases.Get(mac); ok {
+			leasedAt = got.LeasedAt
+		}
 		wireAction = "upsert"
 	case "del":
 		a.localDHCPLeases.Remove(mac)
@@ -1817,7 +2108,7 @@ func (a *Agent) HandleLocalLeaseEvent(action, mac, ip, hostname string, expiresA
 	if _, _, err := a.applyCoreDNSDynamicHostsFile(); err != nil {
 		loglevel.Warnf("[AGENT:ERROR] apply central DNS dynamic hosts file: %v", err)
 	}
-	a.pushLeaseToPeer(mac, ip, hostname, expiresAt, wireAction)
+	a.pushLeaseToPeer(mac, ip, hostname, expiresAt, leasedAt, wireAction)
 }
 
 // macHasRealReservation reports whether mac already has an operator-
@@ -1834,12 +2125,12 @@ func (a *Agent) macHasRealReservation(mac string) bool {
 	return false
 }
 
-func (a *Agent) pushLeaseToPeer(mac, ip, hostname string, expiresAt int64, wireAction string) {
+func (a *Agent) pushLeaseToPeer(mac, ip, hostname string, expiresAt, leasedAt int64, wireAction string) {
 	if a.observer == nil {
 		return
 	}
 	for _, addr := range a.observer.AllPeerAddrs() {
-		l := leasesync.SyncedLease{MAC: mac, IP: ip, ExpiresAt: expiresAt, Hostname: hostname}
+		l := leasesync.SyncedLease{MAC: mac, IP: ip, ExpiresAt: expiresAt, Hostname: hostname, LeasedAt: leasedAt}
 		if err := leasesync.Push(a.witnessHTTPClient(), a.witnessScheme(), addr, l, wireAction); err != nil {
 			loglevel.Warnf("[AGENT:LEASESYNC] push %s to %s failed: %v", wireAction, addr, err)
 		}
@@ -2080,7 +2371,8 @@ func (a *Agent) applyCoreDHCPHostsFile() (reloaded, throttled bool, err error) {
 	defer a.coreDHCPHostsMu.Unlock()
 
 	real := dhcpcentralrender.Reservations(config.Cluster{Scopes: a.allScopes()})
-	merged := mergeReservations(real, a.localDHCPLeases.Snapshot(), a.peerDHCPLeases.Snapshot())
+	local, peer := a.dhcpLeaseViews()
+	merged := mergeReservations(real, local, peer)
 	text, err := dhcpcentralrender.RenderHostsFile(merged)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DHCP hosts file: %w", err)
@@ -2204,15 +2496,26 @@ func (a *Agent) applyCoreDNSConfig() (restarted, throttled bool, err error) {
 
 	a.mu.Lock()
 	changed := a.coreDNSConfigHash != hash
+	unknown := a.coreDNSConfigHash == ""
 	a.mu.Unlock()
 	if !changed {
 		if a.unitActive("dnshived-dnsmasq@core-dns.service") {
 			return false, false, nil
 		}
 	}
+	if unknown && a.appliedOnDisk(coreDNSConfigPath(a.dataDir), text, "dnshived-dnsmasq@core-dns.service") {
+		a.mu.Lock()
+		a.coreDNSConfigHash = hash
+		a.mu.Unlock()
+		return false, false, nil
+	}
 
-	if err := atomicWriteFile(coreDNSConfigPath(a.dataDir), []byte(text), 0640); err != nil {
+	why, err := a.writeTestedConfig("central DNS", coreDNSConfigPath(a.dataDir), text)
+	if err != nil {
 		return false, false, fmt.Errorf("write dnsmasq.central config: %w", err)
+	}
+	if why != "" {
+		return a.keepPreviousConfig(coreDNSConfigPath(a.dataDir), "dnshived-dnsmasq@core-dns.service", why, a.restartCoreDNSUnit)
 	}
 	throttled, err = a.restartCoreDNSUnit()
 	if err != nil {
@@ -2253,7 +2556,7 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 	text, err := dhcpcentralrender.Render(config.Cluster{
 		Scopes:             a.allScopes(),
 		DefaultDHCPOptions: a.defaultDHCPOptions,
-		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixes},
+		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
 	}, a.dataDir)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DHCP config: %w", err)
@@ -2262,15 +2565,26 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 
 	a.mu.Lock()
 	changed := a.coreDHCPConfigHash != hash
+	unknown := a.coreDHCPConfigHash == ""
 	a.mu.Unlock()
 	if !changed {
 		if a.unitActive("dnshived-dnsmasq@core-dhcp.service") {
 			return false, false, nil
 		}
 	}
+	if unknown && a.appliedOnDisk(coreDHCPConfigPath(a.dataDir), text, "dnshived-dnsmasq@core-dhcp.service") {
+		a.mu.Lock()
+		a.coreDHCPConfigHash = hash
+		a.mu.Unlock()
+		return false, false, nil
+	}
 
-	if err := atomicWriteFile(coreDHCPConfigPath(a.dataDir), []byte(text), 0640); err != nil {
+	why, err := a.writeTestedConfig("central DHCP", coreDHCPConfigPath(a.dataDir), text)
+	if err != nil {
 		return false, false, fmt.Errorf("write central DHCP config: %w", err)
+	}
+	if why != "" {
+		return a.keepPreviousConfig(coreDHCPConfigPath(a.dataDir), "dnshived-dnsmasq@core-dhcp.service", why, a.restartCoreDHCPUnit)
 	}
 	throttled, err = a.restartCoreDHCPUnit()
 	if err != nil {
@@ -2284,6 +2598,25 @@ func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
 	a.coreDHCPConfigHash = hash
 	a.mu.Unlock()
 	return true, false, nil
+}
+
+// appliedOnDisk reports whether a running unit already uses text: the file holds exactly text and the unit became
+// active after the file was last written. A freshly started daemon does not know what it applied
+// before; without this it restarted both central dnsmasq instances (a short DNS and DHCP gap) on every start.
+func (a *Agent) appliedOnDisk(path, text, unit string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != text {
+		return false
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	st := a.unitCache().Get(unit)
+	if st.ActiveState != "active" || st.ActiveSince.IsZero() {
+		return false
+	}
+	return st.ActiveSince.After(fi.ModTime())
 }
 
 // contentHash is the shared hash primitive behind
@@ -2475,9 +2808,11 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 	// One SIGDATA dump and one interface snapshot for the whole tick, each
 	// parsed once, not asked for again per scope.
 	var vStates map[string]string
+	var dumpErr error
 	var snap *netsnap.Snapshot
 	if len(toCheck) > 0 {
-		if d, err := a.vrrpDump(); err == nil {
+		var d []byte
+		if d, dumpErr = a.vrrpDump(); dumpErr == nil {
 			vStates = vrrpstate.ParseInstanceStates(d)
 		}
 		snap, _ = takeNetSnapshot() // on failure each scope asks the kernel itself, as before
@@ -2565,11 +2900,17 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 
 	driftedKeepalived := false
 	if checkKeepalived {
-		if st := a.unitCache().Get("dnshived-keepalived.service"); st.ActiveState != "active" {
+		if st := a.unitCache().Get("dnshived-keepalived.service"); st.ActiveState != "active" && st.Error == "" {
 			found = append(found, PlaneHealth{What: "keepalived",
 				Detail: fmt.Sprintf("dnshived-keepalived.service is %s (expected active)", st.ActiveState), Healable: true})
 			driftedKeepalived = true
 		}
+	}
+
+	if checkKeepalived && !driftedKeepalived && dumpErr != nil && strings.Contains(dumpErr.Error(), vrrpstate.NoInstances) {
+		found = append(found, PlaneHealth{What: "keepalived",
+			Detail: fmt.Sprintf("dnshived-keepalived runs without its scope instances, so this core holds no scope VIP (%v)", dumpErr), Healable: true})
+		a.reloadEmptyKeepalived(dumpErr)
 	}
 
 	if len(driftedScopes) > 0 || driftedKeepalived {
@@ -2584,6 +2925,7 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 	}
 
 	found = append(found, a.checkTrunkLinkState()...)
+	found = append(found, a.checkNeighbourTable()...)
 	found = append(found, a.checkPeerMgmtHealth()...)
 	found = append(found, a.checkOrphans()...)
 
@@ -2621,8 +2963,12 @@ func (a *Agent) checkTrunkLinkState() []PlaneHealth {
 		a.trunkLinkDown = make(map[string]bool)
 	}
 	for _, trunk := range names {
-		up, ok := readCarrierFor(a.localParent(trunk))
+		local := a.localParent(trunk)
+		up, ok := readCarrierFor(local)
 		if !ok {
+			if !interfaceExistsFor(local) {
+				found = append(found, PlaneHealth{Scope: trunk, What: "trunk_missing", Detail: missingTrunkDetail(trunk, local)})
+			}
 			continue
 		}
 		readings = append(readings, trunkReading{trunk: trunk, up: up})
@@ -2632,7 +2978,7 @@ func (a *Agent) checkTrunkLinkState() []PlaneHealth {
 		}
 		a.trunkLinkDown[trunk] = isDown
 		if isDown {
-			detail := fmt.Sprintf("carrier lost on %s — every scope on this trunk force-closed", trunk)
+			detail := fmt.Sprintf("carrier lost on %s", trunk)
 			if trunk == a.mgmtIface {
 				detail = fmt.Sprintf("carrier lost on %s (management interface) — no scope is affected, but this node's own primary reachability path is degraded", trunk)
 			}
@@ -2709,6 +3055,56 @@ func (a *Agent) RestoreTrunkReliability(entries map[string]reliability.Entry) {
 // disabled).
 // readCarrierFor is readCarrier; tests replace it.
 var readCarrierFor = readCarrier
+
+// neighbourTableFor reads the IPv4 neighbour (ARP) table's entry count and its hard limit; ok is false when either
+// cannot be read.
+var neighbourTableFor = func() (entries, limit int, ok bool) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/neigh/default/gc_thresh3")
+	if err != nil {
+		return 0, 0, false
+	}
+	limit, err = strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		return 0, 0, false
+	}
+	arp, err := os.ReadFile("/proc/net/arp")
+	if err != nil {
+		return 0, 0, false
+	}
+	return max(bytes.Count(arp, []byte{'\n'})-1, 0), limit, true
+}
+
+// neighboursPerScope is what one scope costs in the ARP table: the two other cores and the probe host.
+const neighboursPerScope = 3
+
+// checkNeighbourTable reports an ARP table that is close to its limit, or too small for this many scopes. When it is
+// full the kernel drops new entries: VRRP messages to the other cores fail and clients may not be reached.
+func (a *Agent) checkNeighbourTable() []PlaneHealth {
+	entries, limit, ok := neighbourTableFor()
+	if !ok || limit <= 0 {
+		return nil
+	}
+	scopes := a.scopeCount()
+	need := neighboursPerScope*scopes + 64
+	if entries*10 < limit*9 && need <= limit {
+		return nil
+	}
+	return []PlaneHealth{{Scope: "arp", What: "neighbour_table", Detail: fmt.Sprintf(
+		"ARP table holds %d of at most %d entries (net.ipv4.neigh.default.gc_thresh3); %d scopes need about %d plus the clients: raise the limit (docs/INSTALL.md)",
+		entries, limit, scopes, need)}}
+}
+
+var interfaceExistsFor = func(iface string) bool {
+	_, err := os.Stat(filepath.Join("/sys/class/net", iface))
+	return err == nil
+}
+
+func missingTrunkDetail(trunk, local string) string {
+	if local == trunk {
+		return fmt.Sprintf("%s has no interface on this core: no interface is named %s and this core has no mapping for it; its scopes cannot be built here", trunk, trunk)
+	}
+	return fmt.Sprintf("%s is %s on this core, but there is no interface %s; its scopes cannot be built here", trunk, local, local)
+}
 
 func readCarrier(iface string) (up bool, ok bool) {
 	data, err := os.ReadFile(filepath.Join("/sys/class/net", iface, "carrier"))
@@ -2792,7 +3188,11 @@ func (a *Agent) buildAuthority(scope string, in ReconcileInputs, currentlyServin
 		leaseExpires = l.ExpiresAt
 	}
 
+	sc, _ := a.scopeConfig(scope)
+
 	return AuthorityInputs{
+		Disabled:         sc.DNSMasqDisabled,
+		StartQueued:      a.ramp.waits(scope),
 		State:            in.State,
 		OwnsScope:        owns,
 		LeaseValid:       leaseValid,
@@ -2831,6 +3231,18 @@ func runConcurrent[T any](items []T, maxConcurrency int, fn func(T)) {
 	wg.Wait()
 }
 
+// splitDisabledCloses takes the served scopes that are now disabled out of the decisions.
+func splitDisabledCloses(decisions []gateDecision, scopes map[string]config.ScopeConfig) (disabled, rest []gateDecision) {
+	for _, d := range decisions {
+		if d.wasServing && !d.desired.Serve && scopes[d.scope].DNSMasqDisabled {
+			disabled = append(disabled, d)
+		} else {
+			rest = append(rest, d)
+		}
+	}
+	return disabled, rest
+}
+
 func splitCloseOpenDecisions(decisions []gateDecision) (closes, opens []gateDecision) {
 	for _, d := range decisions {
 		if d.desired.Serve {
@@ -2866,6 +3278,15 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	}
 	sort.Strings(scopes)
 
+	owned := make(map[string]bool, len(in.OwnedScopes))
+	for _, s := range in.OwnedScopes {
+		owned[s] = true
+	}
+	a.ramp.step(time.Unix(in.Now, 0),
+		func(s string) bool { sc, ok := currentScopes[s]; return ok && !sc.DNSMasqDisabled },
+		func(s string) bool { return a.serving[s] },
+		func(s string) bool { return owned[s] })
+
 	// Any scope not yet in a.ready failed construction at startup (or has
 	// never been attempted) — retry it here rather than leaving it
 	// permanently unbuilt.
@@ -2890,7 +3311,17 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 		auth := a.buildAuthority(scope, in, wasServing)
 		allowed, reason := scopeServeAllowed(auth)
 
-		forceSettlingClose := settling && allowed && !wasServing
+		forceSettlingClose := false
+		if settling && allowed && !wasServing {
+			reclaim := a.reclaim[scope]
+			forceSettlingClose = settlingBlocks(reclaim, reclaim && a.peerCurrentlyServing(scope))
+			if !forceSettlingClose {
+				loglevel.Infof("[AGENT:RECLAIM] scope %s: this core owned it before its restart and no one serves it — opening without the settling wait", scope)
+			}
+		}
+		if !settling {
+			delete(a.reclaim, scope)
+		}
 		effAllowed := allowed && !forceSettlingClose
 
 		if effAllowed {
@@ -2954,6 +3385,25 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 
 	a.mu.Unlock()
 
+	results := make([]gateResult, 0, len(decisions))
+	var resultsMu sync.Mutex
+	apply := func(d gateDecision) gateResult {
+		r := a.ApplyDesiredAuthority(d.scope, d.wasServing, d.desired)
+		resultsMu.Lock()
+		results = append(results, r)
+		resultsMu.Unlock()
+		return r
+	}
+	// A scope the operator disabled stops before the plane refreshes below, which can take long. Other closes wait:
+	// a handover must not close long before the address moves.
+	disabled, remaining := splitDisabledCloses(decisions, currentScopes)
+	runConcurrent(disabled, maxConcurrentGateOps, func(d gateDecision) {
+		apply(d)
+		a.mu.Lock()
+		delete(a.serving, d.scope)
+		a.mu.Unlock()
+	})
+
 	// Retry construction for anything not yet built, before evaluating any
 	// gate action this tick.
 	a.constructMu.Lock()
@@ -2966,7 +3416,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 				"removed while this tick waited for constructMu", scope)
 			continue
 		}
-		if a.constructScope(scope, sc) {
+		if a.constructScope(scope, sc, false) {
 			constructedScopes[scope] = true
 		}
 	}
@@ -3001,24 +3451,30 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	a.constructMu.Unlock()
 
 	// Phase 2: execute WITHOUT the lock.
-	closeDecisions, openDecisions := splitCloseOpenDecisions(decisions)
+	closeDecisions, openDecisions := splitCloseOpenDecisions(remaining)
 
-	results := make([]gateResult, 0, len(decisions))
-	var resultsMu sync.Mutex
-	collect := func(d gateDecision) {
-		r := a.ApplyDesiredAuthority(d.scope, d.wasServing, d.desired)
-		resultsMu.Lock()
-		results = append(results, r)
-		resultsMu.Unlock()
-	}
+	collect := func(d gateDecision) { apply(d) }
+	gatesStart := time.Now()
 	runConcurrent(closeDecisions, maxConcurrentGateOps, collect)
-	runConcurrent(openDecisions, maxConcurrentGateOps, collect)
+	deferred := openWithinBudget(openDecisions, openBudget, func(d gateDecision) { a.recordOpened(apply(d)) })
+	if len(deferred) > 0 {
+		loglevel.Infof("[AGENT:OPEN] %d scope(s) wait for the next pass", len(deferred))
+		// A scope whose open was put off keeps its VRRP priority: it must not take the address yet.
+		decisions = slices.DeleteFunc(decisions, func(d gateDecision) bool { return deferred[d.scope] })
+	}
+	vrrpStart := time.Now()
 
 	var committedPriorities map[string]int
 	if !(needsKeepalived && keepalivedConstructed) {
 		if full, ok := a.reconcileVRRPPriorities(decisions, lastPriorities, constructedScopes, decisionStart); ok {
 			committedPriorities = full
 		}
+	}
+
+	if took := time.Since(decisionStart); took >= slowPass {
+		loglevel.Warnf("[AGENT:SLOW] reconcile pass took %s: building %s, gates %s, VRRP %s",
+			took.Round(time.Millisecond), gatesStart.Sub(decisionStart).Round(time.Millisecond),
+			vrrpStart.Sub(gatesStart).Round(time.Millisecond), time.Since(vrrpStart).Round(time.Millisecond))
 	}
 
 	// Phase 3: re-acquire lock and commit bookkeeping.
@@ -3082,6 +3538,8 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 		var reason string
 		if r, ok := resultByScope[scope]; ok {
 			reason = r.reason
+		} else if deferred[scope] {
+			reason = reasonOpenDeferred
 		} else {
 			auth := a.buildAuthority(scope, in, a.serving[scope])
 			_, reason = scopeServeAllowed(auth)
@@ -3163,6 +3621,10 @@ func (a *Agent) trackUnserved(scope string, servingHere bool, reason string, in 
 		case !st.atStart && now.Sub(st.since) >= unservedGapLog:
 			loglevel.Infof("[AGENT:UNSERVED] scope %s was served by no node for %s, now served by %s", scope, now.Sub(st.since).Round(time.Second), servedBy)
 		}
+		delete(a.unserved, scope)
+		return
+	}
+	if a.ramp.expected(scope) {
 		delete(a.unserved, scope)
 		return
 	}
@@ -3380,16 +3842,56 @@ func (a *Agent) rebalanceApproved(scope string) bool {
 
 // --- Witness token management ---
 
-func (a *Agent) requiredArbiterQuorum() (needed int, standalone bool, viaFailure bool) {
+// requiredArbiterQuorum is how many arbiters must agree before this core serves scope. A core configured alone
+// needs itself. A core whose configured peers all failed serves alone only while it still reaches a majority of the
+// external targets and hears no peer on the scope's VLAN; otherwise it may be the one cut off, and it keeps needing
+// the configured majority, which it cannot get (no second server in a split).
+func (a *Agent) requiredArbiterQuorum(scope string) (needed int, standalone bool, viaFailure bool) {
 	if a.observer == nil {
 		return 2, false, false
 	}
 	total := a.observer.EffectiveQuorum().TotalVoters
-	if total <= 1 {
-		rawTotal := a.observer.Quorum().TotalVoters
-		return 1, true, rawTotal > 1
+	if total > 1 {
+		return total/2 + 1, false, false
 	}
-	return total/2 + 1, false, false
+	rawTotal := a.observer.Quorum().TotalVoters
+	if rawTotal <= 1 {
+		return 1, true, false
+	}
+	if why := a.loneServeRefusal(scope); why != "" {
+		loglevel.InfoOnChange("lone:"+scope, "refused", "[AGENT:STANDALONE_REFUSED] scope %s: every peer is unreachable, but this core does not serve alone: %s", scope, why)
+		return rawTotal/2 + 1, false, false
+	}
+	loglevel.InfoOnChange("lone:"+scope, "allowed", "[AGENT:STANDALONE_ALLOWED] scope %s: every peer is unreachable and this core %s", scope, a.reachWhy())
+	return 1, true, true
+}
+
+func (a *Agent) loneServeRefusal(scope string) string {
+	if a.reach == nil {
+		return "no reachability check is running"
+	}
+	if ok, why := a.reach.Verdict(); !ok {
+		return why
+	}
+	if a.peerHeardOnVLAN(scope) {
+		return "a peer still answers on this scope's VLAN"
+	}
+	return ""
+}
+
+func (a *Agent) peerHeardOnVLAN(scope string) bool {
+	if a.peerOnVLANFn != nil {
+		return a.peerOnVLANFn(scope)
+	}
+	return a.scopeMonitor != nil && a.scopeMonitor.PeerReachable(scope, cluster.OtherCoreRoles(a.role))
+}
+
+func (a *Agent) reachWhy() string {
+	if a.reach == nil {
+		return "no reachability check"
+	}
+	_, why := a.reach.Verdict()
+	return why
 }
 
 // arbiterCandidate is one arbiter instance this node may poll for a
@@ -3507,7 +4009,7 @@ func (a *Agent) acquireWitness(scope string) bool {
 			delete(a.tokenRaw[scope], r.addr)
 		}
 	}
-	required, standalone, viaFailure := a.requiredArbiterQuorum()
+	required, standalone, viaFailure := a.requiredArbiterQuorum(scope)
 	quorumOK := agreed >= required
 	if quorumOK {
 		a.witness[scope] = WitnessState{Held: true, ExpiresAt: minExpiry}
@@ -3520,19 +4022,20 @@ func (a *Agent) acquireWitness(scope string) bool {
 	a.tokenMu.Unlock()
 
 	if !quorumOK {
-		loglevel.Warnf("[AGENT:TOKEN_DENY] quorum not reached for scope %s (%d/%d arbiter instance(s) agreed, need %d)",
+		loglevel.WarnOnChange("witness:"+scope, fmt.Sprintf("deny %d/%d need %d", agreed, len(candidates), required),
+			"[AGENT:TOKEN_DENY] quorum not reached for scope %s (%d/%d arbiter instance(s) agreed, need %d)",
 			scope, agreed, len(candidates), required)
 		return false
 	}
 	if standalone {
 		if viaFailure {
-			loglevel.Warnf("[AGENT:STANDALONE] witness confirmed for scope %s — a configured peer has been unreachable past the fail-grace period, serving without peer quorum until it reconnects and stabilizes", scope)
+			loglevel.WarnOnChange("witness:"+scope, "standalone-failure", "[AGENT:STANDALONE] witness confirmed for scope %s — a configured peer has been unreachable past the fail-grace period, serving without peer quorum until it reconnects and stabilizes", scope)
 		} else {
-			loglevel.Warnf("[AGENT:STANDALONE] witness confirmed for scope %s — this is the only configured core node (no peers left after offboard), serving without peer quorum until a replacement is onboarded", scope)
+			loglevel.WarnOnChange("witness:"+scope, "standalone-alone", "[AGENT:STANDALONE] witness confirmed for scope %s — this is the only configured core node (no peers left after offboard), serving without peer quorum until a replacement is onboarded", scope)
 		}
 		return true
 	}
-	loglevel.InfoOnChange("token:"+scope, fmt.Sprintf("%d/%d", agreed, len(candidates)), "[AGENT:TOKEN_ACQ] witness confirmed for scope %s (%d/%d arbiter instance(s) agreed)", scope, agreed, len(candidates))
+	loglevel.InfoOnChange("witness:"+scope, fmt.Sprintf("%d/%d", agreed, len(candidates)), "[AGENT:TOKEN_ACQ] witness confirmed for scope %s (%d/%d arbiter instance(s) agreed)", scope, agreed, len(candidates))
 	return true
 }
 
@@ -3656,6 +4159,31 @@ func (a *Agent) renewFromInstance(scope string, c arbiterCandidate, tokenJSON js
 
 // --- token renewal loop ---
 
+// renewScope extends one scope's permission and its relay gate.
+func (a *Agent) renewScope(scope string, closePending bool) {
+	if closePending {
+		if !a.acquireWitness(scope) {
+			loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s while its relay close is pending", scope)
+		}
+		a.retryClosePending(scope)
+		return
+	}
+	// The round's list is from its start: a scope closed since then needs nothing.
+	a.mu.Lock()
+	served := a.serving[scope]
+	a.mu.Unlock()
+	if !served {
+		return
+	}
+	if !a.acquireWitness(scope) {
+		loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s", scope)
+		return
+	}
+	if err := a.authorizeRelay(scope); relayRefused(err) {
+		loglevel.Warnf("[AGENT:TOKEN_EXPIRE] relay did not extend scope %s: %v", scope, err)
+	}
+}
+
 // renewalLoop takes ticker/quit as PARAMETERS, not read live off
 // a.renewTicker/a.quitRenew.
 func (a *Agent) renewalLoop(ticker *time.Ticker, quit chan struct{}) {
@@ -3678,22 +4206,11 @@ func (a *Agent) renewalLoop(ticker *time.Ticker, quit chan struct{}) {
 			}
 			a.mu.Unlock()
 
-			runConcurrent(scopes, maxConcurrentGateOps, func(scope string) {
-				if pending[scope] {
-					if !a.acquireWitness(scope) {
-						loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s while its relay close is pending", scope)
-					}
-					a.retryClosePending(scope)
-					return
-				}
-				if !a.acquireWitness(scope) {
-					loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s", scope)
-					return
-				}
-				if err := a.authorizeRelay(scope); relayRefused(err) {
-					loglevel.Warnf("[AGENT:TOKEN_EXPIRE] relay did not extend scope %s: %v", scope, err)
-				}
-			})
+			started := time.Now()
+			runConcurrent(scopes, maxConcurrentGateOps, func(scope string) { a.renewScope(scope, pending[scope]) })
+			if took := time.Since(started); took >= slowRenewal {
+				loglevel.Warnf("[AGENT:RENEW_SLOW] renewing %d scope(s) took %s; a permission lasts about 12s, scopes may stop", len(scopes), took.Round(time.Millisecond))
+			}
 		case <-quit:
 			return
 		}
@@ -3702,10 +4219,12 @@ func (a *Agent) renewalLoop(ticker *time.Ticker, quit chan struct{}) {
 
 // --- Privileged operations (dispatch to helper or direct) ---
 
-func (a *Agent) createInterface(scope string, sc config.ScopeConfig) error {
+func (a *Agent) createInterface(scope string, sc config.ScopeConfig, registered bool) error {
 	if a.helperClient != nil {
-		if err := a.helperClient.AddScopes([]string{scope}); err != nil {
-			return fmt.Errorf("sync helper allowlist for scope %s: %w", scope, err)
+		if !registered {
+			if err := a.helperClient.AddScopes([]string{scope}); err != nil {
+				return fmt.Errorf("sync helper allowlist for scope %s: %w", scope, err)
+			}
 		}
 		return a.helperClient.CreateInterface(scope, sc.Parent, sc.VLANID, sc.NodeIP, sc.VIP)
 	}
@@ -3872,10 +4391,45 @@ func (a *Agent) ensureKeepalivedRunning() error {
 	return errNoHelper
 }
 
+// StopPersisting stops every later write of the trunk statistics to disk. Used before a node wipes its data.
+func (a *Agent) StopPersisting() {
+	if a.trunkReliability != nil {
+		a.trunkReliability.StopPersisting()
+	}
+}
+
+// emptyKeepalivedReloadEvery limits the reloads asked for by reloadEmptyKeepalived.
+const emptyKeepalivedReloadEvery = time.Minute
+
+// reloadEmptyKeepalived makes keepalived read its configuration file again after it was found running without any
+// scope instance (a reload that could not read the file leaves keepalived 2.2 empty). The file on disk is the last
+// full render, so nothing is rendered here and the priorities stay as decided.
+func (a *Agent) reloadEmptyKeepalived(cause error) {
+	a.mu.Lock()
+	if time.Since(a.emptyKeepalivedReloadAt) < emptyKeepalivedReloadEvery {
+		a.mu.Unlock()
+		return
+	}
+	a.emptyKeepalivedReloadAt = time.Now()
+	a.mu.Unlock()
+	loglevel.Warnf("[AGENT:KEEPALIVED_EMPTY] keepalived runs without its scope instances (%v): reloading its configuration", cause)
+	if throttled, err := a.reloadKeepalived(); err != nil {
+		loglevel.Warnf("[AGENT:KEEPALIVED_EMPTY] reload failed: %v", err)
+	} else if throttled {
+		loglevel.Infof("[AGENT:KEEPALIVED_EMPTY] reload throttled by the helper, next check retries")
+		a.mu.Lock()
+		a.emptyKeepalivedReloadAt = time.Time{}
+		a.mu.Unlock()
+	}
+}
+
 // reloadKeepalived reloads the consolidated keepalived unit after its
 // config has been re-rendered.
 func (a *Agent) reloadKeepalived() (throttled bool, err error) {
 	defer a.unitsChanged()
+	if a.reloadKeepalivedOverride != nil {
+		return a.reloadKeepalivedOverride()
+	}
 	if a.helperClient != nil {
 		return a.helperClient.ReloadKeepalived()
 	}
@@ -3960,9 +4514,11 @@ func (a *Agent) MgmtVRRPState() (string, error) {
 // RefreshMgmtVIPStateCache calls MgmtVRRPState (a real signal/helper round
 // trip) and stores the result for CachedMgmtVIPState to read cheaply.
 func (a *Agent) RefreshMgmtVIPStateCache() {
-	state, err := a.MgmtVRRPState()
-	if err != nil {
-		state = ""
+	state := ""
+	if _, statErr := os.Stat(mgmtVIPConfPath(a.dataDir)); !os.IsNotExist(statErr) {
+		if s, err := a.MgmtVRRPState(); err == nil {
+			state = s
+		}
 	}
 	a.mgmtVIPStateMu.Lock()
 	a.mgmtVIPStateCached = state
@@ -4108,14 +4664,46 @@ func atomicRender(path string, tmpl *template.Template, data interface{}) error 
 	return atomicWriteFile(path, buf.Bytes(), 0o600)
 }
 
+// selinuxXattr holds a file's SELinux label.
+const selinuxXattr = "security.selinux"
+
+// copyLabel gives dst the value of attr that src has. A replacement file is created with the directory's default
+// label; copying the label of the file it replaces keeps it readable for the confined service that reads it from the
+// moment it is renamed into place. Nothing to copy (no SELinux, first write) is not an error.
+func copyLabel(src, dst, attr string) error {
+	buf := make([]byte, 256)
+	for {
+		n, err := syscall.Getxattr(src, attr, buf)
+		switch {
+		case errors.Is(err, syscall.ERANGE):
+			buf = make([]byte, len(buf)*4)
+			continue
+		case errors.Is(err, syscall.ENODATA), errors.Is(err, syscall.ENOTSUP), errors.Is(err, os.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		}
+		return syscall.Setxattr(dst, attr, buf[:n], 0)
+	}
+}
+
 // atomicWriteFile writes data to path via a temp file + fsync + rename,
 // cleaning up the temp file on every failure path.
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
-	tmp := path + ".tmp"
-	os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	os.Remove(path + ".tmp") // fixed temp name of older versions
+	// A unique temp name: two writers of the same file must not remove or rename each other's half-written temp.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
+	}
+	tmp := f.Name()
+	if err := f.Chmod(perm); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := copyLabel(path, tmp, selinuxXattr); err != nil {
+		loglevel.Warnf("[AGENT:SELINUX] keep the label of %s on its replacement: %v (the helper relabels before the next reload)", path, err)
 	}
 	if err := chownToServiceUser(f, os.Geteuid()); err != nil {
 		f.Close()
@@ -4222,6 +4810,18 @@ func (a *Agent) readyScopeSet(extra map[string]bool) map[string]bool {
 		out[s] = true
 	}
 	return out
+}
+
+// AllowReclaim marks scopes the cluster's map gave this core when it restarted.
+func (a *Agent) AllowReclaim(scopes []string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.reclaim == nil {
+		a.reclaim = make(map[string]bool, len(scopes))
+	}
+	for _, s := range scopes {
+		a.reclaim[s] = true
+	}
 }
 
 // StableSince returns when this node's FSM state last changed.
@@ -4347,8 +4947,14 @@ func (a *Agent) ExplainAuthority(scope string, in ReconcileInputs) AuthorityChec
 			Detail: fmt.Sprintf("token %s vs watermark %s", auth.SelfToken, auth.Watermark)},
 	}
 
+	if auth.Disabled {
+		checks = append(checks, CheckResult{Name: "enabled", Pass: false, Detail: "disabled by operator"})
+	}
 	if auth.MembershipHold != "" {
 		checks = append(checks, CheckResult{Name: "membership", Pass: false, Detail: auth.MembershipHold})
+	}
+	if auth.StartQueued && !auth.CurrentlyServing {
+		checks = append(checks, CheckResult{Name: "start_batch", Pass: false, Detail: "waiting for its start batch"})
 	}
 	if auth.StartHold != "" && !auth.CurrentlyServing {
 		checks = append(checks, CheckResult{Name: "config_verified", Pass: false, Detail: auth.StartHold})

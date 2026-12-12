@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dnshived/internal/loglevel"
@@ -22,10 +24,16 @@ import (
 
 const (
 	tokenTTL        = 15 * time.Second
-	nonceMaxAge     = 60 // seconds
 	cleanupInterval = 2 * time.Second
-	timestampWindow = 5 // seconds
+	// timestampWindow is how far a request's timestamp may differ from this core's clock. It is wide so that
+	// clocks that drift apart do not stop the grants; replays are refused by the nonce cache, which keeps a nonce
+	// for as long as its timestamp can be accepted from either side.
+	timestampWindow = 60 // seconds
+	nonceMaxAge     = 2*timestampWindow + 5
 )
+
+// clockHealthy is only reported: a clock error must not stop the grants. A variable for the tests.
+var clockHealthy = func() bool { return timehealth.IsHealthyStrict(5 * time.Second) }
 
 // Manager tracks granted scope tokens and serves the token API.
 type Manager struct {
@@ -45,6 +53,9 @@ type Manager struct {
 	// grantsPausedUntil: grants are flushed to disk asynchronously, so after a restart this
 	// arbiter may have forgotten a grant that is still valid; it grants nothing new until that has expired.
 	grantsPausedUntil time.Time
+	started           int64 // unix seconds
+
+	clockBad atomic.Bool
 }
 
 // New creates a Manager.
@@ -57,7 +68,38 @@ func New(psk []byte, quorumFunc func() bool, dataDir string) *Manager {
 		dataDir:    dataDir,
 
 		grantsPausedUntil: time.Now().Add(tokenTTL),
+		started:           time.Now().Unix(),
 	}
+}
+
+// StopPersisting stops every later write of the grants to disk. Used before a node wipes its data.
+func (m *Manager) StopPersisting() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.dataDir = ""
+	m.dirty = false
+}
+
+// ReleaseOwner drops every grant held by nodeID and returns the released scopes, sorted. Only the holder itself may
+// ask for this, after it has stopped serving: a grant dropped while its holder still serves allows two servers.
+func (m *Manager) ReleaseOwner(nodeID string) []string {
+	if nodeID == "" {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var released []string
+	for scope, t := range m.tokens {
+		if t.Owner == nodeID {
+			delete(m.tokens, scope)
+			released = append(released, scope)
+		}
+	}
+	if len(released) > 0 {
+		m.dirty = true
+	}
+	sort.Strings(released)
+	return released
 }
 
 // ResumeGrants ends the startup pause early.
@@ -117,7 +159,8 @@ func (m *Manager) cleanupLoop() {
 
 		// Debounced persistence flush.
 		var snapshot map[string]*Token
-		if m.dirty {
+		dir := m.dataDir
+		if m.dirty && dir != "" {
 			snapshot = make(map[string]*Token, len(m.tokens))
 			for scope, tok := range m.tokens {
 				snapshot[scope] = tok
@@ -127,11 +170,50 @@ func (m *Manager) cleanupLoop() {
 		m.mu.Unlock()
 
 		if snapshot != nil {
-			if err := saveTokens(m.dataDir, snapshot); err != nil {
+			if err := saveTokens(dir, snapshot); err != nil {
 				loglevel.Warnf("[ARBITER:WARN] persist tokens: %v", err)
 			}
 		}
 	}
+}
+
+// noteClock logs when this core's clock turns unhealthy or healthy again. It never refuses a grant.
+func (m *Manager) noteClock() {
+	bad := !clockHealthy()
+	if m.clockBad.Swap(bad) == bad {
+		return
+	}
+	if bad {
+		loglevel.Warnf("[ARBITER:CLOCK] this core's clock is not synchronised or is more than 5 s off; grants continue, check the time service")
+		return
+	}
+	loglevel.Infof("[ARBITER:CLOCK] this core's clock is synchronised again")
+}
+
+// inWindow refuses a request whose timestamp is further than timestampWindow from this core's clock.
+func (m *Manager) inWindow(w http.ResponseWriter, now, ts int64, node string) bool {
+	if abs64(now-ts) <= timestampWindow {
+		return true
+	}
+	loglevel.Warnf("[ARBITER:CLOCK] request from %s refused: its clock differs from this core's by %d s (limit %d s), check the time service on both",
+		node, now-ts, timestampWindow)
+	http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	return false
+}
+
+// signedBeforeStart: the nonce cache is empty after a restart, so a request signed before it could be replayed while
+// its timestamp is still in the window.
+func signedBeforeStart(now, ts, started int64) bool {
+	return now-started < nonceMaxAge && ts < started
+}
+
+func (m *Manager) freshSinceStart(w http.ResponseWriter, now, ts int64, node string) bool {
+	if !signedBeforeStart(now, ts, m.started) {
+		return true
+	}
+	loglevel.Warnf("[ARBITER:REPLAY] request from %s refused: signed %d s before this core started", node, m.started-ts)
+	http.Error(w, "signed before restart", http.StatusBadRequest)
+	return false
 }
 
 // handleRequest handles POST /api/v1/token/request — a worker asks to
@@ -140,10 +222,7 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if !m.checkTrustedHost(w, r) {
 		return
 	}
-	if !timehealth.IsHealthyStrict(5 * time.Second) {
-		http.Error(w, "arbiter time unhealthy", http.StatusServiceUnavailable)
-		return
-	}
+	m.noteClock()
 	if !m.quorumFunc() {
 		http.Error(w, "no quorum", http.StatusServiceUnavailable)
 		return
@@ -169,10 +248,8 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Timestamp window check.
 	now := time.Now().Unix()
-	if abs64(now-req.Timestamp) > timestampWindow {
-		http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	if !m.inWindow(w, now, req.Timestamp, req.NodeID) || !m.freshSinceStart(w, now, req.Timestamp, req.NodeID) {
 		return
 	}
 
@@ -238,10 +315,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	if !m.checkTrustedHost(w, r) {
 		return
 	}
-	if !timehealth.IsHealthyStrict(5 * time.Second) {
-		http.Error(w, "arbiter time unhealthy", http.StatusServiceUnavailable)
-		return
-	}
+	m.noteClock()
 	if !m.quorumFunc() {
 		http.Error(w, "no quorum", http.StatusServiceUnavailable)
 		return
@@ -264,8 +338,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now().Unix()
-	if abs64(now-req.Timestamp) > timestampWindow {
-		http.Error(w, "timestamp out of window", http.StatusBadRequest)
+	if !m.inWindow(w, now, req.Timestamp, req.Token.Owner) || !m.freshSinceStart(w, now, req.Timestamp, req.Token.Owner) {
 		return
 	}
 

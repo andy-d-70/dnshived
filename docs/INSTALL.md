@@ -21,8 +21,9 @@ gotchas).
 - RHEL-family: `golang` ≥1.24, `rpm-build`
 - Ubuntu 24.04's `golang-go` is only 1.22: install Go 1.24+ from
   [go.dev/dl](https://go.dev/dl/) there.
-- Go 1.24 builds it, but Go 1.24 and older no longer get security fixes; use 1.26.11,
-  1.25.13 or newer (see [SECURITY.md](SECURITY.md)).
+- The DNS relay module needs Go 1.26 (with `GOTOOLCHAIN=auto` Go downloads it).
+- Go 1.24 builds the rest, but Go 1.24 and older no longer get security fixes; use 1.26.12,
+  a current 1.27 or newer (see [SECURITY.md](SECURITY.md)).
 
 **To run** (installed automatically as package dependencies):
 - `systemd`, `iproute2` (`iproute` on RHEL-family), `adduser`
@@ -38,12 +39,24 @@ gotchas).
   `dnshived-preflight` runs at install time and reports anything
   missing, and stops a conflicting `dnsmasq.service`.
 
+**Time synchronisation (required on every core and probe host):**
+- Run chrony (recommended) or ntpd/ntpsec with at least three time
+  sources. The cores compare times with each other: DHCP lease times,
+  the permissions the cores grant each other to serve a scope, the logs
+  and the audit log.
+- systemd-timesyncd is not enough: it follows a single server and checks
+  it at most every 34 minutes.
+- Debian/Ubuntu: `apt install chrony` (it replaces systemd-timesyncd).
+  CentOS Stream and Rocky Linux run chrony by default.
+- Check with `chronyc tracking` (`Leap status : Normal`) or
+  `timedatectl` (`System clock synchronized: yes`).
+
 ## Get the source
 
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.10   # latest release
+git checkout v0.9.8.11   # latest release
 ```
 
 `main` is ongoing development past the latest tag. Don't use `v0.9.8`
@@ -73,6 +86,139 @@ Both packages contain every binary (core daemon, helper, web UI, probe,
 both relays). The role a host takes is set by the config it ends up
 with (`/etc/dnshived/cluster.json` for a core node,
 `/etc/dnshived/probe.json` for a probe host), not by what is installed.
+
+## Interface names: trunk1, trunk2, mgmt
+
+Operating systems name the same network card differently (`ens19` on
+Debian, `eth1` on an older CentOS, `enp6s0` on bare metal). A cluster
+therefore uses its own neutral names, the interface aliases:
+
+- `trunk1`, `trunk2`, ... for the trunks that carry the scope VLANs, numbered
+  in the order they were picked in the setup wizard;
+- `mgmt` for the management interface.
+
+Scopes and settings only use these names (a scope sits on `trunk1`, VLAN
+104). Every core maps each alias to its own interface, and so does every
+probe host:
+
+| Alias    | core-1 (Debian) | core-3 (CentOS) |
+|----------|-----------------|-----------------|
+| `mgmt`   | `ens18`         | `eth0`          |
+| `trunk1` | `ens19`         | `eth1`          |
+| `trunk2` | `ens20`         | `eth2`          |
+
+How a core gets its mapping:
+
+- **Setup.** The founding core maps the aliases to the interfaces picked in
+  the wizard. For every other core the wizard finds its interfaces by a
+  short broadcast on each trunk (the interface that hears it is the one on
+  the same network). A trunk where nothing was heard gets the founding
+  core's name, and the wizard says so.
+- **Join or replace.** The same broadcast match runs against the new core.
+- **Sharing.** Each core shares its own mapping with the others through
+  the configuration journal, so every core and the web interface know all
+  of them.
+
+Where it is shown: the topology view lists each core's interfaces as
+`trunk1 · ens19` and `mgmt: mgmt · ens18`, and the VLAN interfaces under
+the core's own names (`eth1.104` on core-3). A core that cannot find the
+interface behind an alias reports it on the Overview ("trunk1 is eth1 on
+this core, but there is no interface eth1"); the scopes of that trunk
+cannot be built on that core until the mapping is right.
+
+Where it is stored: `platform.worker_overrides` and
+`platform.mgmt_overrides` in `/etc/dnshived/cluster.json`, one entry per
+core role. To correct a core's own mapping, change its own role's entry
+on that core and restart `dnshived` there; the others take it over from
+the journal. A probe host keeps its mapping in `interface_map` in
+`/etc/dnshived/probe.json` (it starts with the names of the core that
+adopted it; restart `dnshived-probe` after a change).
+
+Clusters set up before aliases keep their names (for example `ens19`);
+those work exactly as before, with the same per-core mapping where a core
+names an interface differently. Scopes imported into a cluster with
+aliases from an older export are moved to the alias that one of the
+cores maps to the old name (the same on every core).
+
+## Host network: trunk interfaces
+
+The trunk parents (the interfaces that carry the scope VLANs, without an
+address of their own) are the admin's to prepare; dnshived does not
+change the host's network manager.
+
+- **No DHCP client or network manager on a trunk parent.** On
+  NetworkManager hosts (RHEL-family default) an unconfigured interface
+  gets an automatic "Wired connection" DHCP profile that retries forever
+  and resets the interface's settings. Mark the trunks and their VLAN
+  interfaces unmanaged (example for trunks `eth1` and `eth2`):
+  ```sh
+  printf '[keyfile]\nunmanaged-devices=interface-name:eth1;interface-name:eth1.*;interface-name:eth2;interface-name:eth2.*\n' \
+    | sudo tee /etc/NetworkManager/conf.d/90-dnshived-trunks.conf
+  sudo nmcli general reload
+  sudo ip link set eth1 up && sudo ip link set eth2 up
+  ```
+  NetworkManager takes an interface down when it releases it, so bring
+  the trunks up again right away (dnshived also does it at its next
+  start). Do this before the node joins, or expect a short VLAN outage
+  on that node.
+- **Reverse-path filtering off on trunk parents.** Peer beacons arrive
+  on an address-less trunk with a source routed via management, and
+  `rp_filter` 1 or 2 drops them. Debian 13 and the RHEL family switch it
+  on by default.
+
+  *What dnshived does:* every few seconds the daemon checks its trunk
+  parents and has the helper set `rp_filter` back to `0` on a trunk
+  without an IPv4 address. This repairs it after anything that applies the
+  host's sysctl settings again (a package upgrade, `sysctl --system`); the
+  daemon log says so (`[TOPOBEACON:RPFILTER]`). No sysctl file is needed
+  for this.
+
+  *What you must do:* `net.ipv4.conf.all.rp_filter` must be `0`. The
+  kernel uses the higher of `all` and the interface value, and dnshived
+  does not change host-wide settings:
+  ```sh
+  printf 'net.ipv4.conf.all.rp_filter = 0\n' \
+    | sudo tee /etc/sysctl.d/90-dnshived-trunks.conf
+  sudo sysctl -p /etc/sysctl.d/90-dnshived-trunks.conf
+  ```
+  A trunk that also has an IPv4 address (an untagged scope on it) is not
+  changed either: set `net.ipv4.conf.<trunk>.rp_filter = 0` in the same
+  file. If a trunk stays filtered, the Overview names the setting
+  ("TRUNK PATH: ... hears no beacon from any peer on ... (...)").
+
+- **ARP table limits (set by the package).** A core keeps an ARP entry
+  on every scope network for each other core and the probe host (about 3
+  per scope), plus the clients it talks to. Linux allows 1024 entries by
+  default (`net.ipv4.neigh.default.gc_thresh3`), which runs out at about
+  340 scopes: the kernel logs "neighbor table overflow", the VRRP
+  messages between the cores fail and clients may not be reached. The
+  package therefore installs `/usr/lib/sysctl.d/90-dnshived-neigh.conf`
+  (4096 / 8192 / 16384 entries, enough for about 3000 scopes) and applies
+  it on installation; the system applies it again at every boot. To use
+  other values, put a file with the same name into `/etc/sysctl.d`; it
+  replaces the package's file. If the table still comes close to its
+  limit, the Overview reports it ("ARP table holds ... of at most ...").
+  Check: `sysctl net.ipv4.neigh.default.gc_thresh3` prints `16384`.
+
+- **Disk pressure on the Overview (optional).** The Telemetry card shows
+  Linux's pressure figures ("IO wait"). The RHEL family builds them but
+  usually leaves them off; the card then shows "–". To switch them on, add
+  `psi=1` to the kernel command line and reboot:
+  ```sh
+  sudo grubby --update-kernel=ALL --args=psi=1
+  ```
+  Check: `cat /proc/pressure/io` prints a line starting with `some`.
+
+Check: `nmcli -t -f DEVICE,STATE dev` lists the trunks as `unmanaged`,
+and `cat /proc/sys/net/ipv4/conf/all/rp_filter` and `.../conf/eth1/rp_filter`
+print `0`.
+
+Reachability targets: a core pings the cluster's `reach_targets` (or the
+default gateway) through an unprivileged ICMP socket. Debian 13 and RHEL
+10 allow that for every group by default; check that
+`cat /proc/sys/net/ipv4/ping_group_range` prints `0	2147483647` (or a
+range that holds the `dnshived` group). Without it a core whose peers
+have all failed never serves DHCP alone.
 
 ## Configuration
 

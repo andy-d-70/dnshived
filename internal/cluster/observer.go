@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand"
@@ -54,8 +55,23 @@ func signPingBody(psk []byte, body []byte) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-// maxIdentityBodyBytes bounds any wire-decoded identity.Identity payload.
-const maxIdentityBodyBytes = 64 * 1024
+// maxIdentityBodyBytes bounds any wire-decoded identity.Identity payload. An identity carries about 170 bytes per
+// scope the core holds, so this allows about 6,000 scopes (versions before 0.9.8.11 accepted 64 KiB).
+const maxIdentityBodyBytes = 1 << 20
+
+var errIdentityTooLarge = fmt.Errorf("handshake larger than %d bytes", maxIdentityBodyBytes)
+
+// readIdentityBody reads at most maxIdentityBodyBytes and fails instead of cutting a larger body short.
+func readIdentityBody(r io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, maxIdentityBodyBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxIdentityBodyBytes {
+		return nil, errIdentityTooLarge
+	}
+	return b, nil
+}
 
 // PeerState is the observed state of a single peer.
 type PeerState struct {
@@ -78,6 +94,9 @@ type PeerState struct {
 	// ExcludedFromQuorum is true once this CONFIGURED peer has been
 	// continuously unreachable for at least failGracePeriod.
 	ExcludedFromQuorum bool `json:"excluded_from_quorum,omitempty"`
+
+	// incarnationSince is when this peer's current incarnation was first seen (unix seconds, 0 = unknown).
+	incarnationSince int64
 
 	// StateChanges is a bounded ring of recent reachability transitions.
 	StateChanges []StateChange `json:"state_changes,omitempty"`
@@ -209,6 +228,23 @@ func (o *Observer) SetTrustedHosts(hosts []string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.trustedHosts = trustedhosts.New(hosts)
+}
+
+// StopPersisting stops every later write of the path statistics to disk. Used before a node wipes its data.
+func (o *Observer) StopPersisting() {
+	o.mu.RLock()
+	r := o.pathReliability
+	o.mu.RUnlock()
+	if r != nil {
+		r.StopPersisting()
+	}
+}
+
+// AllowsHost reports whether remoteAddr is on the current trusted-host list; the list follows every membership change.
+func (o *Observer) AllowsHost(remoteAddr string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	return o.trustedHosts.Allowed(remoteAddr)
 }
 
 func (o *Observer) SetGracePeriods(fail, reconnect time.Duration) {
@@ -424,6 +460,27 @@ func (o *Observer) UpdateConfigState(revision int64, hash, hashV2 string, member
 	o.self.MembershipEpoch = membershipEpoch
 }
 
+// RoleAddrs returns the addresses of the peers whose last identity announced role.
+func (o *Observer) RoleAddrs(role string) []string {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	var out []string
+	for addr, ps := range o.peers {
+		if ps.Identity != nil && ps.Identity.Role == role {
+			out = append(out, addr)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// SetJournalRev sets the configuration journal position announced to peers (0 = no journal).
+func (o *Observer) SetJournalRev(rev uint64) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.self.JournalRev = rev
+}
+
 // UpdateServing sets the scopes this node announces as actively served.
 func (o *Observer) UpdateServing(serving []string) {
 	o.mu.Lock()
@@ -539,7 +596,7 @@ func (o *Observer) probe(addr string) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxIdentityBodyBytes))
+	respBody, err := readIdentityBody(resp.Body)
 	if err != nil {
 		o.recordProbeFailure(ps, now, wasReachable, "bad handshake response: "+err.Error(), "bad handshake")
 		return
@@ -564,6 +621,9 @@ func (o *Observer) probe(addr string) {
 	ps.LastError = ""
 	ps.LastSeen = now
 	ps.RTTms = rtt
+	if ps.Identity == nil || ps.Identity.Incarnation != peerID.Incarnation {
+		ps.incarnationSince = now
+	}
 	ps.Identity = &peerID
 	ps.ClusterMismatch = peerID.ClusterID != o.self.ClusterID
 
@@ -687,7 +747,7 @@ func (o *Observer) probeFallbackSweep() {
 			default:
 				func() {
 					defer resp.Body.Close()
-					respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxIdentityBodyBytes))
+					respBody, err := readIdentityBody(resp.Body)
 					if err != nil {
 						result.LastError = "bad handshake response: " + err.Error()
 						return
@@ -742,13 +802,18 @@ const mgmtParentKey = "mgmt"
 
 func (o *Observer) ObserveMgmtBeacon(role string, heard bool) int {
 	o.mu.Lock()
-	if o.departedRoles[role] {
-		if !heard && !o.peerClaimsRoleLocked(role) {
-			o.mu.Unlock()
-			return 0
+	if !heard && !o.peerClaimsRoleLocked(role) {
+		// Nobody holds this role (removed, or never onboarded): no path to report, and no failed one either.
+		if byParent := o.fallbackStatus[role]; byParent != nil {
+			delete(byParent, mgmtParentKey)
+			if len(byParent) == 0 {
+				delete(o.fallbackStatus, role)
+			}
 		}
-		delete(o.departedRoles, role)
+		o.mu.Unlock()
+		return 0
 	}
+	delete(o.departedRoles, role)
 	o.mu.Unlock()
 	score := o.pathReliability.Observe(pathReliabilityKey(role, mgmtParentKey), heard)
 
@@ -1007,11 +1072,38 @@ func (o *Observer) CoreRoleLiveness() (core1Alive, core2Alive, core3Alive bool) 
 
 	alive := map[string]bool{self: true}
 	for _, role := range OtherCoreRoles(self) {
-		if reachable, _ := o.RoleReachable(role); reachable {
+		if reachable, _ := o.RoleReachable(role); reachable && !o.roleSeesNoMajority(role) {
 			alive[role] = true
 		}
 	}
 	return alive[config.RoleCore1], alive[config.RoleCore2], alive[config.RoleCore3]
+}
+
+// restartGrace is how long a peer that has just (re)started is not judged by its missing quorum claim: it needs a
+// few seconds after its API answers to reach STABLE, and must keep its scopes meanwhile.
+const restartGrace = 20 * time.Second
+
+// roleSeesNoMajority reports whether the reachable peer of role announces that it has no quorum itself. Such a core
+// gets no witness grants, so scopes given to it stay unserved. A peer known only through a fallback path (no
+// identity), or one whose incarnation started less than restartGrace ago, is not judged.
+func (o *Observer) roleSeesNoMajority(role string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	now := time.Now().Unix()
+	judged := false
+	for _, ps := range o.peers {
+		if ps.Identity == nil || ps.Identity.Role != role || !ps.Reachable {
+			continue
+		}
+		if ps.Identity.ClaimsQuorum {
+			return false
+		}
+		if ps.incarnationSince > 0 && now-ps.incarnationSince < int64(restartGrace/time.Second) {
+			continue
+		}
+		judged = true
+	}
+	return judged
 }
 
 // ObservedToken pairs a peer with its announced fencing token and quorum
@@ -1109,7 +1201,8 @@ func (o *Observer) TopologyCheck() string {
 
 	roles := map[string][]string{selfRole: {o.selfAddr}}
 
-	for _, p := range o.Snapshot() {
+	peers := o.Snapshot()
+	for _, p := range peers {
 		if !p.Reachable || p.Identity == nil {
 			continue
 		}
@@ -1125,7 +1218,8 @@ func (o *Observer) TopologyCheck() string {
 	}
 
 	// Check for missing roles (only if we've seen all peers).
-	if len(roles) > 0 {
+	// A cluster configured with two cores is complete without the third role.
+	if len(roles) > 0 && !(len(peers) == 1 && countCoreRoles(roles) == 2) {
 		for _, role := range []string{config.RoleCore1, config.RoleCore2, config.RoleCore3} {
 			if _, ok := roles[role]; !ok {
 				return fmt.Sprintf("no %s in cluster — arbiter-quorum witness-token majority (2 of 3) depends on every core role being present", role)
@@ -1134,6 +1228,16 @@ func (o *Observer) TopologyCheck() string {
 	}
 
 	return ""
+}
+
+func countCoreRoles(roles map[string][]string) int {
+	n := 0
+	for role := range roles {
+		if isCoreRole(role) {
+			n++
+		}
+	}
+	return n
 }
 
 // isCoreRole reports whether role is one of the 3 real core roles.
@@ -1184,8 +1288,14 @@ func (o *Observer) HandlePing(w http.ResponseWriter, r *http.Request) {
 	if len(psk) > 0 {
 		var reqBody []byte
 		if r.Body != nil {
-			reqBody, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, maxIdentityBodyBytes))
+			var err error
+			reqBody, err = readIdentityBody(r.Body)
 			r.Body.Close()
+			if errors.Is(err, errIdentityTooLarge) {
+				loglevel.Warnf("[OBSERVER:DENY_SIZE] ping from %s refused: %v", r.RemoteAddr, err)
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
 		}
 		if sig := r.Header.Get(pingSigHeader); sig == "" || !hmac.Equal([]byte(signPingBody(psk, reqBody)), []byte(sig)) {
 			loglevel.Warnf("[OBSERVER:DENY_UNSIGNED] ping without a valid cluster signature: remote_addr=%s", r.RemoteAddr)

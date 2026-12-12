@@ -43,6 +43,10 @@ type footerNode struct {
 	Up     bool   `json:"up"`
 	Uptime string `json:"uptime,omitempty"`
 	Load   string `json:"load,omitempty"`
+	OS     string `json:"os,omitempty"`
+	// Features are the optional features the node runs; OwnDHCP how many scopes its own DHCP server answers.
+	Features []string `json:"features,omitempty"`
+	OwnDHCP  int      `json:"own_dhcp,omitempty"`
 }
 
 type footerData struct {
@@ -100,7 +104,10 @@ func buildFooter(rows []statusRow, att *footerAttn, now time.Time) footerData {
 		if !isCoreRole(row.Status.Role) {
 			continue
 		}
-		n := footerNode{Name: row.Nickname, Up: true}
+		n := footerNode{Name: row.Nickname, Up: true, OS: row.Status.OS, Features: row.Status.Features.names()}
+		if row.Status.Features != nil {
+			n.OwnDHCP = row.Status.Features.OwnDHCPScopes
+		}
 		if row.HasSystem {
 			n.Uptime = formatUptime(row.System.UptimeSec)
 			n.Load = fmt.Sprintf("%.2f", row.System.LoadAvg1)
@@ -221,7 +228,7 @@ const footerHTML = `
   <span class="ft-state" id="ft-state" data-f="state" title="waiting for the first cluster reading"><span class="ft-hb" aria-hidden="true"><i class="hb"></i></span><span class="ft-st" id="ft-st">…</span></span>
   <span class="ft-nodes" id="ft-nodes" data-f="nodes"></span>
   <span class="w-dhcp" id="ft-dhcp" data-f="dhcp"></span><span class="w-rev" id="ft-rev" data-f="rev"></span><span class="w-ev" id="ft-ev" data-f="ev"></span>
-  <span class="w-load" id="ft-load" data-f="load"></span><span class="w-nload" id="ft-nload" data-f="nload"></span><span class="w-up" id="ft-up" data-f="uptime"></span><span class="w-clock" id="ft-clock" data-f="clock"></span><span class="w-date" id="ft-date" data-f="date"></span>
+  <span class="w-load" id="ft-load" data-f="load"></span><span class="w-nload" id="ft-nload" data-f="nload"></span><span class="w-up" id="ft-up" data-f="uptime"></span><span class="w-clock" id="ft-clock" data-f="clock"></span><span class="w-date" id="ft-date" data-f="date"></span><span class="w-os" id="ft-os" data-f="os"></span><span class="w-feat" id="ft-feat" data-f="feat"></span>
 </footer>
 <dialog id="upd-dialog" class="upd-dialog">
   <p id="upd-text"></p>
@@ -283,7 +290,6 @@ const footerHTML = `
       var s=document.createElement('span');s.className='ft-node';
       var b=document.createElement('b');b.textContent=n.name;s.appendChild(b);
       s.appendChild(document.createTextNode(n.up?('up '+(n.uptime||'-')):'down'));
-      if(n.up&&n.load){var l=document.createElement('span');l.className='ld';l.textContent=' · ld '+n.load;s.appendChild(l)}
       s.title=n.name+(n.up?(': up '+(n.uptime||'-')+', load '+(n.load||'-')):': not reachable');
       box.appendChild(s)});
     var up=(d.nodes||[]).filter(function(n){return n.up&&n.load!==undefined&&n.load!==''});
@@ -301,7 +307,21 @@ const footerHTML = `
     var dh=d.dhcp;el('ft-dhcp').textContent=dh?('DHCP '+dh.active+' · '+dh.reserved+' res'):'';el('ft-dhcp').title=dh?(dh.active+' active DHCP clients in the scopes the cores serve, '+dh.reserved+' reservations'):'';
     el('ft-rev').textContent=d.revision?('config r'+d.revision):'';el('ft-rev').title=d.revision?('config revision '+d.revision):'';
     el('ft-ev').textContent=d.event||'';el('ft-ev').title=d.event?('newest event: '+d.event):'';
+    renderHost(d.nodes||[]);
     lastOK=Date.now();setCS(d.age_sec*1000>STALE?'stale':d.level);
+  }
+  function fset(n){var s=(n.features||[]).filter(function(x){return x!=='own-dhcp'});if(n.own_dhcp)s.push('own-dhcp ('+n.own_dhcp+' scope'+(n.own_dhcp===1?'':'s')+')');return s}
+  function renderHost(ns){
+    var up=ns.filter(function(n){return n.up}),o=el('ft-os'),fe=el('ft-feat');
+    var oc={},ord=[];up.forEach(function(n){var k=n.os||'unknown';if(!(k in oc)){oc[k]=0;ord.push(k)}oc[k]++});
+    o.textContent=ord.length?('OS '+ord.map(function(k){return k+(oc[k]>1?' ×'+oc[k]:'')}).join(' · ')):'';
+    o.title=up.map(function(n){return n.name+' '+(n.os||'unknown (older version)')}).join('\n');
+    var cnt={},best='',bn=0;
+    up.forEach(function(n){var k=(n.features||[]).join(',');cnt[k]=(cnt[k]||0)+1;if(cnt[k]>bn){bn=cnt[k];best=k}});
+    var odd=up.filter(function(n){return (n.features||[]).join(',')!==best});
+    fe.toggleAttribute('data-mixed',odd.length>0);
+    fe.textContent=!up.length?'':(odd.length?('features differ: '+odd.map(function(n){return n.name}).join(', ')):('features: same on all '+up.length));
+    fe.title=up.map(function(n){var s=fset(n);return n.name+': '+(s.length?s.join(', '):'none')}).join('\n');
   }
   function poll(){
     if(document.hidden||busy)return;busy=true;
@@ -340,7 +360,7 @@ font-size:clamp(11px,.42vw + 7.2px,15px);line-height:1.3;white-space:nowrap;font
 .appfoot .ft-st{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .appfoot .ft-nodes{display:flex;gap:1.2em;flex:1 0 auto}
 .appfoot .ft-nodes.ft-fixed{flex:0 0 auto}
-.appfoot .ft-node{display:inline-block;width:15.4em;overflow:hidden;text-overflow:ellipsis}
+.appfoot .ft-node{display:inline-block;width:11em;overflow:hidden;text-overflow:ellipsis}
 .appfoot .ft-node b{color:var(--text);font-weight:600;display:inline-block;width:4.6em;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
 .appfoot .w-dhcp{display:inline-block;width:11.5em}.appfoot .w-rev{display:inline-block;width:6.2em}.appfoot .w-ev{display:inline-block;width:24em}
 .appfoot[data-cs="ok"]{--hb:var(--ok)}.appfoot[data-cs="warn"]{--hb:var(--warn)}.appfoot[data-cs="crit"]{--hb:var(--crit)}
@@ -356,7 +376,8 @@ font-size:clamp(11px,.42vw + 7.2px,15px);line-height:1.3;white-space:nowrap;font
 @keyframes hbring{0%{transform:scale(1);opacity:.7}100%{transform:scale(3);opacity:0}}
 @keyframes hbfade{0%{opacity:1}50%{opacity:.35}100%{opacity:1}}
 @media (prefers-reduced-motion:reduce){.hb::before{animation:hbfade 2s ease-in-out infinite}.hb::after{animation:none;opacity:0}.appfoot[data-cs="stale"] .hb::before{animation:none}}
+.appfoot .w-os{display:inline-block;width:14em}.appfoot .w-feat{display:inline-block;width:13em}
+.appfoot .w-feat[data-mixed]{color:var(--warn);font-weight:600}
 .appfoot .w-load{display:inline-block;width:12em}.appfoot .w-nload{display:inline-block;width:12em}.appfoot .w-up{display:inline-block;width:7em}.appfoot .w-clock{display:inline-block;width:5.4em}.appfoot .w-date{display:inline-block;width:6.4em}
 @media (min-width:2000px){.appfoot .w-ev{width:26em}}
-@media (max-width:1850px){.appfoot .ld{display:none}.appfoot .ft-node{width:11em}}
 ` + footerLayoutStyle

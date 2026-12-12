@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 
@@ -132,7 +134,7 @@ func (s *Source) Counts() map[Group]int {
 }
 
 func settingsPresent(c *config.Cluster) bool {
-	return c.LogLevel != "" || c.ProbeIntervalMS != 0 || c.DNSRelayCacheSize != 0 || c.DNSRelayCacheMaxBytes != 0 ||
+	return c.LogLevel != "" || c.ProbeIntervalMS != 0 || c.DNSRelayCacheSize != 0 || c.DNSRelayCacheMaxBytes != 0 || c.ScopeStartBatch != 0 ||
 		c.CoreDNSQueryLogging || c.SanityCheckDisabled || c.BackupEnabled || c.BackupIntervalHours != 0 ||
 		c.BackupRetentionCount != 0 || c.BackupReplicateToPeers || c.CoreDNSAddress != "" || c.CoreDHCPAddress != ""
 }
@@ -181,9 +183,14 @@ func (r Report) Changes() int {
 	return n
 }
 
-func sanitizeScope(sc config.ScopeConfig) config.ScopeConfig {
-	sc.NodeIP = ""
-	sc.NodeIPOverrides = nil
+// sanitizeScope drops what belongs to the cluster the file came from. A file of this cluster keeps its own
+// per-node addresses.
+func sanitizeScope(sc config.ScopeConfig, sameCluster bool) config.ScopeConfig {
+	if !sameCluster {
+		sc.NodeIP = ""
+		sc.NodeIPOverrides = nil
+	}
+	sc.ParkedNote = nil
 	sc.RebalanceApprovedAt = 0
 	return sc
 }
@@ -251,6 +258,7 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 		parked[k] = v
 	}
 	inFile := map[string]bool{}
+	moved := map[string]int{}
 	for _, n := range names {
 		if len(want) > 0 && !want[n] {
 			continue
@@ -264,12 +272,18 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 			gr.Skipped = append(gr.Skipped, n+": a live scope with this name exists, kept as it is")
 			continue
 		}
-		sc := sanitizeScope(incoming[n])
+		sc := sanitizeScope(incoming[n], src.ClusterID != "" && src.ClusterID == out.ClusterID)
+		if alias := aliasOf(out.Platform, sc.Parent); alias != "" {
+			moved[sc.Parent+" -> "+alias]++
+			sc.Parent = alias
+		}
 		old, had := parked[n]
+		same := old
+		same.ParkedNote = nil
 		switch {
 		case !had:
 			gr.Added = append(gr.Added, n)
-		case reflect.DeepEqual(old, sc):
+		case reflect.DeepEqual(same, sc):
 			gr.Unchanged++
 			continue
 		default:
@@ -285,6 +299,9 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 			}
 		}
 	}
+	for _, m := range slices.Sorted(maps.Keys(moved)) {
+		gr.Notes = append(gr.Notes, fmt.Sprintf("interface %s for %d scope(s): this cluster names the interface by its alias", m, moved[m]))
+	}
 	if len(parked) == 0 {
 		parked = nil
 	}
@@ -292,6 +309,34 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 	if note := missingTrunksNote(out.Platform, parked, gr); note != "" {
 		gr.Notes = append(gr.Notes, note)
 	}
+}
+
+// aliasOf is the alias (trunk1, mgmt) that some core maps to the interface named parent, or "" when parent is
+// already one of the platform's names or no alias maps to it. It does not depend on the importing core's role, so
+// every core of a new cluster moves the same scopes.
+func aliasOf(p *config.Platform, parent string) string {
+	if p == nil || parent == "" || parent == p.Mgmt || slices.Contains(p.Workers, parent) {
+		return ""
+	}
+	roles := slices.Sorted(maps.Keys(p.WorkerOverrides))
+	for _, w := range p.Workers {
+		if !config.IsAlias(w) {
+			continue
+		}
+		for _, r := range roles {
+			if p.WorkerOverrides[r][w] == parent {
+				return w
+			}
+		}
+	}
+	if config.IsAlias(p.Mgmt) {
+		for _, r := range slices.Sorted(maps.Keys(p.MgmtOverrides)) {
+			if p.MgmtOverrides[r] == parent {
+				return p.Mgmt
+			}
+		}
+	}
+	return ""
 }
 
 // missingTrunksNote names the trunks the taken scopes sit on that this cluster's platform lacks:
@@ -389,7 +434,7 @@ func applyDomains(out *config.Cluster, src *config.Cluster, mode Mode, gr *Group
 			gr.Skipped = append(gr.Skipped, cur.Name+": linked to "+cur.ForkedFrom+", edit the original")
 			continue
 		}
-		recs, added := unionDeep(cur.Records, d.Records)
+		recs, added := unionDeep(cur.Records, withoutHeld(cur.Records, d.Records))
 		ttlSet := cur.TTL == 0 && d.TTL > 0
 		if added == 0 && !ttlSet {
 			gr.Unchanged++
@@ -432,6 +477,25 @@ func sourceHas(domains []config.LocalDomain, name string) bool {
 func keyOf(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// withoutHeld drops incoming records that live holds in the other state: an import must not answer a disabled record
+// again by adding an enabled twin.
+func withoutHeld(live, in []config.LocalDomainHost) []config.LocalDomainHost {
+	held := make(map[config.LocalDomainHost]bool, len(live))
+	for _, h := range live {
+		h.Disabled = false
+		held[h] = true
+	}
+	var out []config.LocalDomainHost
+	for _, h := range in {
+		k := h
+		k.Disabled = false
+		if !held[k] {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 func unionDeep[T any](live, in []T) (out []T, added int) {
@@ -558,6 +622,7 @@ func applySettings(out *config.Cluster, src *config.Cluster, mode Mode, gr *Grou
 		{"log_level", out.LogLevel, src.LogLevel, func() { out.LogLevel = src.LogLevel }, src.LogLevel == ""},
 		{"probe_interval_ms", out.ProbeIntervalMS, src.ProbeIntervalMS, func() { out.ProbeIntervalMS = src.ProbeIntervalMS }, src.ProbeIntervalMS == 0},
 		{"dnsrelay_cache_size", out.DNSRelayCacheSize, src.DNSRelayCacheSize, func() { out.DNSRelayCacheSize = src.DNSRelayCacheSize }, src.DNSRelayCacheSize == 0},
+		{"scope_start_batch", out.ScopeStartBatch, src.ScopeStartBatch, func() { out.ScopeStartBatch = src.ScopeStartBatch }, src.ScopeStartBatch == 0},
 		{"dnsrelay_cache_max_bytes", out.DNSRelayCacheMaxBytes, src.DNSRelayCacheMaxBytes, func() { out.DNSRelayCacheMaxBytes = src.DNSRelayCacheMaxBytes }, src.DNSRelayCacheMaxBytes == 0},
 		{"core_dns_query_logging", out.CoreDNSQueryLogging, src.CoreDNSQueryLogging, func() { out.CoreDNSQueryLogging = src.CoreDNSQueryLogging }, !src.CoreDNSQueryLogging},
 		{"sanity_check_disabled", out.SanityCheckDisabled, src.SanityCheckDisabled, func() { out.SanityCheckDisabled = src.SanityCheckDisabled }, !src.SanityCheckDisabled},

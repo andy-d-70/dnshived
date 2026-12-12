@@ -150,3 +150,47 @@ func TestRequiredQuorumNeverBelowOneNeverRaised(t *testing.T) {
 		t.Errorf("lowering to 1: got %d lowered=%v", n, lowered)
 	}
 }
+
+func TestVerifyAcceptsGrantTimeAheadOfTheRelayClock(t *testing.T) {
+	f, now := loadVectors(t)
+	psk := []byte(f.PSK)
+	for _, ahead := range []time.Duration{0, 500 * time.Millisecond, 4 * time.Second, 10 * time.Second} {
+		tok := arbiter.Token{Scope: "office", Owner: "core-1", Incarnation: 7,
+			GrantedAt: now.Add(ahead), ExpiresAt: now.Add(ahead + 15*time.Second), Nonce: "n", Arbiter: "a"}
+		tok.Signature = tok.Sign(psk)
+		if err := Verify(tok, psk, "office", "core-1", 7, now); err != nil {
+			t.Errorf("grant %s ahead refused: %v", ahead, err)
+		}
+	}
+}
+
+func TestDeadlineIsWhenTheQuorumRunsOut(t *testing.T) {
+	psk := []byte("psk")
+	now := time.Unix(1_000_000, 0)
+	mk := func(arb string, exp time.Time) arbiter.Token {
+		tok := arbiter.Token{Scope: "s", Owner: "n", Incarnation: 1, GrantedAt: now.Add(-time.Second), ExpiresAt: exp, Arbiter: arb}
+		tok.Signature = tok.Sign(psk)
+		return tok
+	}
+	stale, fresh, freshest := now.Add(5*time.Second), now.Add(14*time.Second), now.Add(15*time.Second)
+	cases := []struct {
+		name     string
+		toks     []arbiter.Token
+		required int
+		want     time.Time
+	}{
+		{"a stale third grant does not cut the deadline", []arbiter.Token{mk("a", stale), mk("b", fresh), mk("c", freshest)}, 2, fresh},
+		{"two grants: the earlier one", []arbiter.Token{mk("a", stale), mk("b", freshest)}, 2, stale},
+		{"one arbiter's earliest token counts", []arbiter.Token{mk("a", freshest), mk("a", stale), mk("b", fresh)}, 2, stale},
+		{"all three needed: the earliest", []arbiter.Token{mk("a", stale), mk("b", fresh), mk("c", freshest)}, 3, stale},
+	}
+	for _, c := range cases {
+		res, err := Authorize(c.toks, psk, "s", "n", 1, c.required, 0, now)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if want := c.want.Add(-DeadlineMargin); !res.Deadline.Equal(want) {
+			t.Errorf("%s: deadline %s, want %s", c.name, res.Deadline.Sub(now), want.Sub(now))
+		}
+	}
+}

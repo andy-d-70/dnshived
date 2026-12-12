@@ -475,7 +475,7 @@ func TestBootstrapSetupTmpl_ReviewStepShowsFullSummary(t *testing.T) {
 	handler(rec, req)
 
 	body := rec.Body.String()
-	for _, want := range []string{config.RoleCore1, "192.0.2.22:9443", "192.0.2.23:9443", "eth0", "Trunk 1", "ens19", "Create cluster"} {
+	for _, want := range []string{config.RoleCore1, "192.0.2.22:9443", "192.0.2.23:9443", "eth0", "trunk1", "ens19", "Create cluster"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("review step body missing %q: %s", want, body)
 		}

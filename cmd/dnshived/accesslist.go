@@ -14,6 +14,7 @@ import (
 	"dnshived/internal/agent"
 	"dnshived/internal/cluster"
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 )
 
 var accessGate = &outageRules{}
@@ -28,7 +29,7 @@ const dnsRelayAccessReportPath = "/var/lib/dnshived-dnsrelay/access-report.json"
 func persistAccessLatch(cfgPath string) error {
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
-	c, err := config.Load(cfgPath)
+	c, err := datastore.Load(cfgPath)
 	if err != nil {
 		return err
 	}
@@ -37,7 +38,7 @@ func persistAccessLatch(cfgPath string) error {
 		return nil
 	}
 	c.AccessListActive = true
-	if err := config.Save(cfgPath, c); err != nil {
+	if err := datastore.Save(cfgPath, c); err != nil {
 		return err
 	}
 	currentConfig.Store(c)

@@ -14,11 +14,29 @@ import (
 
 func TestMailLevel(t *testing.T) {
 	for class, want := range map[string]string{
-		notify.ClassError: "crit", notify.ClassWarning: "warn", notify.ClassSummary: "ok", notify.ClassNotify: "info",
+		notify.ClassError: notify.LevelAlarm, notify.ClassWarning: notify.LevelWarn, notify.ClassSummary: notify.LevelOK, notify.ClassNotify: notify.LevelOK,
 	} {
-		if got := mailLevel(class); got != want {
+		if got := mailLevel(notify.Message{Class: class}); got != want {
 			t.Errorf("%s: %s, want %s", class, got, want)
 		}
+	}
+	if got := mailLevel(notify.Message{Class: notify.ClassSummary, Level: notify.LevelAlarm}); got != notify.LevelAlarm {
+		t.Errorf("a summary with problems must take its own level, got %s", got)
+	}
+}
+
+func TestRenderMailHTML_ColourMatchesTheMessage(t *testing.T) {
+	at := time.Date(2026, 11, 21, 6, 0, 40, 0, time.UTC)
+	for kind, stripe := range map[string]string{"warning": "#f2c200", "error": "#d32f2f", "summary": "#2e9d4f", "notify": "#2e9d4f"} {
+		m, _ := sampleMessage(kind, "lab", "https://x", "t", at, time.UTC)
+		if out := renderMailHTML(m, time.UTC); !strings.Contains(out, "border-left:6px solid "+stripe) {
+			t.Errorf("%s mail: stripe %s missing", kind, stripe)
+		}
+	}
+	bad := notify.BuildSummary(notify.Facts{Cluster: "lab", From: at.Add(-time.Hour), To: at, LeasesTotal: -1,
+		Nodes: []notify.NodeLine{{Name: "core-1", Reachable: true}, {Name: "core-2"}}}, time.UTC)
+	if out := renderMailHTML(bad, time.UTC); !strings.Contains(out, "border-left:6px solid #d32f2f") {
+		t.Error("a summary that reports a lost core must be red")
 	}
 }
 
@@ -26,7 +44,7 @@ func TestRenderMailHTML_HeadlineLinkSeparatorThenDetails(t *testing.T) {
 	at := time.Date(2026, 11, 21, 6, 0, 40, 0, time.UTC)
 	m := notify.Alert(notify.Warning, "lab", []notify.Event{{Time: at, Level: "WARNING", Prefix: "AGENT:WARN", Message: "disk <b>full</b>", Node: "core-3"}}, time.UTC, "https://dns.example.org:8443")
 	out := renderMailHTML(m, time.UTC)
-	for _, want := range []string{"cid:" + mailLogoCID, ">dnshived<", "Warning</div>", "lab", "2026-11-21 06:00:40 UTC", "#955806", "Open dnshived", "https://dns.example.org:8443", "disk &lt;b&gt;full&lt;/b&gt;", "[lab] Warning: "} {
+	for _, want := range []string{"cid:" + mailLogoCID, ">dnshived<", "Warning</div>", "lab", "2026-11-21 06:00:40 UTC", "#7a5c00", "Open dnshived", "https://dns.example.org:8443", "disk &lt;b&gt;full&lt;/b&gt;", "[lab] Warning: "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}

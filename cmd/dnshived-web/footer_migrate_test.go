@@ -11,7 +11,7 @@ import (
 )
 
 // The footer script's validate() must keep an arrangement saved before the
-// optional fields existed, and show none of them until the user adds them.
+// optional fields existed, show none of them until the user adds them, and show the OS and feature fields.
 func TestFooterLayoutScript_MigratesAnOlderSavedArrangement(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -38,7 +38,7 @@ console.log(JSON.stringify(out));
 	}
 	got := string(out)
 	for _, want := range []string{
-		`"order":["title","upd","state","nodes","dhcp","rev","ev","load","nload","uptime","clock","date"]`,
+		`"order":["title","upd","state","nodes","dhcp","rev","ev","load","nload","uptime","clock","date","os","feat"]`,
 		`"off":["load","nload","uptime","clock","date","dhcp"]`,
 		`"w":{"nodes":20}`,
 		`"fresh":["load","nload","uptime","clock","date"]`,

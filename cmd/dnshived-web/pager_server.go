@@ -31,6 +31,9 @@ type pagerBar struct {
 	NextURL   string
 	HasPrev   bool
 	HasNext   bool
+	// SelectKey and SelectAll offer "select all N" beside the range, for a list with multi-selection.
+	SelectKey string
+	SelectAll int
 }
 
 // pagerPer reads the page-size choice from the query: "10" (default), "25", "50",
@@ -118,7 +121,7 @@ func newPagerBars(path string, keep url.Values, per string, total, page, pages, 
 	return top, bottom
 }
 
-const pagerBarDefineHTML = `{{define "pagerbar"}}{{if .Show}}<div class="pager {{if .Top}}top{{else}}bottom{{end}}"><span class="pg-range">{{.Range}}</span><span class="pg-size">{{if .Top}}Show <span class="seg">{{range .Sizes}}<a href="{{.URL}}" aria-pressed="{{.Active}}">{{.Label}}</a>{{end}}</span>{{end}}</span><span class="pg-nav">{{if .HasPrev}}<a href="{{.PrevURL}}">‹ prev</a>{{else}}<span class="dis">‹ prev</span>{{end}}<span class="pg-page">{{.PageText}}</span>{{if .HasNext}}<a href="{{.NextURL}}">next ›</a>{{else}}<span class="dis">next ›</span>{{end}}</span></div>{{end}}{{end}}`
+const pagerBarDefineHTML = `{{define "pagerbar"}}{{if .Show}}<div class="pager {{if .Top}}top{{else}}bottom{{end}}"><span class="pg-range">{{.Range}}{{if .SelectAll}} &middot; <a href="#" class="allsel" data-sel="{{.SelectKey}}">select all {{.SelectAll}}</a>{{end}}</span><span class="pg-size">{{if .Top}}Show <span class="seg">{{range .Sizes}}<a href="{{.URL}}" aria-pressed="{{.Active}}">{{.Label}}</a>{{end}}</span>{{end}}</span><span class="pg-nav">{{if .HasPrev}}<a href="{{.PrevURL}}">‹ prev</a>{{else}}<span class="dis">‹ prev</span>{{end}}<span class="pg-page">{{.PageText}}</span>{{if .HasNext}}<a href="{{.NextURL}}">next ›</a>{{else}}<span class="dis">next ›</span>{{end}}</span></div>{{end}}{{end}}`
 
 // anchor appends a fragment such as "#results" to every link of the bar.
 func (b *pagerBar) anchor(a string) {

@@ -55,7 +55,11 @@ func dhcpClientCounts(cfg *config.Cluster, serving []string, leasePath string, n
 	if len(ranges) == 0 {
 		return 0, reserved
 	}
-	for _, l := range cachedLeases(leasePath) {
+	leases := cachedLeases(leasePath)
+	if rt := leaseStore.Load(); rt != nil {
+		leases = mergeLeaseLists(leases, rt.heldLeases(now))
+	}
+	for _, l := range leases {
 		if !l.NeverExpires && !l.Expiry.After(now) {
 			continue
 		}

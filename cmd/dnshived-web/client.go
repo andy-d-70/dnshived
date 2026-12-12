@@ -61,18 +61,27 @@ func (rt reachabilityRoundTripper) RoundTrip(req *http.Request) (*http.Response,
 
 // nodeStatus mirrors the subset of /api/v1/status's fields this UI needs.
 type nodeStatus struct {
+	// ConfigJournal is the configuration journal's state; absent or null when it is off or the daemon is older.
+	ConfigJournal json.RawMessage `json:"config_journal"`
 	// ConfigStorage is the format the node keeps its configuration in (absent on an older daemon).
-	ConfigStorage string   `json:"config_storage"`
-	NodeID        string   `json:"node_id"`
-	Hostname      string   `json:"hostname"`
-	Role          string   `json:"role"`
-	ClusterID     string   `json:"cluster_id"`
-	State         string   `json:"state"`
-	Epoch         uint64   `json:"epoch"`
-	Generation    uint64   `json:"generation"`
-	Incarnation   uint64   `json:"incarnation"`
-	Healthy       bool     `json:"healthy"`
-	Serving       []string `json:"serving"`
+	ConfigStorage string `json:"config_storage"`
+	NodeID        string `json:"node_id"`
+	Hostname      string `json:"hostname"`
+	Role          string `json:"role"`
+	ClusterID     string `json:"cluster_id"`
+	State         string `json:"state"`
+	// Decommissioning: the core is leaving the cluster (absent on an older daemon).
+	Decommissioning bool `json:"decommissioning,omitempty"`
+	// OS is the host's operating system ("debian-13"); Features the optional features it runs. Absent on older daemons.
+	OS       string        `json:"os,omitempty"`
+	Features *nodeFeatures `json:"features,omitempty"`
+	// ReachTargets is the core's view of the reachability targets; absent on older daemons.
+	ReachTargets *nodeReach `json:"reach_targets,omitempty"`
+	Epoch        uint64     `json:"epoch"`
+	Generation   uint64     `json:"generation"`
+	Incarnation  uint64     `json:"incarnation"`
+	Healthy      bool       `json:"healthy"`
+	Serving      []string   `json:"serving"`
 	// DHCPActive and DHCPReserved are absent on a daemon without them.
 	DHCPActive   *int `json:"dhcp_active,omitempty"`
 	DHCPReserved *int `json:"dhcp_reserved,omitempty"`
@@ -111,6 +120,10 @@ type nodeStatus struct {
 	// TopologyTrunks: trunk interfaces the node beacons on, so a trunk that
 	// hears no peer at all can be flagged (see trunkPathWarnings).
 	TopologyTrunks []string `json:"topology_trunks,omitempty"`
+	// TopologyTrunkFilters: why the host's reverse-path filter drops beacons on a trunk.
+	TopologyTrunkFilters map[string]string `json:"trunk_filters,omitempty"`
+	// StoreProblems: what is wrong with this node's replicated stores, per store.
+	StoreProblems map[string][]string `json:"store_problems,omitempty"`
 	// ScopePaths: this node's own live
 	// per-scope beacon state.
 	ScopePaths []nodeScopeBeaconStatus `json:"scope_paths,omitempty"`
@@ -290,11 +303,26 @@ type event struct {
 // systemInfo mirrors GET /api/v1/system's response shape
 // (internal/sysinfo.Info).
 type systemInfo struct {
-	LoadAvg1  float64 `json:"load_avg_1"`
-	LoadAvg5  float64 `json:"load_avg_5"`
-	MemPct    int     `json:"memory_used_pct"`
-	UptimeSec int64   `json:"uptime_seconds"`
-	OS        string  `json:"os,omitempty"`
+	LoadAvg1   float64 `json:"load_avg_1"`
+	LoadAvg5   float64 `json:"load_avg_5"`
+	CPUCount   int     `json:"cpu_count"`
+	MemTotalMB int64   `json:"memory_total_mb"`
+	MemUsedMB  int64   `json:"memory_used_mb"`
+	MemPct     int     `json:"memory_used_pct"`
+	UptimeSec  int64   `json:"uptime_seconds"`
+	OS         string  `json:"os,omitempty"`
+
+	CPUBusyPct     *int     `json:"cpu_busy_pct,omitempty"`
+	CPUStealPct    *int     `json:"cpu_steal_pct,omitempty"`
+	SwapTotalMB    *int64   `json:"swap_total_mb,omitempty"`
+	SwapUsedMB     *int64   `json:"swap_used_mb,omitempty"`
+	DiskPath       string   `json:"disk_path,omitempty"`
+	DiskTotalMB    int64    `json:"disk_total_mb,omitempty"`
+	DiskUsedMB     int64    `json:"disk_used_mb,omitempty"`
+	DiskPct        int      `json:"disk_used_pct,omitempty"`
+	PressureIO     *float64 `json:"pressure_io_avg60,omitempty"`
+	PressureCPU    *float64 `json:"pressure_cpu_avg60,omitempty"`
+	PressureMemory *float64 `json:"pressure_memory_avg60,omitempty"`
 }
 
 // tokenInfo mirrors one entry of GET /api/v1/token/status (arbiter only).
@@ -446,6 +474,16 @@ func fetchClusterSnapshot(entry NodeConfig) (clusterSnapshotResponse, bool) {
 	}
 	clusterSnapshotCacheMu.Unlock()
 	return fetchClusterSnapshotFresh(entry)
+}
+
+// cachedClusterSnapshot returns the cached snapshot when it is younger than maxAge, without fetching.
+func cachedClusterSnapshot(maxAge time.Duration) (clusterSnapshotResponse, bool) {
+	clusterSnapshotCacheMu.Lock()
+	defer clusterSnapshotCacheMu.Unlock()
+	if !clusterSnapshotCacheOK || time.Since(clusterSnapshotCacheAt) >= maxAge {
+		return clusterSnapshotResponse{}, false
+	}
+	return clusterSnapshotCacheResp, true
 }
 
 func fetchClusterSnapshotFresh(entry NodeConfig) (clusterSnapshotResponse, bool) {
@@ -1067,17 +1105,18 @@ func pushConfig(node NodeConfig, payload []byte) (status int, respBody []byte, e
 	return resp.StatusCode, respBody, err
 }
 
-// pushAudit records one audit entry on one node via POST /api/v1/audit.
-func pushAudit(node NodeConfig, actor, action, summary string) error {
+// pushAudit records one audit entry on one node via POST /api/v1/audit. replicated reports that the node keeps it
+// in the cores' shared audit log (older nodes keep only their own file).
+func pushAudit(node NodeConfig, actor, action, summary string) (replicated bool, err error) {
 	payload, err := json.Marshal(map[string]string{
 		"actor": actor, "action": action, "summary": summary,
 	})
 	if err != nil {
-		return err
+		return false, err
 	}
 	req, err := http.NewRequest(http.MethodPost, node.baseURL()+"/api/v1/audit", bytes.NewReader(payload))
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if node.AdminToken != "" {
@@ -1085,13 +1124,17 @@ func pushAudit(node NodeConfig, actor, action, summary string) error {
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("status %d", resp.StatusCode)
+		return false, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	return nil
+	var ans struct {
+		Replicated bool `json:"replicated"`
+	}
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&ans)
+	return ans.Replicated, nil
 }
 
 // manualProbeDef mirrors cmd/dnshived-probe.ManualProbe.
@@ -1164,4 +1207,45 @@ func pushProbeHostManualProbes(node NodeConfig, list []manualProbeDef) error {
 		return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
 	return nil
+}
+
+// nodeReach mirrors the daemon's status "reach_targets".
+type nodeReach struct {
+	OK      bool              `json:"ok"`
+	Why     string            `json:"why"`
+	Targets []nodeReachTarget `json:"targets"`
+}
+
+type nodeReachTarget struct {
+	Addr      string `json:"addr"`
+	Up        bool   `json:"up"`
+	Default   bool   `json:"default,omitempty"`
+	LastError string `json:"last_error,omitempty"`
+}
+
+// nodeFeatures mirrors the daemon's status "features".
+type nodeFeatures struct {
+	Journal       bool `json:"config_journal"`
+	DNSStore      bool `json:"dns_store"`
+	DNSFeed       bool `json:"dns_feed"`
+	LeaseStore    bool `json:"lease_store"`
+	OwnDHCPScopes int  `json:"own_dhcp_scopes"`
+	OutageRules   bool `json:"outage_rules"`
+}
+
+// names lists the features that are on, in a fixed order.
+func (f *nodeFeatures) names() []string {
+	if f == nil {
+		return nil
+	}
+	var out []string
+	for _, x := range []struct {
+		on   bool
+		name string
+	}{{f.Journal, "journal"}, {f.DNSStore, "dns-store"}, {f.DNSFeed, "dns-feed"}, {f.LeaseStore, "lease-store"}, {f.OwnDHCPScopes > 0, "own-dhcp"}, {f.OutageRules, "outage-rules"}} {
+		if x.on {
+			out = append(out, x.name)
+		}
+	}
+	return out
 }

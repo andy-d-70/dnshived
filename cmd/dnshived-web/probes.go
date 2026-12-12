@@ -906,10 +906,11 @@ function addSelectedDNSChecks(){
 var probesTmpl = template.Must(template.New("probes").Parse(`` + probeCellDefineHTML + pagerBarDefineHTML + `{{define "probe-results-body"}}{{template "pagerbar" .PagerTop}}
 <div class="table-wrap">
 <table class="list-table probe-table" border="1" cellpadding="4" cellspacing="0">
-<colgroup><col style="width:8%"><col style="width:10%"><col style="width:8%"><col style="width:6%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9%">{{range .ProbeHostNames}}<col style="width:22rem">{{end}}<col style="width:3.5rem"></colgroup>
-<tr><th>Scope</th><th>Worker</th><th>Interface</th><th>VLAN</th><th>Subnet</th><th>Token Owner</th><th>Status</th><th>Result</th>{{range .ProbeHostNames}}<th>from {{.}}</th>{{end}}<th></th></tr>
+<colgroup><col class="sel-col"><col style="width:8%"><col style="width:10%"><col style="width:8%"><col style="width:6%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9%">{{range .ProbeHostNames}}<col style="width:22rem">{{end}}<col style="width:3.5rem"></colgroup>
+<tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="probes" aria-label="Select the shown scopes"></th><th>Scope</th><th>Worker</th><th>Interface</th><th>VLAN</th><th>Subnet</th><th>Token Owner</th><th>Status</th><th>Result</th>{{range .ProbeHostNames}}<th>from {{.}}</th>{{end}}<th></th></tr>
 {{range .Rows}}
 <tr>
+  <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="probes" value="{{.Name}}" aria-label="Select {{.Name}}"></td>
   <td><a href="/scopes/{{.Name}}">{{.Scope}}</a></td>
   <td style="white-space:nowrap">{{if ne .Worker "—"}}<i class="dot {{.WorkerClass}}"></i>{{.Worker}}{{else}}<span class="dim">—</span>{{end}}</td>
   <td>{{.Interface}}</td>
@@ -948,8 +949,17 @@ Updated {{.UpdatedAt}}, refreshes every ` + fmt.Sprint(probeAutoRefreshSeconds) 
 <form method="get" action="/probes">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Filter: name, VLAN, subnet…" aria-label="Filter probe results"></form>
 {{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
 <span class="grow"></span>
-<a class="lbtn" href="/probes/history">Open the history →</a>
+<a class="lbtn" href="/probes/history" data-sel-idle="probes">Open the history →</a>
+<form class="selform" data-sel="probes" method="post" action="/probes/bulk" hidden>
+<span class="sel-count"></span>
+<button class="lbtn" type="submit" name="action" value="probe-on" data-confirm="Stage probing on for %d scope(s)?">Probing on</button>
+<button class="lbtn" type="submit" name="action" value="probe-off" data-confirm="Stage probing off for %d scope(s)? DHCP and DNS stay up." title="DHCP and DNS stay up">Probing off</button>
+<button class="lbtn" type="submit" name="action" value="probe-now" formaction="/probes/bulk/now" data-confirm="Probe %d scope(s) now?" data-ask-above="10" title="runs at once, a few at a time">Probe now</button>
+<button class="lbtn sel-clear" type="button">Clear</button>
+</form>
 </div>
+{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details><summary>{{len .Skipped}} not changed</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
+<script type="application/json" id="all-probes">{{.AllNames}}</script>
 <div id="probe-results" data-page="{{.Page}}" data-per="{{.Per}}" data-q="{{.Q}}" data-show="{{.Show}}" data-seconds="` + fmt.Sprint(probeAutoRefreshSeconds) + `">{{template "probe-results-body" .}}</div>
 <script>
 (function(){
@@ -977,7 +987,7 @@ Updated {{.UpdatedAt}}, refreshes every ` + fmt.Sprint(probeAutoRefreshSeconds) 
 </script>
 </section>
 </div>
-` + rowMenuScriptHTML + probePopupHTML + `
+` + rowMenuScriptHTML + probePopupHTML + selectionHTML + `
 `))
 
 type probeChecksErrData struct {
@@ -1045,6 +1055,9 @@ type probesPageData struct {
 	Pending bool
 
 	probeManagementData
+	// AllNames are the scopes matching the filter, on every page.
+	AllNames []string
+	Bulk     *bulkResult
 }
 
 type probeManagementData struct {
@@ -1406,8 +1419,14 @@ func handleProbes(ref *configRef) http.HandlerFunc {
 		pagerTop, pagerBottom := newPagerBars("/probes", keep, per, len(probeRows), page, totalPages, start, end)
 		pagerTop.anchor("#results")
 		pagerBottom.anchor("#results")
+		allNames := make([]string, len(probeRows))
+		for i := range probeRows {
+			allNames[i] = probeRows[i].Name
+		}
+		pagerTop.SelectKey, pagerTop.SelectAll = "probes", len(allNames)
 
 		data := probesPageData{
+			AllNames:            allNames,
 			Rows:                probeRows[start:end],
 			Total:               len(probeRows),
 			ErrorCount:          errorCount,
@@ -1428,6 +1447,12 @@ func handleProbes(ref *configRef) http.HandlerFunc {
 			ProbeHostNames:      probeHostNames,
 			Pending:             isPending,
 			probeManagementData: mgmt,
+		}
+		if id := r.URL.Query().Get("bulk"); id != "" {
+			user, _ := userFromContext(r)
+			if res, ok := bulkResults.get(id, user.Name); ok {
+				data.Bulk = &res
+			}
 		}
 		renderTemplate(w, probesTmpl, data, "probes")
 	}

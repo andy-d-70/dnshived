@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Andreas Dunkl
+
+package main
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"dnshived/internal/activation"
+	"dnshived/internal/config"
+)
+
+// vrrpReuseGuard evaluates whether every configured core runs activation.VLANVRRPVersion; nil in tests that do not
+// set it (no check).
+var vrrpReuseGuard func() activation.Result
+
+// checkVRRPReuse refuses a configuration that reuses a VRRP ID on another VLAN for the first time while a core still
+// runs a version that checks the old, cluster-wide rule (it could not load the configuration any more). A reuse that
+// live already has is not checked again.
+func checkVRRPReuse(live, next *config.Cluster) error {
+	if vrrpReuseGuard == nil || next == nil {
+		return nil
+	}
+	reuse := next.VRRPReuse()
+	if len(reuse) == 0 || (live != nil && slices.Equal(live.VRRPReuse(), reuse)) {
+		return nil
+	}
+	res := vrrpReuseGuard()
+	if res.Active {
+		return nil
+	}
+	var blocking []string
+	for _, b := range res.Blocking {
+		blocking = append(blocking, fmt.Sprintf("%s (%s)", b.Name, b.Reason))
+	}
+	return fmt.Errorf("%s: a VRRP ID used on more than one VLAN needs every core on %s or newer; waiting for %s",
+		reuse[0], activation.VLANVRRPVersion, strings.Join(blocking, ", "))
+}
+
+// dnsDisableGuard evaluates whether every configured core runs activation.DNSDisableVersion; nil in tests that do not
+// set it (no check).
+var dnsDisableGuard func() activation.Result
+
+// checkDisabledRecords refuses to disable a further DNS record while a core would still answer it.
+func checkDisabledRecords(live, next *config.Cluster) error {
+	if dnsDisableGuard == nil || next == nil {
+		return nil
+	}
+	already := map[config.DNSRecord]bool{}
+	if live != nil {
+		for _, r := range config.DisabledLocalDomainRecords(live.LocalDomains) {
+			already[r] = true
+		}
+	}
+	for _, r := range config.DisabledLocalDomainRecords(next.LocalDomains) {
+		if already[r] {
+			continue
+		}
+		res := dnsDisableGuard()
+		if res.Active {
+			return nil
+		}
+		var blocking []string
+		for _, b := range res.Blocking {
+			blocking = append(blocking, fmt.Sprintf("%s (%s)", b.Name, b.Reason))
+		}
+		return fmt.Errorf("disabling %s needs every core on %s or newer; waiting for %s",
+			r.Name, activation.DNSDisableVersion, strings.Join(blocking, ", "))
+	}
+	return nil
+}
+
+// checkFeatureGates refuses a configuration that uses something a core of the cluster could not honour.
+func checkFeatureGates(live, next *config.Cluster) error {
+	if err := checkVRRPReuse(live, next); err != nil {
+		return err
+	}
+	if err := checkStartBatch(live, next); err != nil {
+		return err
+	}
+	if err := checkDisabledRecords(live, next); err != nil {
+		return err
+	}
+	return checkClusterKeyChange(live, next)
+}
+
+// checkStartBatch refuses to change the batch size while a core would drop the setting.
+func checkStartBatch(live, next *config.Cluster) error {
+	if dnsDisableGuard == nil || next == nil || next.ScopeStartBatch == 0 || (live != nil && live.ScopeStartBatch == next.ScopeStartBatch) {
+		return nil
+	}
+	if res := dnsDisableGuard(); !res.Active {
+		return fmt.Errorf("scope_start_batch needs every core on %s or newer", activation.DNSDisableVersion)
+	}
+	return nil
+}

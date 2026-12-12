@@ -40,16 +40,14 @@ func RenderInitial(address string, upstream []string) (string, error) {
 	buf.WriteString("bind-interfaces\n")
 	buf.WriteString("port=53\n")
 	buf.WriteString("no-resolv\n")
+	buf.WriteString("dns-forward-max=2000\n")
 	for _, s := range upstream {
 		buf.WriteString("server=" + s + "\n")
 	}
 	return buf.String(), nil
 }
 
-func Render(cluster config.Cluster, address string, dataDir string) (string, error) {
-	if address == "" {
-		address = DefaultAddress
-	}
+func Records(cluster config.Cluster) []config.DNSRecord {
 	names := make([]string, 0, len(cluster.Scopes))
 	for name := range cluster.Scopes {
 		names = append(names, name)
@@ -67,7 +65,14 @@ func Render(cluster config.Cluster, address string, dataDir string) (string, err
 		}
 	}
 	records = append(records, cluster.GlobalDNSRecords...)
-	records = append(records, config.ExpandedLocalDomainRecords(cluster.LocalDomains)...)
+	return append(records, config.ExpandedLocalDomainRecords(cluster.LocalDomains)...)
+}
+
+func Render(cluster config.Cluster, address string, dataDir string) (string, error) {
+	if address == "" {
+		address = DefaultAddress
+	}
+	records := Records(cluster)
 
 	lines, err := dnsmasqrender.RenderDNSRecords(records)
 	if err != nil {
@@ -127,6 +132,7 @@ listen-address=%s
 bind-interfaces
 port=53
 no-resolv
+dns-forward-max=2000
 addn-hosts=%s/%s`, address, dataDir, DynamicHostsFileName)
 	if queryLogging {
 		base += fmt.Sprintf("\nlog-queries\nlog-facility=%s/%s", dataDir, CoreDNSLogFileName)

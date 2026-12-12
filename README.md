@@ -94,7 +94,7 @@ See [INSTALL.md](docs/INSTALL.md) for the full walkthrough.
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.10   # latest release
+git checkout v0.9.8.11   # latest release
 
 # Debian/Ubuntu
 sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived*.deb
@@ -102,6 +102,9 @@ sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived
 # CentOS/Rocky/RHEL-derivative
 sudo dnf install golang rpm-build && make rpm && sudo dnf install ./rpmbuild/RPMS/*/dnshived-*.rpm
 ```
+
+Every core needs a running time service with several sources: chrony
+(recommended) or ntpd/ntpsec, not systemd-timesyncd alone (see INSTALL.md).
 
 A fresh install starts in bootstrap mode automatically — check
 `journalctl -u dnshived` for the join code, then open

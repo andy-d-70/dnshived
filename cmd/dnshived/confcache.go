@@ -6,40 +6,22 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"net/http"
-	"os"
 	"sync"
-	"syscall"
 	"time"
 
 	"dnshived/internal/config"
+	"dnshived/internal/datastore"
 )
 
 // configCacheMaxAge bounds how long an encoded answer is reused even when the
 // file's identity has not changed.
 const configCacheMaxAge = 30 * time.Second
 
-// fileStamp identifies one version of a file. A commit replaces the file by a
-// rename, which changes the inode; size, mtime and ctime cover a write in place.
-type fileStamp struct {
-	dev, ino     uint64
-	size         int64
-	mtime, ctime int64
-}
+// fileStamp identifies one version of a stored document.
+type fileStamp = datastore.Stamp
 
-func statStamp(path string) (fileStamp, error) {
-	path = config.StampPath(path)
-	fi, err := os.Stat(path)
-	if err != nil {
-		return fileStamp{}, err
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return fileStamp{}, fmt.Errorf("no stat data for %s", path)
-	}
-	return fileStamp{dev: uint64(st.Dev), ino: uint64(st.Ino), size: st.Size, mtime: st.Mtim.Nano(), ctime: st.Ctim.Nano()}, nil
-}
+func statStamp(path string) (fileStamp, error) { return datastore.StampOf(path) }
 
 // responseCache keeps the encoded answer built from one file. get returns it
 // while the file is unchanged and the entry is younger than maxAge; otherwise it
@@ -55,7 +37,11 @@ type responseCache struct {
 }
 
 func (c *responseCache) get(path string, maxAge time.Duration, now time.Time, build func() ([]byte, error)) ([]byte, error) {
-	stamp, serr := statStamp(path)
+	return c.getStamped(func() (fileStamp, error) { return statStamp(path) }, maxAge, now, build)
+}
+
+func (c *responseCache) getStamped(stampOf func() (fileStamp, error), maxAge time.Duration, now time.Time, build func() ([]byte, error)) ([]byte, error) {
+	stamp, serr := stampOf()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if serr == nil && c.valid && c.stamp == stamp && now.Sub(c.at) < maxAge {
@@ -70,10 +56,6 @@ func (c *responseCache) get(path string, maxAge time.Duration, now time.Time, bu
 	return body, nil
 }
 
-func (s fileStamp) String() string {
-	return fmt.Sprintf("%x-%x-%x-%x-%x", s.dev, s.ino, s.size, s.mtime, s.ctime)
-}
-
 // configStampHandler answers GET /api/v1/config/stamp: one short token per
 // document that changes whenever the configuration or the staged candidate
 // is replaced or written, and is empty when the file does not exist. A client
@@ -84,8 +66,11 @@ func configStampHandler(cfgPath, dir func() string) http.HandlerFunc {
 		if s, err := statStamp(cfgPath()); err == nil {
 			out["config_stamp"] = s.String()
 		}
-		if s, err := statStamp(candidatePath(dir())); err == nil {
+		if s, err := datastore.PendingStamp(dir()); err == nil {
 			out["candidate_stamp"] = s.String()
+		}
+		if j := cfgJournal.Load(); j != nil {
+			out["candidate_stamp"] = j.pendingStamp() + "|" + out["candidate_stamp"]
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
@@ -105,7 +90,7 @@ func configGetHandler(cfgPath func() string, cache *responseCache) http.HandlerF
 	return func(w http.ResponseWriter, r *http.Request) {
 		path := cfgPath()
 		body, err := cache.get(path, configCacheMaxAge, time.Now(), func() ([]byte, error) {
-			current, err := config.Load(path)
+			current, err := datastore.Load(path)
 			if err != nil {
 				return nil, err
 			}
@@ -127,7 +112,8 @@ func configGetHandler(cfgPath func() string, cache *responseCache) http.HandlerF
 func candidateGetHandler(dir func() string, cache *responseCache) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		d := dir()
-		body, err := cache.get(candidatePath(d), configCacheMaxAge, time.Now(), func() ([]byte, error) {
+		pending := func() (fileStamp, error) { return datastore.PendingStamp(d) }
+		body, err := cache.getStamped(pending, configCacheMaxAge, time.Now(), func() ([]byte, error) {
 			cand, exists, err := loadCandidateConfig(d)
 			if err != nil {
 				return nil, err
@@ -167,7 +153,7 @@ func loadConfigShared(path string) (*config.Cluster, error) {
 	if serr == nil && parsedConfig.cfg != nil && parsedConfig.path == path && parsedConfig.stamp == stamp {
 		return parsedConfig.cfg, nil
 	}
-	c, err := config.Load(path)
+	c, err := datastore.Load(path)
 	if err != nil {
 		return nil, err
 	}
