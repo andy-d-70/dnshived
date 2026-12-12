@@ -20,6 +20,13 @@ type fakeRelayGate struct {
 	mu       sync.Mutex
 	commands []string
 	tokens   int
+	noRevoke bool
+}
+
+func (f *fakeRelayGate) failRevoke(on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noRevoke = on
 }
 
 func startFakeRelayGate(t *testing.T) (string, *fakeRelayGate) {
@@ -40,7 +47,12 @@ func startFakeRelayGate(t *testing.T) (string, *fakeRelayGate) {
 		fake.mu.Lock()
 		fake.commands = append(fake.commands, req.Command)
 		fake.tokens = len(req.Tokens)
+		refuse := fake.noRevoke && req.Command == "revoke"
 		fake.mu.Unlock()
+		if refuse {
+			c.Write([]byte(`{"ok":false,"error":"refused"}` + "\n"))
+			return
+		}
 		c.Write([]byte(`{"ok":true,"deadline":"2026-10-25T12:00:00Z"}` + "\n"))
 	}, func(unixsock.Peer, error) {})
 	return path, fake

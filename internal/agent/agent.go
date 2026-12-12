@@ -364,7 +364,11 @@ type Agent struct {
 	incarnation        uint64
 	// scheme is "https" when the cluster is configured with tls_cert/tls_key
 	// (see SetTLS).
-	scheme string
+	scheme    string
+	gateLocks sync.Map // scope -> *sync.Mutex
+	dropMu    sync.Mutex
+	drops     map[string][]json.RawMessage // witness address -> released grants not yet sent
+
 	// witnessClient is the shared, connection-pool-bounded HTTP client used by
 	// acquireWitness/renewWitness.
 	witnessClient *http.Client
@@ -776,23 +780,23 @@ func (a *Agent) authorizeRelay(scope string) error {
 
 // revokeRelay closes scope on the relay if this agent opened it there. The scope stays marked as opened
 // until the relay confirms the close, so a failed close can be retried.
-func (a *Agent) revokeRelay(scope string) error {
+func (a *Agent) revokeRelay(scope string) (revoked bool, err error) {
 	if a.relayGate == nil || !a.relayGate.Available() {
-		return nil
+		return false, nil
 	}
 	a.mu.Lock()
 	was := a.relayAuthorized[scope]
 	a.mu.Unlock()
 	if !was {
-		return nil
+		return false, nil
 	}
 	if err := a.relayGate.Revoke(scope); err != nil {
-		return err
+		return false, err
 	}
 	a.mu.Lock()
 	delete(a.relayAuthorized, scope)
 	a.mu.Unlock()
-	return nil
+	return true, nil
 }
 
 // markClosePending records that scope's relay close failed. It reports whether the mark is new.
@@ -824,21 +828,33 @@ func (a *Agent) abandonOpen(scope string) {
 	a.closeGate(scope, "open failed")
 }
 
-// releaseClosed records scope as closed on the relay and drops its arbiter token.
-func (a *Agent) releaseClosed(scope string) {
+// releaseClosed records scope as closed on the relay and drops its arbiter token. revoked says the relay confirmed
+// the close just now: only then are the grants given back to the witnesses, otherwise they run out.
+func (a *Agent) releaseClosed(scope string, revoked bool) {
 	a.clearClosePending(scope)
 	a.recordAppliedGate(scope, "closed")
+	if revoked {
+		a.queueDrop(scope)
+	}
 	a.clearWitness(scope)
 }
 
 // retryClosePending tries the relay close again. The token is released only when the relay confirms it.
 func (a *Agent) retryClosePending(scope string) {
-	if err := a.revokeRelay(scope); err != nil {
+	defer a.lockGate(scope)()
+	a.mu.Lock()
+	pending := a.closePending[scope]
+	a.mu.Unlock()
+	if !pending {
+		return
+	}
+	revoked, err := a.revokeRelay(scope)
+	if err != nil {
 		loglevel.InfoOnChange("close-pending:"+scope, err.Error(), "[AGENT:CLOSE_PENDING] scope %s: relay still not closed: %v", scope, err)
 		return
 	}
 	loglevel.Infof("[AGENT:CLOSE_RESOLVED] scope %s: relay closed, arbiter token released", scope)
-	a.releaseClosed(scope)
+	a.releaseClosed(scope, revoked)
 }
 
 // SetProbeInterval forwards to the observer's own live ticker-reset.
@@ -3684,13 +3700,15 @@ func (a *Agent) closeGate(scope, reason string) bool {
 	if _, hasCfg := a.scopeConfig(scope); !hasCfg {
 		return true
 	}
-	if err := a.revokeRelay(scope); err != nil {
+	defer a.lockGate(scope)()
+	revoked, err := a.revokeRelay(scope)
+	if err != nil {
 		if a.markClosePending(scope) {
 			loglevel.Warnf("[AGENT:CLOSE_PENDING] scope %s (%s): relay did not close (%v) — keeping the arbiter token until it does", scope, reason, err)
 		}
 		return false
 	}
-	a.releaseClosed(scope)
+	a.releaseClosed(scope, revoked)
 	return true
 }
 
@@ -3703,34 +3721,42 @@ func (a *Agent) recordAppliedGate(scope, state string) {
 // openGate attempts to acquire the witness token for a scope and, only if
 // successful, opens its DHCP gate.
 func (a *Agent) openGate(scope, reason string) bool {
+	opened, abandon := a.tryOpenGate(scope, reason)
+	if abandon {
+		a.abandonOpen(scope)
+	}
+	return opened
+}
+
+func (a *Agent) tryOpenGate(scope, reason string) (opened, abandon bool) {
+	defer a.lockGate(scope)()
 	sc, hasCfg := a.scopeConfig(scope)
 	if !hasCfg {
-		return false
+		return false, false
 	}
 
 	if a.psk != "" {
 		if !a.acquireWitness(scope) {
 			loglevel.Warnf("[AGENT:TOKEN_DENY] cannot open gate for scope %s — arbiter token not acquired", scope)
-			return false
+			return false, false
 		}
 	}
 
 	if a.relayGate == nil || !a.relayGate.Available() {
 		loglevel.Warnf("[AGENT:ERROR] scope %s: no DHCP relay gate on this node — not serving", scope)
 		a.clearWitness(scope)
-		return false
+		return false, false
 	}
 	if err := a.authorizeRelay(scope); err != nil {
 		loglevel.Warnf("[AGENT:TOKEN_DENY] relay did not open scope %s: %v", scope, err)
-		a.abandonOpen(scope)
-		return false
+		return false, true
 	}
 	a.clearClosePending(scope)
 	a.recordAppliedGate(scope, "open")
 
 	iface := ifname.InterfaceName(a.localParent(sc.Parent), sc.VLANID)
 	loglevel.Infof("[AGENT:GATE_OPEN] scope %s (%s) on %s, relay authorized", scope, reason, iface)
-	return true
+	return true, false
 }
 
 // ApplyDesiredAuthority is the sole place that turns a pure
@@ -4234,15 +4260,15 @@ func (a *Agent) renewFromInstance(scope string, c arbiterCandidate, tokenJSON js
 // renewScope extends one scope's permission and its relay gate.
 func (a *Agent) renewScope(scope string, closePending bool) {
 	if closePending {
-		if !a.acquireWitness(scope) {
-			loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s while its relay close is pending", scope)
-		}
+		a.renewPendingClose(scope)
 		a.retryClosePending(scope)
 		return
 	}
-	// The round's list is from its start: a scope closed since then needs nothing.
+	// The round's list is from its start: a scope closed since then needs nothing. serving still says true until the
+	// pass that closed it ends.
+	defer a.lockGate(scope)()
 	a.mu.Lock()
-	served := a.serving[scope]
+	served := a.serving[scope] && a.lastAppliedGate[scope] != "closed"
 	a.mu.Unlock()
 	if !served {
 		return
@@ -4253,6 +4279,13 @@ func (a *Agent) renewScope(scope string, closePending bool) {
 	}
 	if err := a.authorizeRelay(scope); relayRefused(err) {
 		loglevel.Warnf("[AGENT:TOKEN_EXPIRE] relay did not extend scope %s: %v", scope, err)
+	}
+}
+
+func (a *Agent) renewPendingClose(scope string) {
+	defer a.lockGate(scope)()
+	if !a.acquireWitness(scope) {
+		loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s while its relay close is pending", scope)
 	}
 }
 

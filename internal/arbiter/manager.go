@@ -56,6 +56,7 @@ type Manager struct {
 	started           int64 // unix seconds
 
 	clockBad atomic.Bool
+	onDrop   func()
 }
 
 // New creates a Manager.
@@ -122,6 +123,11 @@ func (m *Manager) ResumeGrants() {
 	m.mu.Unlock()
 }
 
+// SetOnDrop sets what runs after a holder released at least one grant. Call before AddRoutes.
+func (m *Manager) SetOnDrop(fn func()) {
+	m.onDrop = fn
+}
+
 // SetNodeID sets the arbiter's own node ID, signed into every token it issues or renews.
 func (m *Manager) SetNodeID(id string) {
 	m.nodeID = id
@@ -147,6 +153,7 @@ func (m *Manager) AddRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/token/request", m.handleRequest)
 	mux.HandleFunc("/api/v1/token/renew", m.handleRenew)
 	mux.HandleFunc("/api/v1/token/status", m.handleStatus)
+	mux.HandleFunc("POST /api/v1/token/drop", m.handleDrop)
 	m.startOnce.Do(func() { go m.cleanupLoop() })
 	loglevel.Infof("[ARBITER:INIT] token endpoints registered")
 }
@@ -393,6 +400,44 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 		"accepted": true,
 		"token":    existing,
 	})
+}
+
+// maxDropBytes bounds a release request (about 500 bytes per scope).
+const maxDropBytes = 8 << 20
+
+// handleDrop handles POST /api/v1/token/drop: a holder that stopped serving gives back the grants it presents. Only
+// the exact grant is removed, so one renewed or granted to another node since then stays.
+func (m *Manager) handleDrop(w http.ResponseWriter, r *http.Request) {
+	if !m.checkTrustedHost(w, r) {
+		return
+	}
+	var req struct {
+		Tokens []Token `json:"tokens"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDropBytes)).Decode(&req); err != nil {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	released := 0
+	m.mu.Lock()
+	for _, t := range req.Tokens {
+		held, ok := m.tokens[t.Scope]
+		if !ok || held.Owner != t.Owner || held.Signature != t.Signature || !t.Verify(m.psk) {
+			continue
+		}
+		delete(m.tokens, t.Scope)
+		m.dirty = true
+		released++
+	}
+	m.mu.Unlock()
+	if released > 0 {
+		loglevel.Infof("[ARBITER:DROP] %d grant(s) released by their holder", released)
+		if m.onDrop != nil {
+			m.onDrop()
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]int{"released": released})
 }
 
 // handleStatus serves GET /api/v1/token/status — visibility into active

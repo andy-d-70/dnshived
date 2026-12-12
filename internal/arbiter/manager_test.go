@@ -472,3 +472,80 @@ func TestHandleRenew_RefusesRequestsSignedBeforeStart(t *testing.T) {
 		t.Fatalf("renew signed before the start: status %d, want %d (%s)", w.Code, http.StatusBadRequest, w.Body.String())
 	}
 }
+
+func TestDrop_RemovesOnlyTheGrantThatWasHeld(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.ResumeGrants()
+	dropped := 0
+	m.SetOnDrop(func() { dropped++ })
+	mux := http.NewServeMux()
+	m.AddRoutes(mux)
+
+	post := func(path string, body []byte) (int, map[string]json.RawMessage) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body)))
+		var out map[string]json.RawMessage
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out
+	}
+	grant := func(node, nonce string) (Token, bool) {
+		ts := time.Now().Unix()
+		body, _ := json.Marshal(map[string]any{"scope": "rw-100", "node_id": node, "incarnation": 1,
+			"timestamp": ts, "nonce": nonce, "hmac": signRequest(psk, "rw-100", node, 1, ts, nonce)})
+		_, out := post("/api/v1/token/request", body)
+		var tok Token
+		_ = json.Unmarshal(out["token"], &tok)
+		return tok, string(out["accepted"]) == "true"
+	}
+	drop := func(tok Token) int {
+		body, _ := json.Marshal(map[string]any{"tokens": []Token{tok}})
+		code, _ := post("/api/v1/token/drop", body)
+		return code
+	}
+
+	old, ok := grant("core-1", "n1")
+	if !ok {
+		t.Fatal("first grant refused")
+	}
+	renewed, ok := grant("core-1", "n2")
+	if !ok {
+		t.Fatal("renewal refused")
+	}
+	forged := renewed
+	forged.Signature = "00"
+	for name, tok := range map[string]Token{"an older token": old, "a forged token": forged} {
+		if code := drop(tok); code != http.StatusOK {
+			t.Fatalf("drop of %s: status %d", name, code)
+		}
+		if _, ok := grant("core-2", "other-"+name); ok {
+			t.Fatalf("drop of %s released the newer grant", name)
+		}
+	}
+	if dropped != 0 {
+		t.Fatalf("onDrop ran %d times before anything was released", dropped)
+	}
+	if code := drop(renewed); code != http.StatusOK {
+		t.Fatalf("drop of the held token: status %d", code)
+	}
+	if _, ok := grant("core-2", "n3"); !ok {
+		t.Fatal("scope still held after its holder released it")
+	}
+	if dropped != 1 {
+		t.Fatalf("onDrop ran %d times, want 1", dropped)
+	}
+}
+
+func TestDrop_UntrustedHostRefused(t *testing.T) {
+	m := New([]byte("test-psk"), func() bool { return true }, t.TempDir())
+	m.SetTrustedHosts([]string{"192.0.2.22"})
+	mux := http.NewServeMux()
+	m.AddRoutes(mux)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/token/drop", strings.NewReader(`{"tokens":[]}`))
+	req.RemoteAddr = "192.0.2.43:55555"
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("status %d, want 403", w.Code)
+	}
+}
