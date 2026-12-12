@@ -27,6 +27,8 @@ both.
 - `probe-host-vlans.sh` pre-creates VLAN sub-interfaces on a probe host. It is
   a fallback; normally `dnshived-probe` manages them. Shipped in the packages
   (see the cookbook).
+- `lab-outage-meter.py TARGETS.json OUT.json SECONDS` (root, on a host with an interface on every VLAN) measures
+  DNS and DHCP outages per scope, for example during a scope move; it sends DISCOVER only, never REQUEST.
 - `lab-api.sh user@core METHOD PATH` calls one core API endpoint over SSH; the
   admin token never leaves the node. A POST body is read from stdin.
 - `lab-deploy.sh user@host package` installs a `.deb` or `.rpm` on one host and
