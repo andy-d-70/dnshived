@@ -1404,22 +1404,15 @@ func (a *Agent) ConstructPlane() {
 	}
 	sort.Strings(names)
 
-	registered := false
-	if a.helperClient != nil && len(names) > 0 {
-		registered = true
-		for i := 0; i < len(names); i += helperScopeBatch {
-			batch := names[i:min(i+helperScopeBatch, len(names))]
-			if err := a.helperClient.AddScopes(batch); err != nil {
-				loglevel.Warnf("[AGENT:WARN] register %d scope(s) with the helper at once: %v — registering one by one", len(batch), err)
-				registered = false
-				break
-			}
-		}
+	registered := a.registerScopes(names)
+	var created map[string]bool
+	if registered {
+		created = a.createInterfaces(names, allScopes)
 	}
 
 	built := 0
 	for _, name := range names {
-		if a.constructScope(name, allScopes[name], registered) {
+		if a.constructScope(name, allScopes[name], registered, created[name]) {
 			a.mu.Lock()
 			a.ready[name] = time.Now()
 			a.mu.Unlock()
@@ -1495,12 +1488,28 @@ func (a *Agent) leftoverDnsmasq(scope string) bool {
 	return leftoverDnsmasqRunning(c.Get("dnshived-dnsmasq@" + scope + ".service"))
 }
 
-// constructScope builds one scope's interface; registered says the helper already knows the scope.
-func (a *Agent) constructScope(name string, sc config.ScopeConfig, registered bool) bool {
+// registerScopes adds names to the helper's allowlist in batches and reports whether all are known to it.
+func (a *Agent) registerScopes(names []string) bool {
+	if a.helperClient == nil || len(names) == 0 {
+		return false
+	}
+	for i := 0; i < len(names); i += helperScopeBatch {
+		batch := names[i:min(i+helperScopeBatch, len(names))]
+		if err := a.helperClient.AddScopes(batch); err != nil {
+			loglevel.Warnf("[AGENT:WARN] register %d scope(s) with the helper at once: %v — registering one by one", len(batch), err)
+			return false
+		}
+	}
+	return true
+}
+
+// constructScope builds one scope's interface; registered says the helper already knows the scope, created that its
+// interface was already made in a batch.
+func (a *Agent) constructScope(name string, sc config.ScopeConfig, registered, created bool) bool {
 	sc.Parent = a.localParent(sc.Parent)
 	iface := ifname.InterfaceName(sc.Parent, sc.VLANID)
 
-	if !a.shouldSkipInterfaceRebuild(name, iface) {
+	if !created && !a.shouldSkipInterfaceRebuild(name, iface) {
 		if err := a.createInterface(name, sc, registered); err != nil {
 			loglevel.Warnf("[AGENT:ERROR] scope %s: create interface %s: %v", name, iface, err)
 			return false
@@ -3477,6 +3486,17 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	a.constructMu.Lock()
 	freshScopes := a.allScopes()
 	constructedScopes := make(map[string]bool, len(needsConstruction))
+	pending := make([]string, 0, len(needsConstruction))
+	for _, scope := range needsConstruction {
+		if _, ok := freshScopes[scope]; ok {
+			pending = append(pending, scope)
+		}
+	}
+	registered := a.registerScopes(pending)
+	var created map[string]bool
+	if registered {
+		created = a.createInterfaces(pending, freshScopes)
+	}
 	for _, scope := range needsConstruction {
 		sc, stillConfigured := freshScopes[scope]
 		if !stillConfigured {
@@ -3484,7 +3504,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 				"removed while this tick waited for constructMu", scope)
 			continue
 		}
-		if a.constructScope(scope, sc, false) {
+		if a.constructScope(scope, sc, registered, created[scope]) {
 			constructedScopes[scope] = true
 		}
 	}

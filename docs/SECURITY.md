@@ -257,6 +257,7 @@ every operation and rejects unknown commands.
 | Commands | Validation |
 |---|---|
 | `create-interface`, `delete-interface`, `stop-dnsmasq`, `restart-dnsmasq`, `set-dhcp-gate`, `get-dhcp-gate`, `get-vrrp-state` | scope must be in the allowlist |
+| `create-interfaces`, `delete-interfaces` | up to 64 interfaces in one request; each scope must be in the allowlist, parent names are checked, names are built by the helper from parent and VLAN number |
 | `delete-interface-unscoped`, `stop-dnsmasq-unscoped` | orphan teardown for names with no scope; interface/unit name checks only |
 | `add-scopes` | grows the allowlist (never shrinks); scope-name format only |
 | `ensure-keepalived`, `reload-keepalived`, `vrrp-dump`, `dhcp-gate-dump` | not scope-parameterized |

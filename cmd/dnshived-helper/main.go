@@ -52,6 +52,8 @@ type Request struct {
 	Lines   int      `json:"lines,omitempty"`  // journal-tail only — how many recent lines
 	Action  string   `json:"action,omitempty"` // manage-unit only
 	Iface   string   `json:"iface,omitempty"`  // link-up
+	// Items: create-interfaces and delete-interfaces only; each is checked against the allowlist on its own.
+	Items []InterfaceItem `json:"items,omitempty"`
 }
 
 // Response is the result sent back to the daemon.
@@ -62,6 +64,7 @@ type Response struct {
 	VRRPDump     string   `json:"vrrp_dump,omitempty"`     // vrrp-dump only — raw SIGDATA text, every instance
 	Throttled    bool     `json:"throttled,omitempty"`     // reload-keepalived/restart-dnsmasq only — rate-limited, NOT applied
 	JournalLines []string `json:"journal_lines,omitempty"` // journal-tail only
+	Results      []string `json:"results,omitempty"`       // batch commands: error text per item, "" on success
 }
 
 var (
@@ -376,6 +379,7 @@ func handleConn(conn net.Conn) {
 		vrrpDump     string
 		throttled    bool
 		journalLines []string
+		results      []string
 	)
 	switch req.Command {
 	case "create-interface":
@@ -384,6 +388,8 @@ func handleConn(conn net.Conn) {
 		err = deleteInterface(req)
 	case "delete-interface-unscoped":
 		err = deleteInterface(req)
+	case "create-interfaces", "delete-interfaces":
+		results, err = batchCommand(req)
 	case "stop-dnsmasq":
 		err = stopDnsmasq(req)
 	case "stop-dnsmasq-unscoped":
@@ -459,6 +465,7 @@ func handleConn(conn net.Conn) {
 	log.Printf("[HELPER:OK] %s %s", req.Command, requestTarget(req))
 	respond(conn, Response{
 		OK:           true,
+		Results:      results,
 		VRRPState:    vrrp,
 		VRRPDump:     vrrpDump,
 		Throttled:    throttled,
@@ -472,6 +479,8 @@ func respond(conn net.Conn, resp Response) {
 
 func requestTarget(req Request) string {
 	switch {
+	case len(req.Items) > 0:
+		return fmt.Sprintf("(%d interfaces)", len(req.Items))
 	case req.Unit != "":
 		return strings.TrimSpace(req.Action + " " + req.Unit)
 	case req.Iface != "":

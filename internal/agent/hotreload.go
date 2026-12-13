@@ -23,23 +23,19 @@ func (a *Agent) HotReloadScopes(newScopes map[string]config.ScopeConfig) []strin
 		newScopes = map[string]config.ScopeConfig{}
 	}
 	old := a.allScopes()
-	type teardown struct {
-		name string
-		sc   config.ScopeConfig
-	}
 	var report []string
-	var toTearDown []teardown
+	var toTearDown []scopeTarget
 	var toDemote []string
 
 	for name, oldSC := range old {
 		newSC, stillConfigured := newScopes[name]
 		switch {
 		case !stillConfigured:
-			toTearDown = append(toTearDown, teardown{name, oldSC})
+			toTearDown = append(toTearDown, scopeTarget{name, oldSC})
 			toDemote = append(toDemote, name)
 			report = append(report, fmt.Sprintf("%s: removed", name))
 		case oldSC.Parent != newSC.Parent || oldSC.VLANID != newSC.VLANID || oldSC.NodeIP != newSC.NodeIP:
-			toTearDown = append(toTearDown, teardown{name, oldSC})
+			toTearDown = append(toTearDown, scopeTarget{name, oldSC})
 			toDemote = append(toDemote, name)
 			report = append(report, fmt.Sprintf("%s: physical definition changed (%s.%d/%s -> %s.%d/%s) — rebuilding",
 				name, oldSC.Parent, oldSC.VLANID, oldSC.NodeIP, newSC.Parent, newSC.VLANID, newSC.NodeIP))
@@ -67,7 +63,9 @@ func (a *Agent) HotReloadScopes(newScopes map[string]config.ScopeConfig) []strin
 
 	for _, t := range toTearDown {
 		loglevel.Infof("[AGENT:HOT_RELOAD] tearing down %s.%d for scope %s", t.sc.Parent, t.sc.VLANID, t.name)
-		a.deleteInterface(t.name, t.sc)
+	}
+	a.deleteInterfaces(toTearDown)
+	for _, t := range toTearDown {
 		if err := a.stopDnsmasqUnit(t.name); err != nil {
 			loglevel.Warnf("[AGENT:WARN] hot-reload scope %s: stop dnsmasq: %v", t.name, err)
 		}
