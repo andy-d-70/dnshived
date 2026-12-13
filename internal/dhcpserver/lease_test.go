@@ -72,9 +72,9 @@ func TestRowIDs(t *testing.T) {
 		t.Fatal("different addresses share a lease row")
 	}
 	b = a
-	b.Start++
+	b.Ended += dayMs
 	if historyRowID(&a) == historyRowID(&b) {
-		t.Fatal("two lease instances share a history row")
+		t.Fatal("leases that ended on different days share a history row")
 	}
 }
 

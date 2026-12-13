@@ -194,7 +194,7 @@ func (p *Packet) HWAddr() []byte { return p.CHAddr[:p.HLen] }
 // ClientKey identifies the client: option 61 if present, else hardware type plus chaddr (RFC 2131 4.2).
 func (p *Packet) ClientKey() string {
 	if id := p.Options[optClientID]; len(id) > 0 {
-		return string(id)
+		return boundedKey(id)
 	}
 	return string(append([]byte{p.HType}, p.HWAddr()...))
 }

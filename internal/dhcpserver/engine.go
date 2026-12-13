@@ -66,6 +66,7 @@ type offer struct {
 type scope struct {
 	counters           scopeCounters
 	noOfferLogged      time.Time
+	capLogged          time.Time
 	cfg                Scope
 	network, bcast     uint32
 	start, end         uint32
@@ -77,6 +78,8 @@ type scope struct {
 	resByKey           map[string]*Reservation
 	leases             map[uint32]*Lease
 	byClient           map[string]uint32
+	byHW               map[string][]uint32 // addresses last seen at a hardware address
+	declines           map[string]declineCount
 	offers             map[uint32]offer
 	offerByKey         map[string]uint32
 	routers, dns       []byte
@@ -137,6 +140,7 @@ func NewEngine(cfg *Config, leases []Lease, now func() time.Time) (*Engine, erro
 func (sc *scope) addLease(l *Lease) {
 	ip := be32(l.IP)
 	sc.leases[ip] = l
+	sc.indexDevice(ip, l)
 	if cur, ok := sc.byClient[l.ClientKey]; !ok || sc.leases[cur].Expiry < l.Expiry {
 		if l.State != StateDeclined {
 			sc.byClient[l.ClientKey] = ip
@@ -204,7 +208,7 @@ func newScope(c Scope) (*scope, error) {
 		mask: fromU32(^uint32(0) << (32 - c.Subnet.Bits())), bcastBytes: fromU32(bcast), serverID: c.ServerID.As4(),
 		excluded: map[uint32]bool{network: true, bcast: true, u32(c.ServerID): true},
 		resByIP:  map[uint32]*Reservation{}, resByKey: map[string]*Reservation{},
-		leases: map[uint32]*Lease{}, byClient: map[string]uint32{},
+		leases: map[uint32]*Lease{}, byClient: map[string]uint32{}, byHW: map[string][]uint32{}, declines: map[string]declineCount{},
 		offers: map[uint32]offer{}, offerByKey: map[string]uint32{}, extra: map[uint8][]byte{},
 		leaseT: time.Duration(c.LeaseTime), minT: time.Duration(c.MinLease), maxT: time.Duration(c.MaxLease),
 		probe: c.Probe, exempt: map[string]bool{}, verified: map[uint32]int64{}, busy: map[uint32]int64{},
@@ -313,6 +317,9 @@ func (e *Engine) warnf(format string, args ...any) {
 
 func (e *Engine) discover(sc *scope, p *Packet, now time.Time) Result {
 	key := p.ClientKey()
+	if sc.overCap(p, key, now.UnixMilli()) {
+		return e.refuseDevice(sc, p)
+	}
 	ip, why := e.pick(sc, p, key, now)
 	if ip == 0 {
 		if now.Sub(sc.noOfferLogged) >= noOfferLogEvery {
@@ -458,8 +465,20 @@ func (e *Engine) confirm(sc *scope, p *Packet, key string, ip uint32, now time.T
 	return e.ack(sc, p, key, ip, now)
 }
 
+func (e *Engine) refuseDevice(sc *scope, p *Packet) Result {
+	const why = "this device holds as many addresses as one device may"
+	if now := e.now(); now.Sub(sc.capLogged) >= noOfferLogEvery {
+		sc.capLogged = now
+		e.warnf("[DHCPD:DEVICE_LIMIT] scope %s client %s: %s (%d)", sc.cfg.Name, hwString(p), why, maxPerDevice)
+	}
+	return Result{Reason: why}
+}
+
 func (e *Engine) ack(sc *scope, p *Packet, key string, ip uint32, now time.Time) Result {
 	ms := now.UnixMilli()
+	if sc.overCap(p, key, ms) {
+		return e.refuseDevice(sc, p)
+	}
 	secs := sc.leaseSecs(p)
 	var ops []dnsstore.Op
 	old := sc.leases[ip]
@@ -485,6 +504,7 @@ func (e *Engine) ack(sc *scope, p *Packet, key string, ip uint32, now time.Time)
 		Expiry: expiryOf(ms, secs), State: StateActive, LeaseSecs: secs,
 	}
 	sc.leases[ip] = nl
+	sc.indexDevice(ip, nl)
 	sc.byClient[key] = ip
 	delete(sc.offers, ip)
 	delete(sc.offerByKey, key)
@@ -508,11 +528,17 @@ func (e *Engine) decline(sc *scope, p *Packet, now time.Time) Result {
 		return Result{Reason: "decline for an address this client does not hold"}
 	}
 	nl := *l
-	nl.State, nl.Expiry = StateDeclined, now.Add(e.DeclineHold).UnixMilli()
+	n, hold := sc.countDecline(string(p.HWAddr()), now.UnixMilli(), e.DeclineHold), e.DeclineHold
+	if n > declinesPerHold {
+		hold = min(hold, excessDeclineHold)
+	}
+	nl.State, nl.Expiry = StateDeclined, now.Add(hold).UnixMilli()
 	sc.leases[ip] = &nl
 	delete(sc.byClient, key)
-	e.warnf("[DHCPD:DECLINE] scope %s: client %s reports %s in use by another device; held back for %s",
-		sc.cfg.Name, hwString(p), req, e.DeclineHold)
+	if n <= declinesPerHold+1 {
+		e.warnf("[DHCPD:DECLINE] scope %s: client %s reports %s in use by another device; held back for %s",
+			sc.cfg.Name, hwString(p), req, hold)
+	}
 	return Result{Ops: []dnsstore.Op{putLease(&nl)}, Reason: "declined"}
 }
 
@@ -857,6 +883,7 @@ func (e *Engine) ApplyRemote(l Lease, rev uint64) {
 	}
 	nl := l
 	sc.leases[ip] = &nl
+	sc.indexDevice(ip, &nl)
 	if l.State != StateDeclined {
 		cur, ok := sc.byClient[l.ClientKey]
 		if !ok || cur == ip || sc.leases[cur] == nil || sc.leases[cur].Expiry <= l.Expiry {

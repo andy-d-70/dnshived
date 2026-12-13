@@ -53,7 +53,8 @@ func Gate(v *dnsstore.View, writes []dhcpserver.OutboxOp, nowMs int64) Outcome {
 				out.Conflicts = append(out.Conflicts, w.ID)
 				continue
 			}
-			if _, _, ok := v.Get(dhcpserver.RowHistory, w.ID); !ok {
+			old, _, ok := v.Get(dhcpserver.RowHistory, w.ID)
+			if was, err := dhcpserver.DecodeLease(old); !ok || err != nil || l.Ended > was.Ended {
 				out.Ops = append(out.Ops, put(dhcpserver.RowHistory, w.ID, w.Body))
 			}
 			out.Accepted = append(out.Accepted, w.ID)
