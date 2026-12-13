@@ -585,7 +585,8 @@ type Agent struct {
 
 	// leaseSync: the cluster's lease store replicates (set by the daemon); lets locally answered scopes run on
 	// several cores.
-	leaseSync atomic.Bool
+	leaseSync    atomic.Bool
+	leaseStoreOn atomic.Bool
 }
 
 // New creates an agent.
@@ -731,6 +732,36 @@ func relayRefused(err error) bool {
 // SetLeaseSync records whether DHCP leases replicate between the cores; the relay config follows on the next
 // refresh.
 func (a *Agent) SetLeaseSync(on bool) { a.leaseSync.Store(on) }
+
+// SetLeaseStoreOn records that this core keeps a replicated lease store: its own DHCP server then keeps serving
+// without a leader, from its part of each pool.
+func (a *Agent) SetLeaseStoreOn() { a.leaseStoreOn.Store(true) }
+
+func (a *Agent) relayOptions(cluster config.Cluster) relayrender.Options {
+	if a.leaseSync.Load() {
+		return relayrender.Options{LeaseSync: true}
+	}
+	if !a.leaseStoreOn.Load() || len(cluster.Peers) == 0 {
+		return relayrender.Options{}
+	}
+	part, parts, ok := poolPart(a.role, a.nodeIPSuffixMap(), len(cluster.Peers)+1)
+	if !ok {
+		return relayrender.Options{}
+	}
+	return relayrender.Options{LeaseSync: true, Part: part, Parts: parts}
+}
+
+// poolPart numbers the cores the same way on every core: by the roles that have a node address suffix when they
+// are exactly the configured cores, otherwise by role number out of all three.
+func poolPart(role string, suffixes map[string]string, cores int) (part, parts int, ok bool) {
+	all := []string{config.RoleCore1, config.RoleCore2, config.RoleCore3}
+	named := slices.DeleteFunc(slices.Clone(all), func(r string) bool { return suffixes[r] == "" })
+	if len(named) != cores || !slices.Contains(named, role) {
+		named = all
+	}
+	i := slices.Index(named, role)
+	return i, len(named), i >= 0
+}
 
 func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.Cluster {
 	c := config.Cluster{
@@ -1542,8 +1573,9 @@ func (a *Agent) constructRelayPlane() bool {
 // relayScopes and restarts dnshived-relay only when the rendered content
 // changed or the unit isn't running.
 func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
-	opts := relayrender.Options{LeaseSync: a.leaseSync.Load()}
-	cfg, err := relayrender.RenderRelayConfigWith(a.relayCluster(relayScopes), relayrender.DefaultServerAddr, opts)
+	cluster := a.relayCluster(relayScopes)
+	opts := a.relayOptions(cluster)
+	cfg, err := relayrender.RenderRelayConfigWith(cluster, relayrender.DefaultServerAddr, opts)
 	if err != nil {
 		return false, false, fmt.Errorf("render relay config: %w", err)
 	}

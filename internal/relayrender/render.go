@@ -26,6 +26,8 @@ type Options struct {
 	// LeaseSync: the cluster's lease store replicates, so locally answered scopes may run on several cores
 	// and the relay syncs its leases through the lease socket.
 	LeaseSync bool
+	// Parts > 1: the store is on but has no leader, so this core hands out only part Part of every pool.
+	Part, Parts int
 }
 
 func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Config, error) {

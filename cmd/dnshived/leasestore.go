@@ -167,6 +167,9 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 		scheme = "https"
 		client.Transport.(*http.Transport).TLSClientConfig = tlspin.Config()
 	}
+	if ag != nil {
+		ag.SetLeaseStoreOn()
+	}
 	l := &leaseRuntime{store: st, node: node, token: token, scheme: scheme, client: client, kick: make(chan struct{}, 1), relay: dhcprelay.DefaultLeaseSocket, ag: ag}
 	l.addrOf = func(role string) (string, bool) {
 		if role == cfg.Role {
