@@ -268,8 +268,7 @@ func newClientInterface(ci ClientInterfaceConfig, cfg Config, tracked *atomic.In
 	if err != nil {
 		return nil, fmt.Errorf("client interface %q: %w", ci.Name, err)
 	}
-	rate := resolveRateLimit(ci.RateLimit, cfg.RateLimit)
-	burst := resolveRateBurst(ci.RateBurst, cfg.RateBurst, rate)
+	rate, burst := vlanLimits(ci, cfg)
 	cif := &clientInterface{name: ci.Name, scope: ci.Scope, giaddr: giaddr, serverAddr: serverAddr, limiter: newTokenBucket(burst), clients: newClientLimiter(tracked)}
 	if ci.Scope != "" {
 		cif.gate = gates.scope(ci.Scope)
@@ -486,8 +485,7 @@ func (r *Relay) Reconfigure(newCfg Config) error {
 			continue
 		}
 
-		rate := resolveRateLimit(newCi.RateLimit, newCfg.RateLimit)
-		burst := resolveRateBurst(newCi.RateBurst, newCfg.RateBurst, rate)
+		rate, burst := vlanLimits(newCi, newCfg)
 		if int32(rate) != cif.rateLimit.Load() || int32(burst) != cif.rateBurst.Load() {
 			cif.rateLimit.Store(int32(rate))
 			cif.rateBurst.Store(int32(burst))

@@ -6,6 +6,7 @@
 
 - A cluster setting, own_servers, serves DHCP and DNS without dnsmasq. It can be switched on once every core is up to date and every scope can be answered by the own server, and off again; no daemon is restarted for it.
 - A DHCP client or reservation without a name is published as dhcp- followed by its address, so every address in use has a reverse record. A missing name is remembered for 5 seconds instead of 60.
+- Flood protection follows the size of each VLAN: DNS queries per second and queries waiting at the resolver by subnet size, DHCP requests per second by pool size, and offers are held only briefly while a flood of made-up clients holds half a pool.
 - With own_servers on, each central dnsmasq is stopped once its relay has taken over, and started again, with the leases written into its lease file, when the setting is switched off.
 - DHCP options without dnsmasq: the own DHCP server now understands every dhcp-option form dnsmasq did and sends the same bytes, including tags, vendor classes, encapsulated options, 0.0.0.0 for its own address, and a bare option number to leave an option out.
 - DNS without dnsmasq: the DNS relay forwards to the cluster's DNS servers itself and understands the same server forms dnsmasq did (IPv4 or IPv6, other ports, servers for single domains, local-only domains, a source address or interface, or no servers at all), answers reverse lookups for the served networks itself, gives every DHCP address a reverse name, and logs queries when query logging is on.
