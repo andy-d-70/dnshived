@@ -11,7 +11,7 @@ if command -v adduser >/dev/null && { [ "$1" = "install" ] || [ "$1" = "upgrade"
         adduser --system --no-create-home --home /nonexistent --shell /usr/sbin/nologin \
                 --ingroup dnshived-dnsrelay dnshived-dnsrelay
     fi
-    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || true
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || true
 fi
 
 #DEBHELPER#

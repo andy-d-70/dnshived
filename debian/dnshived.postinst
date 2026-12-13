@@ -130,7 +130,7 @@ fi
 
 # The DNS relay has a user of its own from this version on.
 if [ "$1" = "configure" ]; then
-    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || true
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || true
     chown -R dnshived-dnsrelay:dnshived-dnsrelay /var/lib/dnshived-dnsrelay 2>/dev/null || true
     systemctl daemon-reload >/dev/null 2>&1 || true
     deb-systemd-invoke try-restart dnshived-dnsrelay.service >/dev/null 2>&1 || true
