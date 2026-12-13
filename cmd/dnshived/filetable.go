@@ -38,7 +38,10 @@ func dnsFilesEnabled() bool {
 // for concurrent use.
 type fileTable struct {
 	path      string
-	storePath string // set when the DNS store writes the table; only the forwarding is decided then
+	storePath string // set when the DNS store is on
+	// cutover reports whether the store is the authority for the records; known is false while it is not open.
+	cutover   func() (authoritative, known bool)
+	fromStore bool
 	chown     func(string) error
 	cfg       *config.Cluster
 	leases    *[]config.DNSRecord
@@ -86,10 +89,20 @@ func (f *fileTable) write(spec *dnsanswer.Spec) (*dnsanswer.Table, bool) {
 // empty, because an answer from the relay would be missing from it. A table that cannot be built is replaced by an
 // empty one: forwarding everything is right, an outdated answer is not.
 func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
-	if c == nil || c == f.cfg && leases == f.leases {
+	if c == nil {
 		return
 	}
-	if f.storePath != "" {
+	fromStore := f.storePath != ""
+	// Until the DNS cutover the configuration holds the records, and without dnsmasq the relay must get them here.
+	if fromStore && c.OwnServers && f.cutover != nil {
+		authoritative, known := f.cutover()
+		fromStore = authoritative || !known
+	}
+	if c == f.cfg && leases == f.leases && fromStore == f.fromStore {
+		return
+	}
+	f.fromStore = fromStore
+	if fromStore {
 		dnsrelayrender.SetTableFiles(f.storePath)
 		f.setDirect(c, leases, "")
 		f.cfg, f.leases = c, leases
@@ -192,6 +205,13 @@ func startFileTable(leases func() *[]config.DNSRecord) {
 	f.direct = err == nil
 	if dnsStoreEnabled() {
 		f.storePath = filepath.Join(dataDir(cfg), "dnstable.bin")
+		f.cutover = func() (bool, bool) {
+			s := dnsStoreSvc.Load()
+			if s == nil {
+				return false, false
+			}
+			return s.Authoritative(), true
+		}
 	}
 	f.update(cfg, leases())
 	go func() {
