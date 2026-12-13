@@ -323,13 +323,13 @@ func (e *Engine) pick(sc *scope, p *Packet, key string, now time.Time) (uint32, 
 		}
 		return ip, ""
 	}
-	if ip, ok := sc.byClient[key]; ok && sc.dynamicFree(ip, key, ms) {
+	if ip, ok := sc.byClient[key]; ok && sc.mayKeep(ip, key, ms) && sc.dynamicFree(ip, key, ms) {
 		return ip, ""
 	}
-	if ip, ok := sc.offerByKey[key]; ok && sc.dynamicFree(ip, key, ms) {
+	if ip, ok := sc.offerByKey[key]; ok && sc.mayKeep(ip, key, ms) && sc.dynamicFree(ip, key, ms) {
 		return ip, ""
 	}
-	if req, ok := p.addrOption(optRequestedIP); ok && sc.dynamicFree(u32(req), key, ms) {
+	if req, ok := p.addrOption(optRequestedIP); ok && sc.mayKeep(u32(req), key, ms) && sc.dynamicFree(u32(req), key, ms) {
 		return u32(req), ""
 	}
 	size := sc.end - sc.start + 1
@@ -338,9 +338,12 @@ func (e *Engine) pick(sc *scope, p *Packet, key string, now time.Time) (uint32, 
 	first := h.Sum32() % size
 	for i := uint32(0); i < size; i++ {
 		ip := sc.start + (first+i)%size
-		if sc.dynamicFree(ip, key, ms) {
+		if sc.mine(ip) && sc.dynamicFree(ip, key, ms) {
 			return ip, ""
 		}
+	}
+	if sc.cfg.Parts > 1 {
+		return 0, "no free address in this core's part of the pool (leases are not shared right now)"
 	}
 	return 0, "address pool exhausted"
 }
@@ -381,7 +384,7 @@ func (e *Engine) selecting(sc *scope, p *Packet, key string, ip uint32, now time
 	}
 	o, offered := sc.offers[ip]
 	owns := sc.leases[ip] != nil && sc.leases[ip].ClientKey == key
-	if !(offered && o.key == key) && !owns {
+	if !(offered && o.key == key) && !(owns && sc.mayKeep(ip, key, ms)) {
 		return e.nak(sc, p, "address was not offered to this client")
 	}
 	if !sc.dynamicFree(ip, key, ms) {
@@ -408,6 +411,9 @@ func (e *Engine) confirm(sc *scope, p *Packet, key string, ip uint32, now time.T
 	}
 	if l != nil && l.State == StateDeclined && l.Expiry > ms {
 		return e.nak(sc, p, "address was declined")
+	}
+	if sc.resByIP[ip] == nil && ip >= sc.start && ip <= sc.end && !sc.mayKeep(ip, key, ms) {
+		return Result{Reason: "address belongs to another core's part of the pool: silent"}
 	}
 	known := l != nil && l.ClientKey == key
 	if !known {
@@ -635,6 +641,17 @@ func reservationMatches(r *Reservation, p *Packet) bool {
 		return true
 	}
 	return r.MAC != "" && p.HType == 1 && p.HLen == 6 && r.MAC == net.HardwareAddr(p.HWAddr()).String()
+}
+
+// mine says whether this core may give ip to someone new.
+func (sc *scope) mine(ip uint32) bool {
+	return sc.cfg.Parts < 2 || int((ip-sc.start)%uint32(sc.cfg.Parts)) == sc.cfg.Part
+}
+
+// mayKeep also allows the client's own unexpired lease in another core's part.
+func (sc *scope) mayKeep(ip uint32, key string, ms int64) bool {
+	l := sc.leases[ip]
+	return sc.mine(ip) || l != nil && l.ClientKey == key && held(l, ms)
 }
 
 // free reports whether key may take ip now: no other client holds it, it is not declined, and it is not

@@ -64,6 +64,10 @@ type Scope struct {
 	Options       []ExtraOption `json:"options,omitempty"`
 	Probe         string        `json:"probe,omitempty"`
 	ProbeExempt   []string      `json:"probe_exempt,omitempty"`
+	// Parts > 1: cores cannot share leases right now, so new addresses come only from every Parts-th address of the
+	// pool, starting at Part.
+	Part  int `json:"part,omitempty"`
+	Parts int `json:"parts,omitempty"`
 }
 
 // Reservation fixes an address for one client, matched by MAC or by client identifier (option 61).
@@ -152,6 +156,9 @@ func (c *Config) Validate() error {
 }
 
 func (s *Scope) validate() error {
+	if s.Part < 0 || s.Parts < 0 || s.Part >= max(s.Parts, 1) {
+		return fmt.Errorf("pool part %d of %d", s.Part, s.Parts)
+	}
 	if s.Name == "" || len(s.Name) > maxNameLen {
 		return fmt.Errorf("name must be 1 to %d characters", maxNameLen)
 	}

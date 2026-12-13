@@ -51,19 +51,48 @@ class Target:
         if cfg.get("dhcp_every"):
             self.every["dhcp"] = cfg["dhcp_every"]
         self.sent = {"dns": [], "dhcp": []}  # [send time, reply time or None, answering MAC/None]
-        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, cfg["iface"].encode())
-        self.udp.bind((cfg["src"], 0))
-        self.udp.setblocking(False)
-        self.raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_IP))
-        self.raw.bind((cfg["iface"], ETH_P_IP))
-        self.raw.setblocking(False)
-        sel.register(self.udp, selectors.EVENT_READ, (self, "dns"))
-        sel.register(self.raw, selectors.EVENT_READ, (self, "dhcp"))
+        self.sel, self.udp, self.raw, self.ifindex = sel, None, None, 0
+        self.attach()
+
+    def attach(self):
+        """(Re)opens the sockets when the interface appeared or was recreated."""
+        try:
+            index = socket.if_nametoindex(self.cfg["iface"])
+        except OSError:
+            index = 0
+        if index == self.ifindex:
+            return
+        for sock in (self.udp, self.raw):
+            if sock:
+                self.sel.unregister(sock)
+                sock.close()
+        self.udp, self.raw, self.ifindex = None, None, 0
+        if not index:
+            return
+        cfg, sel = self.cfg, self.sel
+        try:
+            self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, cfg["iface"].encode())
+            self.udp.bind((cfg["src"], 0))
+            self.udp.setblocking(False)
+            self.raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_IP))
+            self.raw.bind((cfg["iface"], ETH_P_IP))
+            self.raw.setblocking(False)
+            sel.register(self.udp, selectors.EVENT_READ, (self, "dns"))
+            sel.register(self.raw, selectors.EVENT_READ, (self, "dhcp"))
+        except OSError:
+            for sock in (self.udp, self.raw):
+                if sock:
+                    sock.close()
+            self.udp, self.raw = None, None
+            return
+        self.ifindex = index
 
     def send(self, kind):
         n = len(self.sent[kind])
         self.sent[kind].append([time.time(), None, None])
+        if not self.raw:
+            return
         try:
             if kind == "dns":
                 self.udp.sendto(dns_query(n & 0xFFFF), (self.cfg["vip"], 53))
@@ -74,7 +103,7 @@ class Target:
 
     def receive(self, kind):
         sock = self.udp if kind == "dns" else self.raw
-        while True:
+        while sock:
             try:
                 data = sock.recv(2048)
             except OSError:
@@ -133,9 +162,13 @@ def main():
         for kind, every in t.every.items():
             due.append((begin + every * t.idx / len(targets), t.idx, kind))
     heapq.heapify(due)
-    late = 0.0
+    late, checked = 0.0, begin
     while not stop and time.time() - begin < seconds:
         now = time.time()
+        if now - checked >= 0.5:
+            checked = now
+            for t in targets:
+                t.attach()
         while due[0][0] <= now:
             at, idx, kind = heapq.heappop(due)
             late = max(late, now - at)

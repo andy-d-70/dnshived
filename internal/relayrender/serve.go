@@ -62,6 +62,7 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		Name: name, Subnet: vip.Masked(), ServerID: vip.Addr(),
 		LeaseTime: dhcpserver.Duration(lease), MinLease: dhcpserver.Duration(dhcpserver.DefaultMinLease),
 		MaxLease: dhcpserver.Duration(dhcpserver.DefaultMaxLease),
+		Part:     opts.Part, Parts: opts.Parts,
 	}
 	if out.LeaseTime != dhcpserver.InfiniteLease {
 		out.MaxLease = max(out.MaxLease, out.LeaseTime)

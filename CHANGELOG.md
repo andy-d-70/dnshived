@@ -4,6 +4,7 @@
 
 **New**
 
+- DHCP by dnshived's own server keeps running when the cores have no lease leader (for example one of two cores down): each core then gives new addresses only from its own share of the pool, so two cores never hand out the same one. Existing leases and reservations are not affected. Until now such scopes were handed to dnsmasq.
 - Moving a scope to another core: the core that gives it up now releases its permission on the other cores as soon as its relay has closed, and they look at once; until now the new core had to wait up to 15 seconds for the permission to run out, with no DHCP on that scope meanwhile. A core running an older version ignores the release and behaves as before.
 - DHCP keeps answering while the daemon restarts or after it crashes: stopping the daemon no longer closes the relay's DHCP gates; each gate closes when its permission runs out (about 12 seconds), so a daemon that is back within that time causes no gap (a gap of 15 to 20 seconds until now). The relay now also measures how far its own clock runs behind the other cores and closes each gate that much earlier, so a gate never outlives the other cores' permission, even with a wrong clock and no daemon. `dnshived --emergency-close-gates` still closes every gate at once.
 - The other cores no longer report "served by no node" while one core's daemon restarts and its relay keeps answering: a scope whose permission this core still holds is not reported for up to 20 seconds after it was last seen served.
