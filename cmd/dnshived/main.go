@@ -1134,7 +1134,7 @@ func main() {
 	})
 
 	mux.HandleFunc("GET /api/v1/daemon-log/{unit}", func(w http.ResponseWriter, r *http.Request) {
-		unit := r.PathValue("unit")
+		unit := currentUnitName(r.PathValue("unit"))
 		if !agent.AllowedJournalUnits[unit] {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unit not allowed: " + unit})
 			return
@@ -1588,7 +1588,7 @@ func main() {
 	}))
 
 	restartUnitHandler := func(w http.ResponseWriter, r *http.Request) {
-		unit := r.PathValue("unit")
+		unit := currentUnitName(r.PathValue("unit"))
 
 		if unit == "dnshived.service" {
 			writeJSON(w, http.StatusAccepted, map[string]bool{"ok": true})
@@ -1604,9 +1604,6 @@ func main() {
 			return
 		}
 
-		if unit == "dnshived-relay.service" { // the name before the rename, sent by an older web UI
-			unit = "dnshived-dhcp-relay.service"
-		}
 		var throttled bool
 		var err error
 		switch {
@@ -2634,4 +2631,12 @@ func reachStatus() *reachTargetsStatus {
 	}
 	ok, why := r.Verdict()
 	return &reachTargetsStatus{OK: ok, Why: why, Targets: r.Status()}
+}
+
+// currentUnitName maps a unit's name from before its rename, which a web UI not upgraded yet still asks for.
+func currentUnitName(unit string) string {
+	if unit == "dnshived-relay.service" {
+		return "dnshived-dhcp-relay.service"
+	}
+	return unit
 }
