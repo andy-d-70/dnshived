@@ -18,6 +18,8 @@ const (
 	declinesPerHold    = 3
 	excessDeclineHold  = 10 * time.Second
 	maxDeclineCounters = 4096
+	// Searching a large pool that has nothing free costs milliseconds, once per request.
+	fullPoolRecheck = time.Second
 )
 
 type declineCount struct {

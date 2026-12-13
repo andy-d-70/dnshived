@@ -114,3 +114,28 @@ func TestHistoryRowsAreBounded(t *testing.T) {
 		t.Errorf("%d history rows for one address", len(ids))
 	}
 }
+
+func TestFullPoolIsSearchedAgainAfterARelease(t *testing.T) {
+	e, clk := newTestEngine(t, nil)
+	var last []byte
+	var mac [6]byte
+	for i := range 64 {
+		mac = [6]byte{2, 0, 0, 0, 1, byte(i)}
+		ip := takeLease(t, e, mac, nil)
+		if ip == nil {
+			mac[5]--
+			break
+		}
+		last = ip
+	}
+	if takeLease(t, e, macB, nil) != nil {
+		t.Fatal("the pool is not full")
+	}
+	release := req(Release, mac, map[uint8][]byte{optServerID: serverID})
+	copy(release.CIAddr[:], last)
+	e.Handle(release, office)
+	clk.t = clk.t.Add(time.Millisecond)
+	if takeLease(t, e, macB, nil) == nil {
+		t.Error("the released address was not found at once")
+	}
+}

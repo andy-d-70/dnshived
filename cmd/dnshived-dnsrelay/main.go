@@ -643,6 +643,7 @@ func cacheGet(key cacheKey) ([]byte, bool) {
 	respCopy := make([]byte, len(entry.resp))
 	copy(respCopy, entry.resp)
 	decrementTTLs(respCopy, elapsed)
+	shard.order.MoveToBack(entry.listElem) // eviction takes the least recently asked
 	return respCopy, true
 }
 
