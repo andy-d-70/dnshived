@@ -488,6 +488,7 @@ func (j *cfgJournalRuntime) migrate(actor string) error {
 		return err
 	}
 	attempt := hex.EncodeToString(id[:])
+	notice, began := actor == dataImportActor, time.Now()
 	err = j.writer.Exclusive(func(tree any) error {
 		ops, err := datadb.Changes(j.store.View(), tree)
 		if err != nil {
@@ -496,7 +497,7 @@ func (j *cfgJournalRuntime) migrate(actor string) error {
 		if err := j.commitOps(ops, actor); err != nil {
 			return fmt.Errorf("write the rows: %w", err)
 		}
-		copied := datadb.State{State: datadb.Copied, Layout: datarows.Layout, Attempt: attempt, Author: actor}
+		copied := datadb.State{State: datadb.Copied, Layout: datarows.Layout, Attempt: attempt, Author: actor, Notice: notice}
 		if copied.Hash, err = datadb.Sum(tree); err != nil {
 			return err
 		}
@@ -517,11 +518,12 @@ func (j *cfgJournalRuntime) migrate(actor string) error {
 			return fmt.Errorf("verification: %w", err)
 		}
 		copied.State = datadb.Database
+		copied.Rows, copied.TookMs = j.store.View().CountOf(datarows.TypeItem), time.Since(began).Milliseconds()
 		return j.commitState(copied)
 	})
 	if err != nil {
 		if cur, rerr := datadb.Read(j.store.View()); rerr == nil && cur.State == datadb.Copied {
-			if serr := j.commitState(datadb.State{State: datadb.Files, Author: actor, Reason: err.Error()}); serr != nil {
+			if serr := j.commitState(datadb.State{State: datadb.Files, Author: actor, Reason: err.Error(), Notice: notice}); serr != nil {
 				loglevel.Warnf("[DATADB] record the failed migration: %v", serr)
 			}
 		}
@@ -608,6 +610,15 @@ func (j *cfgJournalRuntime) dataRoutes(mux *http.ServeMux, allow func(*http.Requ
 		}
 		return "", j.takeBackup(req.Actor)
 	}))
+	for what, run := range map[string]func(*dataImport) error{"import-retry": (*dataImport).retry, "import-dismiss": (*dataImport).dismiss} {
+		mux.HandleFunc("POST "+dataPeerPrefix+what, peer(func(dataPeerRequest) (string, error) {
+			d := dataImporter.Load()
+			if d == nil {
+				return "", errDataUnavailable
+			}
+			return "", run(d)
+		}))
+	}
 	if authMw == nil {
 		return
 	}

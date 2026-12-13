@@ -45,6 +45,10 @@ type State struct {
 	TimeMs  int64  `json:"time_ms,omitempty"`
 	Author  string `json:"author,omitempty"`
 	Reason  string `json:"reason,omitempty"`
+	// Notice is set on a move made by the upgrade until someone dismisses it; Rows and TookMs describe the move.
+	Notice bool  `json:"notice,omitempty"`
+	Rows   int   `json:"rows,omitempty"`
+	TookMs int64 `json:"took_ms,omitempty"`
 }
 
 // Read returns the state; a store without a state row is in Files. A state this version does not know, or rows of a

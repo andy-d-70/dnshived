@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -45,7 +46,16 @@ func waitAtMost(wg *sync.WaitGroup, d time.Duration) {
 
 // persistStoppers stop the background writers into the data directory (token grants, path and trunk statistics).
 // selfDecommission runs them before it removes anything, so nothing is written back after the cleanup.
-var persistStoppers []func()
+var (
+	persistStoppers []func()
+	persistMu       sync.Mutex // the configuration journal may start while the daemon serves
+)
+
+func addPersistStopper(stop func()) {
+	persistMu.Lock()
+	defer persistMu.Unlock()
+	persistStoppers = append(persistStoppers, stop)
+}
 
 // decommissionUnits are the per-role systemd units a self-decommission
 // stops directly, in order.
@@ -340,7 +350,10 @@ func releaseOwnGrants(cfg *config.Cluster) {
 func selfDecommission(cfgPath, reason string) {
 	decommissioning.Store(true)
 	loglevel.Infof("[DECOMMISSION] starting: %s", reason)
-	for _, stop := range persistStoppers {
+	persistMu.Lock()
+	stoppers := slices.Clone(persistStoppers)
+	persistMu.Unlock()
+	for _, stop := range stoppers {
 		stop()
 	}
 

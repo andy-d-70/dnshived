@@ -13,6 +13,7 @@
 - A name that only has names below it (demo.lan above host1.demo.lan) no longer gets an upstream's "no such name" from the DNS relay; it is answered as "no data", authoritative, as dnsmasq did (RFC 8020).
 - The DNS relay empties its cache when its DNS servers change, so no answer of a server it no longer asks is served on.
 - With own_servers on, a new or restored scope can be committed: the check no longer asks for the per-core node_ip, which is filled in only after the commit.
+- After an upgrade the configuration moves into the database by itself, once every core runs this version, a backup password is set and nothing is pending: the configuration journal is switched on, every core takes a backup and checks the copy, and the web overview says what is happening. If a check fails the files stay in use and the move can be retried there. `GET /api/v1/data-import` shows the state.
 - A core that restarts without the other cores shows the last committed configuration change; before, its database could show the state one change earlier.
 - Records of one name and type are answered with one TTL, the lowest of theirs (RFC 2181 5.2).
 - A generated reverse record now lists every name with an A or AAAA record on the address, the previously returned one first, up to 64 names (0.0.0.0 and :: keep one). dnsmasq returned only one. An authored PTR record still replaces the generated ones; CNAME aliases are not listed (a PTR must not name an alias).
