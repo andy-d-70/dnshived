@@ -52,8 +52,10 @@ func TestMergeReserved_AddsAddressAndFirstReverseRecordOnce(t *testing.T) {
 		got[rrKey(rr.Owner, rr.Type, rr.RData)] = true
 	}
 	w10, _ := dnsanswer.ToWire("a.lan")
-	if len(spec.RRs) != 5 || !got[rrKey(dnsanswer.ReverseName(netip.MustParseAddr("10.0.0.1")), dnsanswer.TypePTR, w10)] {
-		t.Fatalf("a second merge adds nothing and the first name owns the reverse record: %d records", len(spec.RRs))
+	other, _ := dnsanswer.ToWire("b.lan")
+	rev := dnsanswer.ReverseName(netip.MustParseAddr("10.0.0.1"))
+	if len(spec.RRs) != 6 || !got[rrKey(rev, dnsanswer.TypePTR, w10)] || !got[rrKey(rev, dnsanswer.TypePTR, other)] {
+		t.Fatalf("a second merge adds nothing and every name gets a reverse record: %d records", len(spec.RRs))
 	}
 	if !got[rrKey("v6.lan", dnsanswer.TypeAAAA, netip.MustParseAddr("fd00::1").AsSlice())] {
 		t.Fatal("an IPv6 address gets an AAAA record")

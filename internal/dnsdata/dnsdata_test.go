@@ -162,7 +162,7 @@ func TestCompile_HostsDomainsAndAnswers(t *testing.T) {
 		{"cam-1.example.lan", dnsanswer.TypeAAAA, 0, 1}, {"anything.apps.example.lan", dnsanswer.TypeA, 0, 1},
 		{"_rtsp._tcp.cam-1.example.lan", dnsanswer.TypeSRV, 0, 1}, {"_rtsp._tcp.cam-1.lab.example.lan", dnsanswer.TypeSRV, 0, 1},
 		{"info.example.lan", dnsanswer.TypeTXT, 0, 1}, {"other.free.lan", dnsanswer.TypeA, 0, 1},
-		{"5.0.0.10.in-addr.arpa", dnsanswer.TypePTR, 0, 1}, {"nothing.example.lan", dnsanswer.TypeA, 3, 0},
+		{"5.0.0.10.in-addr.arpa", dnsanswer.TypePTR, 0, 2}, {"nothing.example.lan", dnsanswer.TypeA, 3, 0},
 		{"web.example.lan", dnsanswer.TypeA, 0, 2}, {"old.example.lan", dnsanswer.TypeA, 3, 0},
 	} {
 		if rc, got := answers(t, tb, c.name, c.typ); rc != c.rc || len(got) != c.n {
@@ -171,8 +171,8 @@ func TestCompile_HostsDomainsAndAnswers(t *testing.T) {
 	}
 	_, ptr := answers(t, tb, "5.0.0.10.in-addr.arpa", dnsanswer.TypePTR)
 	want, _ := dnsanswer.ToWire("cam-1.example.lan")
-	if fmt.Sprint(ptr) != fmt.Sprintf("[type12:%x]", want) {
-		t.Fatalf("the PTR must name the first domain: %v", ptr)
+	if len(ptr) != 2 || fmt.Sprint(ptr[0]) != fmt.Sprintf("type12:%x", want) {
+		t.Fatalf("the PTRs must name both domains, the first one first: %v", ptr)
 	}
 	if rc, _ := answers(t, tb, "fd00::5", dnsanswer.TypeAAAA); rc != -1 {
 		t.Log("ignored")

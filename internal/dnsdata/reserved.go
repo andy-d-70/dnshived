@@ -70,7 +70,7 @@ func addrIdent(owner string, typ uint16, ip netip.Addr) rrIdent {
 }
 
 // MergeReserved adds the names of DHCP reservations to spec: an address record for each name, and a reverse record for
-// the first name of an address unless the spec already holds a reverse record for it. Reserved names are published
+// each name of an address unless the spec already holds a reverse record for it. Reserved names are published
 // next to authored ones with the same name, as the central dnsmasq did, and they count as authored for lease names.
 func MergeReserved(spec *dnsanswer.Spec, names []ReservedName, ttl uint32) {
 	if len(names) == 0 {
@@ -102,6 +102,7 @@ func MergeReserved(spec *dnsanswer.Spec, names []ReservedName, ttl uint32) {
 	}
 	spec.RRs = slices.Grow(spec.RRs, len(names)*2)
 	arena := make([]byte, 0, size)
+	count, named := PTRCount{}, map[string]bool{}
 	for i, n := range names {
 		typ := uint16(dnsanswer.TypeA)
 		if !n.IP.Is4() {
@@ -113,10 +114,11 @@ func MergeReserved(spec *dnsanswer.Spec, names []ReservedName, ttl uint32) {
 			arena = append(arena, n.IP.AsSlice()...)
 			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: n.Name, Type: typ, TTL: ttl, RData: arena[start:len(arena):len(arena)]})
 		}
-		if _, ok := rev[revs[i]]; ok {
+		if _, ok := rev[revs[i]]; ok || named[revs[i]+" "+n.Name] || !count.Room(revs[i]) {
 			continue
 		}
-		rev[revs[i]] = struct{}{}
+		named[revs[i]+" "+n.Name] = true
+		count.Add(revs[i])
 		if w, err := dnsanswer.ToWire(n.Name); err == nil {
 			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: revs[i], Type: dnsanswer.TypePTR, TTL: ttl, RData: w})
 		}

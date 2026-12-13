@@ -77,11 +77,11 @@ func (s rrSet) keys() []string {
 	return out
 }
 
-// expectedFromConfig applies dnsmasq's meaning to the configuration in the order the central instance renders it.
+// expectedFromConfig is what the configuration means: its records, and a reverse record for every name of an address
+// unless the configuration has one itself.
 func expectedFromConfig(t *testing.T, c *config.Cluster) rrSet {
 	t.Helper()
 	out := rrSet{}
-	claimed := map[netip.Addr]bool{}
 	var all []config.DNSRecord
 	names := make([]string, 0, len(c.Scopes))
 	for n := range c.Scopes {
@@ -98,6 +98,30 @@ func expectedFromConfig(t *testing.T, c *config.Cluster) rrSet {
 	}
 	all = append(all, c.GlobalDNSRecords...)
 	all = append(all, config.ExpandedLocalDomainRecords(c.LocalDomains)...)
+	authored := authoredPTRs(c)
+	// In the store a record on a reserved address names it; the reservation does where there is none.
+	recorded := map[netip.Addr]map[string]bool{}
+	var plain []config.DNSRecord
+	for _, sc := range c.Scopes {
+		plain = append(plain, sc.DNSRecords...)
+	}
+	plain = append(append(plain, c.GlobalDNSRecords...), config.ExpandedLocalDomainRecords(c.LocalDomains)...)
+	for _, r := range plain {
+		if rec, err := recordFromConfig(r); err == nil && (rec.Type == dnsanswer.TypeA || rec.Type == dnsanswer.TypeAAAA) {
+			ip := netip.MustParseAddr(rec.Value).Unmap()
+			if recorded[ip] == nil {
+				recorded[ip] = map[string]bool{}
+			}
+			recorded[ip][rec.Owner] = true
+		}
+	}
+	reserved := map[netip.Addr]map[string]bool{}
+	for _, rn := range ReservedNames(c) {
+		if reserved[rn.IP] == nil {
+			reserved[rn.IP] = map[string]bool{}
+		}
+		reserved[rn.IP][rn.Name] = true
+	}
 	for _, r := range all {
 		rec, err := recordFromConfig(r)
 		if err != nil {
@@ -110,8 +134,7 @@ func expectedFromConfig(t *testing.T, c *config.Cluster) rrSet {
 		out[rrKey(rec.Owner, rec.Type, rd)] = true
 		if rec.Type == dnsanswer.TypeA || rec.Type == dnsanswer.TypeAAAA {
 			ip := netip.MustParseAddr(rec.Value).Unmap()
-			if !claimed[ip] {
-				claimed[ip] = true
+			if !authored[ip] && (recorded[ip] == nil || recorded[ip][rec.Owner] || !reserved[ip][rec.Owner]) {
 				w, _ := dnsanswer.ToWire(rec.Owner)
 				out[rrKey(dnsanswer.ReverseName(ip), dnsanswer.TypePTR, w)] = true
 			}

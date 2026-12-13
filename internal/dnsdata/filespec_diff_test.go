@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -257,7 +258,8 @@ func TestFileTableAnswersLikeDnsmasq(t *testing.T) {
 				got = summary(resp)
 			}
 			total++
-			if got == want {
+			// dnsmasq names an address once; the table lists every name, and must list that one too.
+			if got == want || typ == 12 && moreNames(want, got) {
 				same++
 				continue
 			}
@@ -268,4 +270,23 @@ func TestFileTableAnswersLikeDnsmasq(t *testing.T) {
 	if len(diffs) > 0 {
 		t.Errorf("%d differences:\n%s", len(diffs), strings.Join(diffs, "\n"))
 	}
+}
+
+func moreNames(want, got string) bool {
+	w, wok := strings.CutPrefix(want, "rcode=0 [")
+	g, gok := strings.CutPrefix(got, "rcode=0 [")
+	if !wok || !gok || w == "]" {
+		return false
+	}
+	have := strings.Split(strings.TrimSuffix(g, "]"), "; ")
+	for _, rr := range strings.Split(strings.TrimSuffix(w, "]"), "; ") {
+		f := strings.Fields(rr)
+		if !slices.ContainsFunc(have, func(h string) bool {
+			x := strings.Fields(h)
+			return len(x) == 4 && len(f) == 4 && x[0] == f[0] && x[1] == f[1] && x[3] == f[3]
+		}) {
+			return false
+		}
+	}
+	return true
 }
