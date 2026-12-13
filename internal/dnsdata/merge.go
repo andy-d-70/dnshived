@@ -43,6 +43,17 @@ func MergeLeases(spec *dnsanswer.Spec, leases []LeaseName, ttl uint32) []Collisi
 // (ties by MAC), and a lease that loses stays without a name and is reported. A holder may publish several addresses
 // (for example IPv4 and IPv6) under its name. The owners of the result never have authored records, so the result for
 // an owner is the owner's complete record set.
+// reservedLeaseName reports a name no client may give itself: other devices look it up to decide where to send their
+// traffic. A record entered by hand may use it.
+func reservedLeaseName(name string) bool {
+	first, _, _ := strings.Cut(name, ".")
+	switch first {
+	case "wpad", "isatap", "localhost":
+		return true
+	}
+	return false
+}
+
 func LeaseRRs(authored func(owner string) bool, leases []LeaseName, ttl uint32) ([]dnsanswer.RR, []Collision) {
 	var rrs []dnsanswer.RR
 	sorted := append([]LeaseName(nil), leases...)
@@ -68,6 +79,10 @@ func LeaseRRs(authored func(owner string) bool, leases []LeaseName, ttl uint32) 
 	for _, l := range sorted {
 		name, err := dnsanswer.CanonicalName(l.Name)
 		if err != nil || !l.IP.IsValid() || strings.HasPrefix(name, "*") {
+			continue
+		}
+		if reservedLeaseName(name) {
+			out = append(out, Collision{Name: name, MAC: l.MAC, Scope: l.Scope, IP: l.IP, Holder: "reserved name"})
 			continue
 		}
 		if authored(name) {

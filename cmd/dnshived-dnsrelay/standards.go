@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"sync"
 	"time"
+
+	"dnsrelay/dnsanswer"
 )
 
 const (
@@ -14,6 +16,12 @@ const (
 	rcodeServFail = 2
 	rcodeNotImp   = 4
 	rcodeRefused  = 5
+)
+
+const (
+	maxUDPAnswer    = dnsanswer.MaxUDP // larger answers may arrive in fragments
+	maxAdditional   = 8
+	extendedBadVers = 1
 )
 
 // queryProblem is how a message that validateDNSQuery refuses is answered: a header with FORMERR or NOTIMP
@@ -30,6 +38,84 @@ func queryProblem(msg []byte) []byte {
 	copy(resp, msg[:4])
 	resp[2] = msg[2]&0x79 | 0x80
 	resp[3] = 0x80 | msg[3]&0x10 | rcode
+	return resp
+}
+
+// additionalProblem is how a well-formed question with unusable records after it is answered, nil when there is
+// nothing wrong: FORMERR for answers or authority in a query and for a second OPT record, BADVERS for an EDNS version
+// other than 0 (RFC 6891 6.1.1, 6.1.3).
+func additionalProblem(msg []byte) []byte {
+	end, ok := questionEndOffset(msg)
+	if !ok || end > len(msg) {
+		return errorReply(msg, rcodeFormErr)
+	}
+	_, qtype, _, _ := parseQuestion(msg)
+	an, ns, ar := binary.BigEndian.Uint16(msg[6:]), binary.BigEndian.Uint16(msg[8:]), int(binary.BigEndian.Uint16(msg[10:]))
+	if an != 0 || ns != 0 && qtype != dnsanswer.TypeIXFR || ar > maxAdditional {
+		return errorReply(msg, rcodeFormErr)
+	}
+	seen, version := false, byte(0)
+	for i, off := 0, end; i < int(ns)+ar; i++ {
+		at, ok := skipRRName(msg, off)
+		if !ok || at+10 > len(msg) {
+			return errorReply(msg, rcodeFormErr)
+		}
+		next := at + 10 + int(binary.BigEndian.Uint16(msg[at+8:]))
+		if next > len(msg) {
+			return errorReply(msg, rcodeFormErr)
+		}
+		if binary.BigEndian.Uint16(msg[at:]) == typeOPT {
+			if seen {
+				return errorReply(msg, rcodeFormErr)
+			}
+			seen, version = true, msg[at+5]
+		}
+		off = next
+	}
+	if version != 0 {
+		resp := append([]byte(nil), msg[:end]...)
+		resp[2] = resp[2]&0x79 | 0x80
+		resp[3] = 0x80 | resp[3]&0x10
+		clear(resp[6:12])
+		resp[11] = 1
+		return append(resp, 0, 0, typeOPT, ednsUDPSize>>8, ednsUDPSize&0xff, extendedBadVers, 0, 0, 0, 0, 0)
+	}
+	return nil
+}
+
+// limitForwardedSize lowers the size a client's OPT record asks the resolver for to what may be sent back over UDP.
+func limitForwardedSize(query []byte) {
+	end, ok := questionEndOffset(query)
+	for off := end; ok && off < len(query); {
+		var at int
+		if at, ok = skipRRName(query, off); !ok || at+10 > len(query) {
+			return
+		}
+		if binary.BigEndian.Uint16(query[at:]) == typeOPT && binary.BigEndian.Uint16(query[at+2:]) > maxUDPAnswer {
+			binary.BigEndian.PutUint16(query[at+2:], maxUDPAnswer)
+		}
+		off = at + 10 + int(binary.BigEndian.Uint16(query[at+8:]))
+	}
+}
+
+// fitUDP is resp as it may be sent to the client over UDP: what exceeds the size its query allows goes out as the
+// question alone with TC set, so that it asks again over TCP (RFC 1035 4.2.1).
+func fitUDP(resp []byte, o queryOpts) []byte {
+	limit := o.udpSize
+	if len(resp) <= limit {
+		return resp
+	}
+	end, ok := questionEndOffset(resp)
+	if !ok || end > len(resp) {
+		return resp
+	}
+	resp = resp[:end]
+	resp[2] |= 0x02
+	clear(resp[6:12])
+	if o.edns {
+		resp[11] = 1
+		resp = append(resp, 0, 0, typeOPT, ednsUDPSize>>8, ednsUDPSize&0xff, 0, 0, 0, 0, 0, 0)
+	}
 	return resp
 }
 
@@ -138,4 +224,24 @@ func tcpDeadline(opened, now time.Time) time.Time {
 
 func questionIsRecursive(query []byte) bool {
 	return len(query) >= 12 && binary.BigEndian.Uint16(query[2:4])&0x0100 != 0
+}
+
+// readQueryLimit is what the query says about the answer's size, also where readQuery gives up early.
+func readQueryLimit(query []byte) queryOpts {
+	o := queryOpts{udpSize: plainUDPSize}
+	end, ok := questionEndOffset(query)
+	if !ok || end > len(query) {
+		return o
+	}
+	for off := end; off < len(query); {
+		at, ok := skipRRName(query, off)
+		if !ok || at+10 > len(query) {
+			break
+		}
+		if binary.BigEndian.Uint16(query[at:]) == typeOPT {
+			o.edns, o.udpSize = true, min(max(int(binary.BigEndian.Uint16(query[at+2:])), plainUDPSize), maxUDPAnswer)
+		}
+		off = at + 10 + int(binary.BigEndian.Uint16(query[at+8:]))
+	}
+	return o
 }

@@ -1998,6 +1998,11 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		}
 		return
 	}
+	if resp := additionalProblem(packet); resp != nil {
+		droppedTotal.Add(1)
+		sendUDPReply(conn, client, resp)
+		return
+	}
 	qname, qtype, qclass, _ := parseQuestion(packet)
 	rawQName, _ := parseRawQName(packet)
 	logQuery("udp", qname, qtype, client.IP)
@@ -2162,6 +2167,7 @@ func (f udpForward) run() {
 		copy(modified, packet)
 	}
 	binary.BigEndian.PutUint16(modified[0:2], newID)
+	limitForwardedSize(modified)
 
 	var lastErr error
 	for _, pool := range orderedPools(time.Now(), upstreamsFor(forwardQNameLower)) {
@@ -2220,7 +2226,7 @@ func (f udpForward) run() {
 		if held {
 			asNoData(resp)
 		}
-		sendUDPReply(conn, client, resp)
+		sendUDPReply(conn, client, fitUDP(resp, readQueryLimit(packet)))
 		forwardedTotal.Add(1)
 		return
 	}
@@ -2359,6 +2365,11 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			if resp := queryProblem(query); resp != nil {
 				writeTCPResponse(conn, withOPT(resp, query))
 			}
+			continue
+		}
+		if resp := additionalProblem(query); resp != nil {
+			droppedTotal.Add(1)
+			writeTCPResponse(conn, resp)
 			continue
 		}
 		qname, qtype, qclass, _ := parseQuestion(query)
