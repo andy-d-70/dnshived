@@ -224,7 +224,13 @@ func (b *Builder) Build(serial, negTTL uint32) (*Table, error) {
 		if err != nil {
 			return nil, err
 		}
+		var given []RR // PTR records as the spec lists them: the first is the address's main name
 		if len(p.rrs) > 1 {
+			for _, rr := range p.rrs {
+				if rr.Type == TypePTR {
+					given = append(given, rr)
+				}
+			}
 			slices.SortFunc(p.rrs, func(a, b RR) int {
 				if a.Type != b.Type {
 					return int(a.Type) - int(b.Type)
@@ -248,16 +254,18 @@ func (b *Builder) Build(serial, negTTL uint32) (*Table, error) {
 			h.Write([]byte{byte(len(wire)), p.flags})
 			h.Write(wire)
 		}
-		for _, rr := range uniq {
+		// The digest covers the sorted records, so it does not depend on the order kept here.
+		for i, rr := range inGivenOrder(uniq, given) {
 			t.rrs = append(t.rrs, rrEnt{typ: rr.Type, rdLen: uint16(len(rr.RData)), ttl: rr.TTL, rdOff: uint32(len(t.arena))})
 			t.arena = append(t.arena, rr.RData...)
 			if h != nil {
+				sorted := uniq[i]
 				var e [8]byte
-				binary.LittleEndian.PutUint16(e[:], rr.Type)
-				binary.LittleEndian.PutUint32(e[2:], rr.TTL)
-				binary.LittleEndian.PutUint16(e[6:], uint16(len(rr.RData)))
+				binary.LittleEndian.PutUint16(e[:], sorted.Type)
+				binary.LittleEndian.PutUint32(e[2:], sorted.TTL)
+				binary.LittleEndian.PutUint16(e[6:], uint16(len(sorted.RData)))
 				h.Write(e[:])
-				h.Write(rr.RData)
+				h.Write(sorted.RData)
 			}
 		}
 		t.groups = append(t.groups, g)
@@ -340,4 +348,25 @@ func (t *Table) findOver(w []byte) gref {
 		return gref{t, int32(j)}
 	}
 	return gref{}
+}
+
+// inGivenOrder returns sorted with its PTR records in the order given lists them; sorted itself is not changed.
+func inGivenOrder(sorted, given []RR) []RR {
+	if len(given) < 2 {
+		return sorted
+	}
+	at := make(map[string]int, len(given))
+	for i, rr := range given {
+		if _, ok := at[string(rr.RData)]; !ok {
+			at[string(rr.RData)] = i
+		}
+	}
+	out := slices.Clone(sorted)
+	first := slices.IndexFunc(out, func(rr RR) bool { return rr.Type == TypePTR })
+	last := first
+	for last < len(out) && out[last].Type == TypePTR {
+		last++
+	}
+	slices.SortStableFunc(out[first:last], func(a, b RR) int { return at[string(a.RData)] - at[string(b.RData)] })
+	return out
 }

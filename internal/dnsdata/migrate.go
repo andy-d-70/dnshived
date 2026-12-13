@@ -245,7 +245,7 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 			rep.Records++
 		}
 	}
-	ptrDone := map[netip.Addr]bool{}
+	ptrNames, ptrNamed, ptrAuthored := PTRCount{}, map[string]bool{}, authoredPTRs(c)
 	record := func(r config.DNSRecord, scope string) {
 		rec, err := recordFromConfig(r)
 		if err != nil {
@@ -258,12 +258,17 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 			return
 		}
 		ip, err := netip.ParseAddr(rec.Value)
-		if err != nil || ptrDone[ip.Unmap()] {
+		if err != nil {
 			return
 		}
 		ip = ip.Unmap()
-		ptrDone[ip] = true
-		ptr := Record{Owner: dnsanswer.ReverseName(ip), Type: dnsanswer.TypePTR, TTL: rec.TTL, Value: rec.Owner, Scope: scope}
+		rev := dnsanswer.ReverseName(ip)
+		if ptrAuthored[ip] || ptrNamed[rev+" "+rec.Owner] || !ptrNames.Room(rev) {
+			return
+		}
+		ptrNamed[rev+" "+rec.Owner] = true
+		ptrNames.Add(rev)
+		ptr := Record{Owner: rev, Type: dnsanswer.TypePTR, TTL: rec.TTL, Value: rec.Owner, Scope: scope}
 		put(TypeRecord, ptr.Encode())
 	}
 
@@ -272,16 +277,9 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 		scopes = append(scopes, n)
 	}
 	sort.Strings(scopes)
-	reserved := map[string][]ReservedName{}
-	for _, rn := range ReservedNames(c) {
-		reserved[rn.Scope] = append(reserved[rn.Scope], rn)
-	}
 	for _, n := range scopes {
 		for _, r := range c.Scopes[n].DNSRecords {
 			record(r, n)
-		}
-		for _, rn := range reserved[n] {
-			ptrDone[rn.IP] = true
 		}
 	}
 	for _, r := range c.GlobalDNSRecords {
@@ -304,8 +302,7 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 				record(er, "")
 				continue
 			}
-			if ip, err := netip.ParseAddr(strings.TrimSpace(d.ld.Records[i].Value)); err == nil && !ptrDone[ip.Unmap()] {
-				ptrDone[ip.Unmap()] = true
+			if ip, err := netip.ParseAddr(strings.TrimSpace(d.ld.Records[i].Value)); err == nil && !ptrAuthored[ip.Unmap()] {
 				if g.claimed == nil {
 					g.claimed = map[netip.Addr]bool{}
 				}
@@ -339,4 +336,25 @@ func MigrateOps(c *config.Cluster) ([]dnsstore.Op, MigrateReport) {
 		put(TypeHost, h.Encode())
 	}
 	return ops, rep
+}
+
+// authoredPTRs are the addresses with a reverse record in the configuration: it replaces the generated ones.
+func authoredPTRs(c *config.Cluster) map[netip.Addr]bool {
+	all := append(append([]config.DNSRecord(nil), c.GlobalDNSRecords...), config.ExpandedLocalDomainRecords(c.LocalDomains)...)
+	for _, sc := range c.Scopes {
+		all = append(all, sc.DNSRecords...)
+	}
+	owners := map[string]bool{}
+	for _, r := range all {
+		if rec, err := recordFromConfig(r); err == nil && rec.Type == dnsanswer.TypePTR {
+			owners[rec.Owner] = true
+		}
+	}
+	out := map[netip.Addr]bool{}
+	for _, r := range all {
+		if ip, err := netip.ParseAddr(strings.TrimSpace(r.Value)); err == nil && owners[dnsanswer.ReverseName(ip.Unmap())] {
+			out[ip.Unmap()] = true
+		}
+	}
+	return out
 }

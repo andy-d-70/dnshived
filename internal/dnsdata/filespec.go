@@ -47,8 +47,9 @@ func SpecFromRecords(records []config.DNSRecord, serial, negTTL uint32) (*dnsans
 			}
 		}
 	}
+	names := PTRCount{}
 	for _, r := range reverses {
-		if hasPTR[r.name] {
+		if hasPTR[r.name] || !names.Room(r.name) {
 			continue
 		}
 		w, err := dnsanswer.ToWire(r.target)
@@ -56,8 +57,9 @@ func SpecFromRecords(records []config.DNSRecord, serial, negTTL uint32) (*dnsans
 			errs = append(errs, fmt.Errorf("reverse of %s: %w", r.target, err))
 			continue
 		}
-		hasPTR[r.name] = true
+		names.Add(r.name)
 		spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: r.name, Type: dnsanswer.TypePTR, TTL: r.ttl, RData: w})
 	}
+	equalPTRTTL(spec.RRs)
 	return spec, errs
 }

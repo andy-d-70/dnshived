@@ -113,15 +113,12 @@ func Compile(v *dnsstore.View, cfg CompileConfig) (*dnsanswer.Spec, Report) {
 		return true
 	})
 	sort.Slice(hostIDs, func(i, j int) bool { return string(hostIDs[i][:]) < string(hostIDs[j][:]) })
+	names := PTRCount{}
 	for _, id := range hostIDs {
 		h := hosts[id]
 		rep.Hosts++
 		owners := hostOwners(h, zones, &rep, id)
 		ttl := cfg.ttl(h.OwnTTL, h.TTL)
-		var first string
-		if len(owners) > 0 {
-			first = owners[0]
-		}
 		for _, o := range owners {
 			for _, a := range h.Addrs {
 				if a.IP.Is4() || a.IP.Is4In6() {
@@ -133,11 +130,12 @@ func Compile(v *dnsstore.View, cfg CompileConfig) (*dnsanswer.Spec, Report) {
 				}
 			}
 		}
-		if first != "" {
+		for _, o := range owners {
 			for _, a := range h.Addrs {
-				if a.PTR {
-					rd, err := dnsanswer.ToWire(first)
-					add(dnsanswer.ReverseName(a.IP), dnsanswer.TypePTR, ttl, rd, err, TypeHost, id)
+				if rev := dnsanswer.ReverseName(a.IP); a.PTR && names.Room(rev) {
+					names.Add(rev)
+					rd, err := dnsanswer.ToWire(o)
+					add(rev, dnsanswer.TypePTR, ttl, rd, err, TypeHost, id)
 				}
 			}
 		}
@@ -197,6 +195,7 @@ func Compile(v *dnsstore.View, cfg CompileConfig) (*dnsanswer.Spec, Report) {
 			}
 		}
 	}
+	equalPTRTTL(spec.RRs)
 	return spec, rep
 }
 

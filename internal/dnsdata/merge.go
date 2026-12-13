@@ -63,7 +63,7 @@ func LeaseRRs(authored func(owner string) bool, leases []LeaseName, ttl uint32) 
 		return a.Name < b.Name
 	})
 	holder := map[string]string{}
-	ptrTaken := map[string]bool{}
+	names, named := PTRCount{}, map[string]bool{}
 	var out []Collision
 	for _, l := range sorted {
 		name, err := dnsanswer.CanonicalName(l.Name)
@@ -93,8 +93,9 @@ func LeaseRRs(authored func(owner string) bool, leases []LeaseName, ttl uint32) 
 		}
 		rrs = append(rrs, dnsanswer.RR{Owner: name, Type: typ, TTL: ttl, RData: rd})
 		rev := dnsanswer.ReverseName(ip)
-		if !authored(rev) && !ptrTaken[rev] {
-			ptrTaken[rev] = true
+		if !authored(rev) && !named[rev+" "+name] && names.Room(rev) {
+			named[rev+" "+name] = true
+			names.Add(rev)
 			if w, err := dnsanswer.ToWire(name); err == nil {
 				rrs = append(rrs, dnsanswer.RR{Owner: rev, Type: dnsanswer.TypePTR, TTL: ttl, RData: w})
 			}

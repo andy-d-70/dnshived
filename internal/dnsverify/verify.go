@@ -230,12 +230,16 @@ func joinReason(a, b string) string {
 }
 
 // oracle derives the records the configuration means, the way the central dnsmasq reads it: scope records and that
-// scope's reservation names (scopes by name), global records, then the local domains; the first address record of an
-// address also gives its reverse record. A record's own TTL is kept, every other record gets the default TTL. Every
+// scope's reservation names (scopes by name), global records, then the local domains. Every name of an address
+// record also gets a reverse record unless the configuration has one for the address itself; reservation names only get
+// one where no record does. A record's own TTL is kept, every other record gets the default TTL; the reverse records
+// of one address share the lowest. Every
 // value starts false; compareAnswers marks the records the table holds.
 func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 	out := map[rrKey]bool{}
-	claimed := map[netip.Addr]bool{}
+	authored, named := map[string]bool{}, map[string]bool{}
+	count, recorded := dnsdata.PTRCount{}, map[string]bool{}
+	var ptrs []rrKey
 	ttl := func(own int) uint32 {
 		if own > 0 {
 			return uint32(own)
@@ -248,11 +252,16 @@ func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 			typ = dnsanswer.TypeA
 		}
 		out[rrKey{owner, typ, t, string(ip.AsSlice())}] = false
-		if !claimed[ip] {
-			claimed[ip] = true
-			if w, err := dnsanswer.ToWire(owner); err == nil {
-				out[rrKey{dnsanswer.ReverseName(ip), dnsanswer.TypePTR, t, string(w)}] = false
-			}
+	}
+	reverse := func(owner string, ip netip.Addr, t uint32) {
+		rev := dnsanswer.ReverseName(ip)
+		if authored[rev] || named[rev+" "+owner] || !count.Room(rev) {
+			return
+		}
+		if w, err := dnsanswer.ToWire(owner); err == nil {
+			named[rev+" "+owner] = true
+			count.Add(rev)
+			ptrs = append(ptrs, rrKey{rev, dnsanswer.TypePTR, t, string(w)})
 		}
 	}
 	record := func(r config.DNSRecord, own int) {
@@ -263,23 +272,47 @@ func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 		if typ == dnsanswer.TypeA || typ == dnsanswer.TypeAAAA {
 			if ip, err := netip.ParseAddr(strings.TrimSpace(r.Value)); err == nil {
 				address(owner, ip.Unmap(), ttl(own))
+				reverse(owner, ip.Unmap(), ttl(own))
+				recorded[dnsanswer.ReverseName(ip.Unmap())] = true
 				return
 			}
 		}
 		out[rrKey{owner, typ, ttl(own), string(rd)}] = false
 	}
-	reserved := 0
+	var records []config.DNSRecord
+	var own []int
 	names := make([]string, 0, len(c.Scopes))
 	for n := range c.Scopes {
 		names = append(names, n)
 	}
 	slices.Sort(names)
+	add := func(r config.DNSRecord, t int) { records, own = append(records, r), append(own, t) }
 	for _, n := range names {
-		sc := c.Scopes[n]
-		for _, r := range sc.DNSRecords {
-			record(r, r.TTL)
+		for _, r := range c.Scopes[n].DNSRecords {
+			add(r, r.TTL)
 		}
-		for _, rs := range sc.Reservations {
+	}
+	for _, r := range c.GlobalDNSRecords {
+		add(r, r.TTL)
+	}
+	for _, d := range c.LocalDomains {
+		for i := range d.Records {
+			if !d.Records[i].Disabled {
+				add(d.ExpandedRecord(i), d.Records[i].TTL)
+			}
+		}
+	}
+	for _, r := range records {
+		if owner, typ, _, err := dnsdata.ConfigRR(r); err == nil && typ == dnsanswer.TypePTR {
+			authored[owner] = true
+		}
+	}
+	for i, r := range records {
+		record(r, own[i])
+	}
+	reserved := 0
+	for _, n := range names {
+		for _, rs := range c.Scopes[n].Reservations {
 			ip, err := netip.ParseAddr(strings.TrimSpace(rs.IP))
 			if err != nil {
 				continue
@@ -291,19 +324,21 @@ func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 				}
 				reserved++
 				address(owner, ip.Unmap(), defTTL)
+				if !recorded[dnsanswer.ReverseName(ip.Unmap())] {
+					reverse(owner, ip.Unmap(), defTTL)
+				}
 			}
 		}
 	}
-	for _, r := range c.GlobalDNSRecords {
-		record(r, r.TTL)
-	}
-	for _, d := range c.LocalDomains {
-		for i := range d.Records {
-			if d.Records[i].Disabled {
-				continue
-			}
-			record(d.ExpandedRecord(i), d.Records[i].TTL)
+	low := map[string]uint32{}
+	for _, p := range ptrs {
+		if t, ok := low[p.owner]; !ok || p.ttl < t {
+			low[p.owner] = p.ttl
 		}
+	}
+	for _, p := range ptrs {
+		p.ttl = low[p.owner]
+		out[p] = false
 	}
 	return out, reserved
 }

@@ -345,3 +345,38 @@ func FuzzRespond(f *testing.F) {
 		}
 	})
 }
+
+// The first PTR of the spec is answered first; the digest does not depend on that order, so a reader that sorts the
+// records accepts the table.
+func TestPTRKeepsTheGivenOrder(t *testing.T) {
+	a, _ := ToWire("zz.lan")
+	b, _ := ToWire("aa.lan")
+	spec := func(first, second []byte) *Spec {
+		return &Spec{RRs: []RR{{Owner: "1.0.0.10.in-addr.arpa", Type: TypePTR, RData: first}, {Owner: "1.0.0.10.in-addr.arpa", Type: TypePTR, RData: second}}}
+	}
+	one, err := spec(a, b).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := spec(b, a).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if one.Digest() != other.Digest() {
+		t.Fatal("the order changed the digest")
+	}
+	for _, tc := range []struct {
+		tb    *Table
+		first []byte
+	}{{one, a}, {other, b}} {
+		resp, st := tc.tb.Respond(mkQuery("1.0.0.10.in-addr.arpa", TypePTR, false, 0), nil, false)
+		if st != Answered {
+			t.Fatal(st)
+		}
+		at := bytes.Index(resp, a)
+		bt := bytes.Index(resp, b)
+		if at < 0 || bt < 0 || (at < bt) != bytes.Equal(tc.first, a) {
+			t.Errorf("answer order: %x", resp)
+		}
+	}
+}
