@@ -89,7 +89,7 @@ var allowedJournalUnits = map[string]bool{
 	"dnshived.service":                 true,
 	"dnshived-web.service":             true,
 	"dnshived-helper.service":          true,
-	"dnshived-relay.service":           true,
+	"dnshived-dhcp-relay.service":      true,
 	"dnshived-dnsrelay.service":        true,
 	"dnshived-keepalived.service":      true,
 	"dnshived-keepalived-mgmt.service": true,
@@ -108,7 +108,7 @@ var manageUnitAllowed = map[string]map[string]bool{
 	"disable-now": {
 		"dnshived-probe.service":           true,
 		"dnshived-probe-helper.service":    true,
-		"dnshived-relay.service":           true,
+		"dnshived-dhcp-relay.service":      true,
 		"dnshived-dnsrelay.service":        true,
 		"dnshived-keepalived.service":      true,
 		"dnshived-keepalived-mgmt.service": true,
@@ -1160,7 +1160,7 @@ var (
 	lastRelayRestartAt time.Time
 )
 
-// restartRelay restarts the single consolidated dnshived-relay unit after
+// restartRelay restarts the single consolidated dnshived-dhcp-relay unit after
 // the daemon has re-rendered relay.json directly.
 func restartRelay() (throttled bool, err error) {
 	relayRestartMu.Lock()
@@ -1169,11 +1169,11 @@ func restartRelay() (throttled bool, err error) {
 		log.Printf("[HELPER:RATE_LIMIT] restart-relay suppressed (< 5s since last restart)")
 		return true, nil
 	}
-	if err := run("systemctl", "enable", "dnshived-relay.service"); err != nil {
-		return false, fmt.Errorf("enable dnshived-relay.service: %w", err)
+	if err := run("systemctl", "enable", "dnshived-dhcp-relay.service"); err != nil {
+		return false, fmt.Errorf("enable dnshived-dhcp-relay.service: %w", err)
 	}
-	if err := run("systemctl", "restart", "dnshived-relay.service"); err != nil {
-		return false, fmt.Errorf("restart dnshived-relay.service: %w", err)
+	if err := run("systemctl", "restart", "dnshived-dhcp-relay.service"); err != nil {
+		return false, fmt.Errorf("restart dnshived-dhcp-relay.service: %w", err)
 	}
 	lastRelayRestartAt = time.Now()
 	return false, nil
@@ -1182,8 +1182,8 @@ func restartRelay() (throttled bool, err error) {
 // stopRelay/stopDNSRelay stop the node-wide relay units and clear their
 // failed state.
 func stopRelay() error {
-	run("systemctl", "stop", "dnshived-relay.service")
-	run("systemctl", "reset-failed", "dnshived-relay.service")
+	run("systemctl", "stop", "dnshived-dhcp-relay.service")
+	run("systemctl", "reset-failed", "dnshived-dhcp-relay.service")
 	return nil
 }
 
@@ -1223,7 +1223,7 @@ var (
 	lastRelayReloadAt time.Time
 )
 
-// reloadRelay SIGHUPs the single consolidated dnshived-relay unit after
+// reloadRelay SIGHUPs the single consolidated dnshived-dhcp-relay unit after
 // the daemon has re-rendered relay.json directly.
 func reloadRelay() (throttled bool, err error) {
 	relayReloadMu.Lock()
@@ -1232,16 +1232,16 @@ func reloadRelay() (throttled bool, err error) {
 		log.Printf("[HELPER:RATE_LIMIT] reload-relay suppressed (< 1s since last reload)")
 		return true, nil
 	}
-	if unitRunsReplacedBinary("dnshived-relay.service") {
-		log.Printf("[HELPER:RELAY] dnshived-relay runs a replaced binary — restarting instead of reloading")
+	if unitRunsReplacedBinary("dnshived-dhcp-relay.service") {
+		log.Printf("[HELPER:RELAY] dnshived-dhcp-relay runs a replaced binary — restarting instead of reloading")
 		throttled, err := restartRelay()
 		if err == nil && !throttled {
 			lastRelayReloadAt = time.Now()
 		}
 		return throttled, err
 	}
-	if err := run("systemctl", "reload", "dnshived-relay.service"); err != nil {
-		return false, fmt.Errorf("reload dnshived-relay.service: %w", err)
+	if err := run("systemctl", "reload", "dnshived-dhcp-relay.service"); err != nil {
+		return false, fmt.Errorf("reload dnshived-dhcp-relay.service: %w", err)
 	}
 	lastRelayReloadAt = time.Now()
 	return false, nil

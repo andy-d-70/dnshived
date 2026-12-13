@@ -2027,7 +2027,7 @@ func daemonCell(d daemonStatus) (text, color string) {
 	if d.LoadState == "not-found" {
 		return "not installed", cDim
 	}
-	if d.TotalCount == 0 && d.ActiveState != "active" && (d.Unit == "dhcp-relay" || d.Unit == "dnshived-relay.service" || d.Unit == "dnshived-dnsrelay.service") {
+	if d.TotalCount == 0 && d.ActiveState != "active" && (d.Unit == "dhcp-relay" || d.Unit == "dnshived-dhcp-relay.service" || d.Unit == "dnshived-relay.service" || d.Unit == "dnshived-dnsrelay.service") {
 		return "no scope eligible yet", cDim
 	}
 	if d.TotalCount > 0 && (d.Unit == "dnsmasq" || d.Unit == "dhcp-relay") {

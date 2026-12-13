@@ -45,7 +45,7 @@ unlikely.
 Three symmetric nodes; any single one can serve 100% of scopes. Every
 node builds every configured scope's VLAN interface.
 
-- **DHCP:** `dnshived-relay` listens on each scope's VLAN and relays to
+- **DHCP:** `dnshived-dhcp-relay` listens on each scope's VLAN and relays to
   one central DHCP dnsmasq per node on loopback. Each scope is a gate
   inside the relay, closed by default. The daemon opens it with the
   node's witness tokens over a local socket, and the relay closes it

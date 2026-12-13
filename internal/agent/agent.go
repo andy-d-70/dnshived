@@ -427,7 +427,7 @@ type Agent struct {
 	// successfully started at least once.
 	keepalivedReady bool
 
-	// relayReady is whether the node-wide dnshived-relay instance has been
+	// relayReady is whether the node-wide dnshived-dhcp-relay instance has been
 	// successfully started at least once.
 	relayReady bool
 
@@ -1558,19 +1558,19 @@ func (a *Agent) constructKeepalivedPlane(extraReady map[string]bool) bool {
 	return true
 }
 
-// RelayConfigPath matches dnshived-relay's own --config default
-// (cmd/dnshived-relay/main.go).
+// RelayConfigPath matches dnshived-dhcp-relay's own --config default
+// (cmd/dnshived-dhcp-relay/main.go).
 const RelayConfigPath = "/etc/dnshived/relay.json"
 
 // constructRelayPlane renders relay.json and ensures the single node-wide
-// dnshived-relay instance is running.
+// dnshived-dhcp-relay instance is running.
 func (a *Agent) constructRelayPlane() bool {
 
 	allScopes := a.allScopes()
 	relayScopes := relayEligibleScopes(allScopes, a.batchedDnsmasqActiveChecker())
 
 	if len(relayScopes) == 0 {
-		loglevel.Infof("[AGENT:SKIP] dnshived-relay not started — no scope is relay-eligible yet (0/%d, still on per-scope dnsmasq or missing node_ip)", len(allScopes))
+		loglevel.Infof("[AGENT:SKIP] dnshived-dhcp-relay not started — no scope is relay-eligible yet (0/%d, still on per-scope dnsmasq or missing node_ip)", len(allScopes))
 		return true
 	}
 
@@ -1580,18 +1580,18 @@ func (a *Agent) constructRelayPlane() bool {
 		return false
 	}
 	if throttled {
-		loglevel.Infof("[AGENT:RATE_LIMIT] dnshived-relay restart suppressed — will retry next tick")
+		loglevel.Infof("[AGENT:RATE_LIMIT] dnshived-dhcp-relay restart suppressed — will retry next tick")
 		return false
 	}
 	if restarted {
-		loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-relay (config not yet applied to the running process — reloaded live via SIGHUP if already running, no other VLAN disturbed; a genuine first start/crash-recovery still restarts, see reloadRelayUnit/restartRelayUnit's own doc comments)")
+		loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-dhcp-relay (config not yet applied to the running process — reloaded live via SIGHUP if already running, no other VLAN disturbed; a genuine first start/crash-recovery still restarts, see reloadRelayUnit/restartRelayUnit's own doc comments)")
 	}
-	loglevel.Debugf("[AGENT:PLANE] dnshived-relay running (%d/%d scope(s) relay-eligible)", len(relayScopes), len(allScopes))
+	loglevel.Debugf("[AGENT:PLANE] dnshived-dhcp-relay running (%d/%d scope(s) relay-eligible)", len(relayScopes), len(allScopes))
 	return true
 }
 
 // applyRelayConfig renders relay.json (relayrender.RenderRelayConfig) from
-// relayScopes and restarts dnshived-relay only when the rendered content
+// relayScopes and restarts dnshived-dhcp-relay only when the rendered content
 // changed or the unit isn't running.
 func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (restarted, throttled bool, err error) {
 	cluster := a.relayCluster(relayScopes)
@@ -1610,7 +1610,7 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 	changed := a.relayConfigHash != hash
 	a.mu.Unlock()
 
-	alreadyActive := a.unitActive("dnshived-relay.service")
+	alreadyActive := a.unitActive("dnshived-dhcp-relay.service")
 	if !changed && alreadyActive {
 		a.noteDHCPCoverage(cluster, opts)
 		return false, false, nil
@@ -1624,12 +1624,12 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 	if alreadyActive {
 		throttled, err = a.reloadRelayUnit()
 		if err != nil {
-			return true, false, fmt.Errorf("reload dnshived-relay: %w", err)
+			return true, false, fmt.Errorf("reload dnshived-dhcp-relay: %w", err)
 		}
 	} else {
 		throttled, err = a.restartRelayUnit()
 		if err != nil {
-			return true, false, fmt.Errorf("restart dnshived-relay: %w", err)
+			return true, false, fmt.Errorf("restart dnshived-dhcp-relay: %w", err)
 		}
 	}
 	if throttled {
@@ -1650,12 +1650,12 @@ func (a *Agent) refreshRelayConfig() {
 		if err := relayrender.ClearRelayConfig(RelayConfigPath); err != nil {
 			loglevel.Warnf("[AGENT:ERROR] clear relay config (zero eligible scopes): %v", err)
 		}
-		if a.unitActive("dnshived-relay.service") {
+		if a.unitActive("dnshived-dhcp-relay.service") {
 			if err := a.stopRelayUnit(); err != nil {
-				loglevel.Warnf("[AGENT:ERROR] stop dnshived-relay (zero eligible scopes): %v", err)
+				loglevel.Warnf("[AGENT:ERROR] stop dnshived-dhcp-relay (zero eligible scopes): %v", err)
 				return
 			}
-			loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-relay stopped — zero scope is relay-eligible")
+			loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-dhcp-relay stopped — zero scope is relay-eligible")
 		}
 		return
 	}
@@ -1667,7 +1667,7 @@ func (a *Agent) refreshRelayConfig() {
 	if throttled || !restarted {
 		return
 	}
-	loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-relay (scope change picked up — reloaded live via SIGHUP, no other VLAN disturbed; see reloadRelayUnit's own doc comment)")
+	loglevel.Infof("[AGENT:RELAY_APPLIED] dnshived-dhcp-relay (scope change picked up — reloaded live via SIGHUP, no other VLAN disturbed; see reloadRelayUnit's own doc comment)")
 }
 
 // DNSRelayConfigPath matches dnshived-dnsrelay's own --config default
@@ -1916,7 +1916,7 @@ func (a *Agent) unitCache() *daemonstatus.Cache {
 	a.unitsOnce.Do(func() {
 		a.units = daemonstatus.NewCache(unitCacheMaxAge,
 			"dnshived-dnsmasq@*.service",
-			"dnshived-relay.service",
+			"dnshived-dhcp-relay.service",
 			"dnshived-dnsrelay.service",
 			"dnshived-keepalived.service")
 	})
@@ -2908,13 +2908,13 @@ func (a *Agent) checkConfigSanity(observed map[string]sanityIfaceObservation) []
 		relayErr := func() error { _, err := a.reloadRelayUnit(); return err }()
 		dnsRelayErr := func() error { _, err := a.reloadDNSRelayUnit(); return err }()
 		if relayErr != nil {
-			loglevel.Infof("[AGENT:SANITY] reload dnshived-relay to clear stale socket(s): %v", relayErr)
+			loglevel.Infof("[AGENT:SANITY] reload dnshived-dhcp-relay to clear stale socket(s): %v", relayErr)
 		}
 		if dnsRelayErr != nil {
 			loglevel.Infof("[AGENT:SANITY] reload dnshived-dnsrelay to clear stale socket(s): %v", dnsRelayErr)
 		}
 		if relayErr == nil && dnsRelayErr == nil {
-			loglevel.Infof("[AGENT:SANITY] reloaded dnshived-relay and dnshived-dnsrelay to clear %d stale socket(s): %v", len(found), toUpdate)
+			loglevel.Infof("[AGENT:SANITY] reloaded dnshived-dhcp-relay and dnshived-dnsrelay to clear %d stale socket(s): %v", len(found), toUpdate)
 		}
 	} else {
 		loglevel.Infof("[AGENT:SANITY] no genuine drift found — mismatch fully explained by first-ever observation and/or a transient unresolved interface")
@@ -4512,7 +4512,7 @@ func (a *Agent) restartDnsmasqUnit(scope string) (throttled bool, err error) {
 	return false, errNoHelper
 }
 
-// restartRelayUnit restarts the single consolidated dnshived-relay unit.
+// restartRelayUnit restarts the single consolidated dnshived-dhcp-relay unit.
 func (a *Agent) restartRelayUnit() (throttled bool, err error) {
 	defer a.unitsChanged()
 	if a.helperClient != nil {
@@ -4521,7 +4521,7 @@ func (a *Agent) restartRelayUnit() (throttled bool, err error) {
 	return false, errNoHelper
 }
 
-// reloadRelayUnit SIGHUPs the single consolidated dnshived-relay unit.
+// reloadRelayUnit SIGHUPs the single consolidated dnshived-dhcp-relay unit.
 func (a *Agent) reloadRelayUnit() (throttled bool, err error) {
 	defer a.unitsChanged()
 	if a.helperClient != nil {
@@ -4588,7 +4588,7 @@ var AllowedJournalUnits = map[string]bool{
 	"dnshived.service":                 true,
 	"dnshived-web.service":             true,
 	"dnshived-helper.service":          true,
-	"dnshived-relay.service":           true,
+	"dnshived-dhcp-relay.service":      true,
 	"dnshived-dnsrelay.service":        true,
 	"dnshived-keepalived.service":      true,
 	"dnshived-keepalived-mgmt.service": true,
@@ -4737,7 +4737,7 @@ func (a *Agent) RestartRelay() (throttled bool, err error) {
 }
 
 // RestartDNSRelay mirrors RestartRelay exactly, for the single
-// consolidated dnshived-dnsrelay unit instead of dnshived-relay.
+// consolidated dnshived-dnsrelay unit instead of dnshived-dhcp-relay.
 func (a *Agent) RestartDNSRelay() (throttled bool, err error) {
 	return a.restartDNSRelayUnit()
 }

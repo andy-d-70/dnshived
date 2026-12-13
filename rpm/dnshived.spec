@@ -9,7 +9,7 @@
 # becomes Release 0.devN.<hash> (sorts before a release), a release entry
 # Release 1, both plus the dist tag.
 
-%global core_binaries dnshived dnshived-helper dnshived-web dnshived-web-helper dnshived-top dnshived-status dnshived-validate dnshived-dhcp-probe dnshived-relay dnshived-dhcp-lease-hook dnshived-dnsrelay-render dnshived-preflight
+%global core_binaries dnshived dnshived-helper dnshived-web dnshived-web-helper dnshived-top dnshived-status dnshived-validate dnshived-dhcp-probe dnshived-dhcp-relay dnshived-dhcp-lease-hook dnshived-dnsrelay-render dnshived-preflight
 %global probe_binaries dnshived-probe dnshived-probe-helper
 
 # Fallback for hosts without systemd-rpm-macros; never overrides a defined
@@ -60,7 +60,7 @@ operator web UI (dnshived-web), the interactive console
 (dnshived-top), a Nagios-compatible monitor (dnshived-status), the
 invariant validation framework (dnshived-validate), a DHCP
 dual-active detector (dnshived-dhcp-probe), a BOOTP/DHCP relay agent
-(dnshived-relay), a DNS relay (dnshived-dnsrelay), and the probe host
+(dnshived-dhcp-relay), a DNS relay (dnshived-dnsrelay), and the probe host
 itself (dnshived-probe + its privileged companion
 dnshived-probe-helper) — none of the non-always-on units start by
 default, all are opt-in/config-driven, matching the .deb's identical
@@ -106,7 +106,7 @@ install -d %{buildroot}%{_unitdir}
 for u in dnshived.service dnshived-helper.service dnshived-web.service \
          dnshived-web-helper.service dnshived-keepalived.service \
          dnshived-keepalived-mgmt.service dnshived-dnsmasq@.service \
-         dnshived-relay.service dnshived-dnsrelay.service \
+         dnshived-dhcp-relay.service dnshived-dnsrelay.service \
          dnshived-probe.service dnshived-probe-helper.service \
          dnshived-probe-vlans@.service; do
     install -m 0644 packaging/systemd/$u %{buildroot}%{_unitdir}/$u
@@ -127,6 +127,15 @@ getent passwd dnshived-dnsrelay >/dev/null || \
     useradd -r -g dnshived-dnsrelay -d /nonexistent -M -s /sbin/nologin \
             -c "dnshived DNS relay" dnshived-dnsrelay
 usermod -aG dnshived-dnsrelay dnshived
+# dnshived-relay became dnshived-dhcp-relay.
+if [ "$1" -ge 2 ]; then
+    if [ -d /run/systemd/system ] && [ -e /usr/lib/systemd/system/dnshived-relay.service ]; then
+        mkdir -p /run/dnshived-rename
+        systemctl is-enabled -q dnshived-relay.service && touch /run/dnshived-rename/enabled
+        systemctl is-active -q dnshived-relay.service && touch /run/dnshived-rename/active
+        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+    fi
+fi
 # The running daemon may start the new DNS relay unit while the upgrade is still under way.
 chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || :
 exit 0
@@ -230,7 +239,7 @@ elif [ "$1" -ge 2 ]; then
     # keeps its old user until it restarts. Track files the old relay left
     # are owned by dnshived, and systemd cannot re-own them on SELinux hosts.
     rm -f /run/dnshived-relay/*.track
-    systemctl try-restart dnshived-relay.service >/dev/null 2>&1 || :
+    systemctl try-restart dnshived-dhcp-relay.service >/dev/null 2>&1 || :
     # The DNS relay has a user of its own from this version on.
     chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || :
     chown -R dnshived-dnsrelay:dnshived-dnsrelay /var/lib/dnshived-dnsrelay 2>/dev/null || :
@@ -246,18 +255,30 @@ elif [ "$1" -ge 2 ]; then
 fi
 exit 0
 
+%posttrans
+if [ -e /run/dnshived-rename ]; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        rm -f /etc/systemd/system/multi-user.target.wants/dnshived-relay.service
+        systemctl daemon-reload >/dev/null 2>&1 || :
+        [ ! -e /run/dnshived-rename/enabled ] || systemctl enable dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+        [ ! -e /run/dnshived-rename/active ] || systemctl start dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+        rm -rf /run/dnshived-rename
+    fi
+fi
+
 %preun
 if [ "$1" -eq 0 ]; then
     # Full removal ($1 == 0): stop and disable every unit, including
     # per-scope dnsmasq@ and probe-vlans@ instances, like debian/dnshived.prerm.
     systemctl stop dnshived.service dnshived-helper.service dnshived-web.service \
         dnshived-web-helper.service dnshived-keepalived.service \
-        dnshived-keepalived-mgmt.service dnshived-relay.service \
+        dnshived-keepalived-mgmt.service dnshived-dhcp-relay.service \
         dnshived-dnsrelay.service dnshived-probe.service \
         dnshived-probe-helper.service >/dev/null 2>&1 || :
     systemctl disable dnshived.service dnshived-helper.service dnshived-web.service \
         dnshived-web-helper.service dnshived-keepalived.service \
-        dnshived-keepalived-mgmt.service dnshived-relay.service \
+        dnshived-keepalived-mgmt.service dnshived-dhcp-relay.service \
         dnshived-dnsrelay.service dnshived-probe.service \
         dnshived-probe-helper.service >/dev/null 2>&1 || :
     for pattern in 'dnshived-dnsmasq@*.service' 'dnshived-probe-vlans@*.service'; do
@@ -272,6 +293,11 @@ exit 0
 
 %postun
 systemctl daemon-reload >/dev/null 2>&1 || :
+# Going back to a release from before the unit was renamed: it does not know this one, which holds the DHCP sockets.
+if [ "$1" -ge 1 ] && [ ! -e %{_unitdir}/dnshived-dhcp-relay.service ]; then
+    systemctl disable --now dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+    rm -f /etc/systemd/system/multi-user.target.wants/dnshived-dhcp-relay.service
+fi
 if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then
     semodule -X 200 -r dnshived >/dev/null 2>&1 || :
 fi
@@ -289,7 +315,7 @@ exit 0
 %{_prefix}/bin/dnshived-status
 %{_prefix}/bin/dnshived-validate
 %{_prefix}/bin/dnshived-dhcp-probe
-%{_prefix}/bin/dnshived-relay
+%{_prefix}/bin/dnshived-dhcp-relay
 %{_prefix}/bin/dnshived-dhcp-lease-hook
 %{_prefix}/bin/dnshived-dnsrelay-render
 %{_prefix}/bin/dnshived-dnsrelay
@@ -307,7 +333,7 @@ exit 0
 %{_unitdir}/dnshived-keepalived.service
 %{_unitdir}/dnshived-keepalived-mgmt.service
 %{_unitdir}/dnshived-dnsmasq@.service
-%{_unitdir}/dnshived-relay.service
+%{_unitdir}/dnshived-dhcp-relay.service
 %{_unitdir}/dnshived-dnsrelay.service
 %{_unitdir}/dnshived-probe.service
 %{_unitdir}/dnshived-probe-helper.service

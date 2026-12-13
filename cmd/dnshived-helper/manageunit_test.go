@@ -11,7 +11,7 @@ func TestManageUnitEnableNowAllowlist(t *testing.T) {
 			t.Errorf("enable-now not allowed for %s", unit)
 		}
 	}
-	for _, unit := range []string{"dnshived-relay.service", "dnshived-keepalived.service"} {
+	for _, unit := range []string{"dnshived-dhcp-relay.service", "dnshived-keepalived.service"} {
 		if manageUnitAllowed["enable-now"][unit] {
 			t.Errorf("enable-now allowed for %s, want denied", unit)
 		}

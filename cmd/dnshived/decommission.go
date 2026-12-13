@@ -60,7 +60,7 @@ func addPersistStopper(stop func()) {
 // decommissionUnits are the per-role systemd units a self-decommission
 // stops directly, in order.
 var decommissionUnits = []string{
-	"dnshived-relay.service",
+	"dnshived-dhcp-relay.service",
 	"dnshived-dnsrelay.service",
 	"dnshived-keepalived.service",
 	"dnshived-keepalived-mgmt.service",

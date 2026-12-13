@@ -14,6 +14,16 @@ if command -v adduser >/dev/null && { [ "$1" = "install" ] || [ "$1" = "upgrade"
     chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || true
 fi
 
+# dnshived-relay became dnshived-dhcp-relay.
+if [ "$1" = "upgrade" ]; then
+    if [ -d /run/systemd/system ] && [ -e /usr/lib/systemd/system/dnshived-relay.service ]; then
+        mkdir -p /run/dnshived-rename
+        systemctl is-enabled -q dnshived-relay.service && touch /run/dnshived-rename/enabled
+        systemctl is-active -q dnshived-relay.service && touch /run/dnshived-rename/active
+        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+    fi
+fi
+
 #DEBHELPER#
 
 exit 0

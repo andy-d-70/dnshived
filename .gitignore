@@ -39,7 +39,7 @@
 /dnshived-dnsrelay-render
 /dnshived-probe
 /dnshived-probe-helper
-/dnshived-relay
+/dnshived-dhcp-relay
 # cmd/dnshived-dnsrelay is its own module; `go build .` there names the
 # binary dnsrelay.
 /cmd/dnshived-dnsrelay/dnsrelay

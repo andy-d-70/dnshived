@@ -1247,7 +1247,7 @@ func main() {
 			}
 		}
 
-		units = append(units, unitQuery{"dnshived-relay.service", "/usr/local/bin/dnshived-relay", ""})
+		units = append(units, unitQuery{"dnshived-dhcp-relay.service", "/usr/local/bin/dnshived-dhcp-relay", ""})
 
 		units = append(units, unitQuery{"dnshived-dnsrelay.service", "/usr/local/bin/dnshived-dnsrelay", ""})
 
@@ -1280,7 +1280,7 @@ func main() {
 			case u.versionBin != "":
 				s.Version = daemonstatus.Version(u.versionBin)
 			}
-			if u.unit == "dnshived-relay.service" {
+			if u.unit == "dnshived-dhcp-relay.service" {
 				s.TotalCount = relayEligibleCount
 			}
 			if u.unit == "dnshived-dnsrelay.service" {
@@ -1291,9 +1291,9 @@ func main() {
 
 		agg := daemonstatus.Status{
 			Unit:        "dhcp-relay",
-			LoadState:   queried["dnshived-relay.service"].LoadState,
-			ActiveState: queried["dnshived-relay.service"].ActiveState,
-			Version:     queried["dnshived-relay.service"].Version,
+			LoadState:   queried["dnshived-dhcp-relay.service"].LoadState,
+			ActiveState: queried["dnshived-dhcp-relay.service"].ActiveState,
+			Version:     queried["dnshived-dhcp-relay.service"].Version,
 			TotalCount:  relayEligibleCount,
 			ActiveCount: relayEligibleCount,
 		}
@@ -1604,6 +1604,9 @@ func main() {
 			return
 		}
 
+		if unit == "dnshived-relay.service" { // the name before the rename, sent by an older web UI
+			unit = "dnshived-dhcp-relay.service"
+		}
 		var throttled bool
 		var err error
 		switch {
@@ -1615,7 +1618,7 @@ func main() {
 			throttled, err = ag.RestartHelper()
 		case unit == "dnshived-web.service":
 			throttled, err = ag.RestartWeb()
-		case unit == "dnshived-relay.service":
+		case unit == "dnshived-dhcp-relay.service":
 			throttled, err = ag.RestartRelay()
 		case unit == "dnshived-dnsrelay.service":
 			throttled, err = ag.RestartDNSRelay()

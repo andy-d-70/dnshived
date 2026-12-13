@@ -52,7 +52,7 @@ func (a *Agent) dnsmasqDNSUnneeded() bool {
 }
 
 func (a *Agent) dnsmasqDHCPUnneeded() bool {
-	if !a.ownServers.Load() || !a.dhcpAllOwn.Load() || !a.unitActive("dnshived-relay.service") || a.relayGate == nil {
+	if !a.ownServers.Load() || !a.dhcpAllOwn.Load() || !a.unitActive("dnshived-dhcp-relay.service") || a.relayGate == nil {
 		return false
 	}
 	v, err := a.relayVersion()

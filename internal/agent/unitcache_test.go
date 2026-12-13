@@ -25,11 +25,11 @@ func TestUnitActions_InvalidateUnitSnapshot(t *testing.T) {
 		a.unitsOnce.Do(func() {})
 		a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
 			queries++
-			return map[string]daemonstatus.Status{"dnshived-relay.service": {ActiveState: "active"}}
+			return map[string]daemonstatus.Status{"dnshived-dhcp-relay.service": {ActiveState: "active"}}
 		})
-		a.unitActive("dnshived-relay.service")
+		a.unitActive("dnshived-dhcp-relay.service")
 		act()
-		a.unitActive("dnshived-relay.service")
+		a.unitActive("dnshived-dhcp-relay.service")
 		if queries != 2 {
 			t.Errorf("%s: %d snapshot queries around the action, want 2 (action must invalidate)", name, queries)
 		}

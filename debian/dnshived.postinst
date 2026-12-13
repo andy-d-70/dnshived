@@ -125,6 +125,14 @@ fi
 # keeps its old user until it restarts.
 if [ "$1" = "configure" ]; then
     rm -f /run/dnshived-relay/*.track
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        rm -f /etc/systemd/system/multi-user.target.wants/dnshived-relay.service
+        systemctl daemon-reload >/dev/null 2>&1 || :
+        [ ! -e /run/dnshived-rename/enabled ] || systemctl enable dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+        [ ! -e /run/dnshived-rename/active ] || systemctl start dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+        rm -rf /run/dnshived-rename
+    fi
     deb-systemd-invoke try-restart dnshived-relay.service >/dev/null 2>&1 || true
 fi
 

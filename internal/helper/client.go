@@ -154,7 +154,7 @@ func (c *Client) StopDnsmasqUnscoped(scope string) error {
 	})
 }
 
-// StopRelay/StopDNSRelay stop the single consolidated dnshived-relay/
+// StopRelay/StopDNSRelay stop the single consolidated dnshived-dhcp-relay/
 // dnshived-dnsrelay unit outright.
 func (c *Client) StopRelay() error {
 	return c.send(Request{Command: "stop-relay"})
@@ -188,7 +188,7 @@ func (c *Client) EnsureKeepalived() error {
 	})
 }
 
-// RestartRelay restarts the single consolidated dnshived-relay unit after
+// RestartRelay restarts the single consolidated dnshived-dhcp-relay unit after
 // the daemon has re-rendered relay.json directly.
 func (c *Client) RestartRelay() (throttled bool, err error) {
 	resp, err := c.roundTrip(Request{Command: "restart-relay"})
@@ -201,7 +201,7 @@ func (c *Client) RestartRelay() (throttled bool, err error) {
 	return resp.Throttled, nil
 }
 
-// ReloadRelay SIGHUPs the single consolidated dnshived-relay unit after
+// ReloadRelay SIGHUPs the single consolidated dnshived-dhcp-relay unit after
 // the daemon has re-rendered relay.json directly.
 func (c *Client) ReloadRelay() (throttled bool, err error) {
 	resp, err := c.roundTrip(Request{Command: "reload-relay"})

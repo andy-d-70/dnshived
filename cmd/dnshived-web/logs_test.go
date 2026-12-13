@@ -132,7 +132,7 @@ func TestHandleLogs_DaemonLogsSectionListsUnitsPerRole(t *testing.T) {
 	for _, node := range []string{"core-1", "core-2", "core-3"} {
 		for _, unit := range []string{
 			"dnshived.service", "dnshived-web.service", "dnshived-helper.service", "dnshived-keepalived-mgmt.service",
-			"dnshived-keepalived.service", "dnshived-relay.service", "dnshived-dnsrelay.service",
+			"dnshived-keepalived.service", "dnshived-dhcp-relay.service", "dnshived-dnsrelay.service",
 		} {
 			want := "/logs/daemon/" + node + "/" + unit
 			if !strings.Contains(body, want) {

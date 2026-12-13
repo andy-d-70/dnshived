@@ -18,7 +18,7 @@ FULL_VERSION := $(shell \
 		echo "$(VERSION)+$(GIT_HASH)"; \
 	fi)
 
-BINARIES := dnshived dnshived-helper dnshived-web dnshived-web-helper dnshived-top dnshived-status dnshived-validate dnshived-dhcp-probe dnshived-relay dnshived-dhcp-lease-hook dnshived-dnsrelay-render dnshived-preflight
+BINARIES := dnshived dnshived-helper dnshived-web dnshived-web-helper dnshived-top dnshived-status dnshived-validate dnshived-dhcp-probe dnshived-dhcp-relay dnshived-dhcp-lease-hook dnshived-dnsrelay-render dnshived-preflight
 # The probe binaries ship in the same dnshived package; every daemon
 # starts in bootstrap mode and can sit unconfigured.
 PROBE_BINARIES := dnshived-probe dnshived-probe-helper
@@ -79,7 +79,7 @@ override_dh_installsystemd:
 	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-keepalived
 	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-keepalived-mgmt
 	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-dnsmasq@
-	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-relay
+	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-dhcp-relay
 	dh_installsystemd -pdnshived --no-enable --no-start --name=dnshived-dnsrelay
 	dh_installsystemd -pdnshived --name=dnshived-probe
 	dh_installsystemd -pdnshived --name=dnshived-probe-helper

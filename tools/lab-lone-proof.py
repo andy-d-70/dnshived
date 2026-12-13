@@ -18,7 +18,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 API = os.path.join(HERE, "lab-api.sh")
-STACK = "dnshived dnshived-relay dnshived-dnsrelay dnshived-keepalived dnshived-keepalived-mgmt " \
+STACK = "dnshived dnshived-dhcp-relay dnshived-dnsrelay dnshived-keepalived dnshived-keepalived-mgmt " \
         "dnshived-dnsmasq@core-dhcp dnshived-dnsmasq@core-dns dnshived-web"
 
 
@@ -87,7 +87,7 @@ def main():
     else:
         check(n == 0, f"survivor serves {n} scopes while it does not reach its targets (want 0)")
     time.sleep(20)
-    log = ssh(a.survivor, f"sudo journalctl -u dnshived -u dnshived-relay --since '{since}' --no-pager -o cat")
+    log = ssh(a.survivor, f"sudo journalctl -u dnshived -u dnshived-dhcp-relay --since '{since}' --no-pager -o cat")
     count = lambda tag: sum(1 for l in log.splitlines() if tag in l)
     if a.expect == "serve":
         check(count("[AGENT:STANDALONE] witness confirmed") <= total, f"STANDALONE witness line at most once per scope ({count('[AGENT:STANDALONE] witness confirmed')})")

@@ -89,7 +89,7 @@ func TestUnitsOOMScores(t *testing.T) {
 	want := map[string]string{
 		"dnshived-web.service": "-1000", "dnshived-web-helper.service": "-900", "dnshived-helper.service": "-900",
 		"dnshived-keepalived.service": "-900", "dnshived-keepalived-mgmt.service": "-900",
-		"dnshived-relay.service": "-900", "dnshived-dnsrelay.service": "-900", "dnshived-dnsmasq@.service": "-900",
+		"dnshived-dhcp-relay.service": "-900", "dnshived-dnsrelay.service": "-900", "dnshived-dnsmasq@.service": "-900",
 		"dnshived.service": "",
 	}
 	for unit, score := range want {

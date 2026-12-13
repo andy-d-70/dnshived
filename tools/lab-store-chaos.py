@@ -190,7 +190,7 @@ def main():
             target = next(h for h in a.cores if h != leader)
         else:
             target = next((h for h, s in st.items() if s and a.scope in (s.get("serving") or [])), None)
-            units = "dnshived dnshived-relay"
+            units = "dnshived dnshived-dhcp-relay"
         if not target:
             check(False, "no target found (leader or serving core unknown)")
             return fails

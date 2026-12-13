@@ -321,7 +321,7 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
 - keepalived and dnsmasq set no `NoNewPrivileges`: under SELinux it
   blocks their transition into `keepalived_t`/`dnsmasq_t`, and in the
   unit's `init_t` they cannot open VRRP sockets or their PID file.
-- The DNS relay (as `dnshived-dnsrelay`), the DHCP relay (as `dnshived-relay`),
+- The DNS relay (as `dnshived-dnsrelay`), the DHCP relay (`dnshived-dhcp-relay`, as user `dnshived-relay`),
   the probe daemon and the web UI (as `dnshived`) have only `CAP_NET_BIND_SERVICE` and
   `NoNewPrivileges`; binding a socket to an interface needs no capability
   (Linux 5.7+, all supported systems have 5.14+).
