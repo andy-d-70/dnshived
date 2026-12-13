@@ -126,7 +126,10 @@ fi
 if [ "$1" = "configure" ]; then
     rm -f /run/dnshived-relay/*.track
     if [ -d /run/systemd/system ]; then
-        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        # Stopped on its own: "disable --now" does nothing for a unit whose file is already gone.
+        systemctl stop dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl disable dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl unmask --runtime dnshived-dhcp-relay.service >/dev/null 2>&1 || :
         rm -f /etc/systemd/system/multi-user.target.wants/dnshived-relay.service
         systemctl daemon-reload >/dev/null 2>&1 || :
         [ ! -e /run/dnshived-rename/enabled ] || systemctl enable dnshived-dhcp-relay.service >/dev/null 2>&1 || :
