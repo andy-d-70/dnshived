@@ -202,6 +202,7 @@ func main() {
 	mux.HandleFunc("POST /probes/unpin", requirePermission(store, webauth.PermEditConfig, handleProbeUnpin(*cfgPath, ref)))
 	mux.HandleFunc("/topology", requirePermission(store, webauth.PermViewStatus, handleTopology(ref)))
 	mux.HandleFunc("/daemons", requirePermission(store, webauth.PermViewStatus, handleDaemons(ref)))
+	mux.HandleFunc("GET /stats", requirePermission(store, webauth.PermViewStatus, handleStats(ref)))
 	mux.HandleFunc("/daemons/{node}/{unit}/restart/confirm", requirePermission(store, webauth.PermEditConfig, handleDaemonRestartConfirm(ref)))
 	mux.HandleFunc("POST /daemons/{node}/{unit}/restart", requirePermission(store, webauth.PermEditConfig, handleDaemonRestart(ref)))
 	mux.HandleFunc("/logs", requirePermission(store, webauth.PermViewStatus, handleLogs(ref)))

@@ -954,6 +954,7 @@ func logsTabs(active string) string {
 		{"/logs", "General"},
 		{"/logs#tab-audit", "Audit"},
 		{"/daemons", "Daemons"},
+		{"/stats", "Statistics"},
 		{"/logs#daemons", "Daemon logs"},
 	}, active)
 }

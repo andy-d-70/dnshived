@@ -338,6 +338,7 @@ type resolvedACL struct {
 	// forwardCap bounds the VLAN's queries waiting at the resolver; forwards counts them.
 	forwardCap int64
 	forwards   *atomic.Int64
+	counters   *vlanCounters
 }
 
 // qtypeNames maps the ACLConfig-facing type names an operator writes in
@@ -806,6 +807,13 @@ type cacheStatsSnapshot struct {
 	RateLimited   uint64  `json:"rate_limited"`
 	ForwardLimit  uint64  `json:"forward_limited"`
 	IfaceWaiting  uint64  `json:"vlan_waiting_limited"`
+	LocalAnswered uint64  `json:"local_answered"`
+	Forwarded     uint64  `json:"forwarded"`
+	UpstreamFails uint64  `json:"upstream_errors"`
+	ACLDenied     uint64  `json:"acl_denied"`
+
+	Servers []upstreamStat      `json:"servers"`
+	VLANs   map[string]vlanStat `json:"vlans"`
 	// Upstreams is the list in use. The daemon stops dnsmasq only once the relay reports it forwards itself.
 	Upstreams *[]string `json:"upstreams,omitempty"`
 	UpdatedAt string    `json:"updated_at"`
@@ -832,6 +840,12 @@ func buildCacheStatsSnapshot() cacheStatsSnapshot {
 		RateLimited:   rateLimitedTotal.Load(),
 		ForwardLimit:  forwardLimitedTotal.Load(),
 		IfaceWaiting:  ifaceWaitingTotal.Load(),
+		LocalAnswered: localAnsweredTotal.Load(),
+		Forwarded:     forwardedTotal.Load(),
+		UpstreamFails: upstreamErrors.Load(),
+		ACLDenied:     aclDeniedTotal.Load(),
+		Servers:       upstreamSnapshot(),
+		VLANs:         vlanSnapshot(),
 		Upstreams:     appliedUpstreams.Load(),
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
@@ -1033,6 +1047,8 @@ type upstreamPool struct {
 	mu      sync.RWMutex
 	cancel  context.CancelFunc
 
+	queries, failures, answeredMicros atomic.Uint64
+
 	silent    atomic.Int32 // timeouts since the last reply
 	lastProbe atomic.Int64
 }
@@ -1114,7 +1130,9 @@ func (p *upstreamPool) query(modified []byte, timeout time.Duration) ([]byte, ui
 		return nil, 0, fmt.Errorf("no healthy upstream socket")
 	}
 
+	start := time.Now()
 	resp, id, err := healthy[int(randomUint16())%len(healthy)].query(modified, timeout)
+	p.count(time.Since(start), err)
 	switch {
 	case err == nil:
 		p.silent.Store(0)
@@ -2220,6 +2238,7 @@ func udpReadLoopForSocket(sock *addrSocket) {
 		if !isAllowed(remoteAddr.IP, info.acl.rateLimit, info.acl.rateBurst, info.acl.rateLimitScope) {
 			droppedTotal.Add(1)
 			rateLimitedTotal.Add(1)
+			countersFor(info.name).rateLimited.Add(1)
 			logThrottled("rate_limit:"+info.name, "[RATELIMIT] dropped UDP query from %s on %s: rate limit exceeded (%d/s burst %d, scope=%s)",
 				remoteAddr.IP, info.name, info.acl.rateLimit, info.acl.rateBurst, info.acl.rateLimitScope)
 			continue
@@ -2227,11 +2246,13 @@ func udpReadLoopForSocket(sock *addrSocket) {
 		if !ifaceAllowed(sock.ifIndex, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst) {
 			droppedTotal.Add(1)
 			rateLimitedTotal.Add(1)
+			countersFor(info.name).rateLimited.Add(1)
 			logThrottled("iface_rate_limit:"+info.name, "[RATELIMIT] dropped UDP query on %s: interface aggregate rate limit exceeded (%d/s burst %d)",
 				info.name, info.acl.interfaceRateLimit, info.acl.interfaceRateBurst)
 			continue
 		}
 		queriesTotal.Add(1)
+		countersFor(info.name).queries.Add(1)
 
 		packet := getPacketBuffer()
 		packet = packet[:n]
@@ -2354,6 +2375,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 	if !ok {
 		droppedTotal.Add(1)
 		ifaceWaitingTotal.Add(1)
+		acl.counters.waitingLimited.Add(1)
 		logThrottled("iface_waiting:"+client.IP.Mask(net.CIDRMask(24, 32)).String(), "[RATELIMIT] dropped query from %s: its VLAN already has %d queries waiting at the resolver", client.IP, acl.forwardCap)
 		return
 	}
@@ -2602,6 +2624,13 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		}
 		qname, qtype, qclass, _ := parseQuestion(query)
 		rawQName, _ := parseRawQName(query)
+		queriesTotal.Add(1)
+		if acl != nil && acl.counters != nil {
+			acl.counters.queries.Add(1)
+		}
+		if ra, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
+			logQuery("tcp", qname, qtype, ra.IP)
+		}
 
 		if aclDenies(acl, qname, qtype) {
 			aclDeniedTotal.Add(1)

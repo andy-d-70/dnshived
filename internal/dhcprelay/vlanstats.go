@@ -3,7 +3,13 @@
 
 package dhcprelay
 
-import "sync/atomic"
+import (
+	"context"
+	"sync/atomic"
+	"time"
+
+	"dnshived/internal/dhcpserver"
+)
 
 type dropReason int
 
@@ -65,6 +71,8 @@ type VLANSnapshot struct {
 	Watch             *WatchSnapshot   `json:"watch,omitempty"`
 	Flood             *FloodSnapshot   `json:"flood,omitempty"`
 	Shadow            *ShadowSnapshot  `json:"shadow,omitempty"`
+	// Server is what the relay's own DHCP server did for this VLAN's scope, when it answers it.
+	Server *dhcpserver.ScopeStats `json:"server,omitempty"`
 }
 
 func (s *vlanStats) snapshot() VLANSnapshot {
@@ -82,8 +90,17 @@ func (s *vlanStats) snapshot() VLANSnapshot {
 	return snap
 }
 
+// statsWait bounds how long the status waits for the DHCP server.
+const statsWait = 500 * time.Millisecond
+
 // VLANSnapshots returns every client interface's counters, keyed by interface name.
 func (r *Relay) VLANSnapshots() map[string]VLANSnapshot {
+	var scopes map[string]dhcpserver.ScopeStats
+	if ls := r.local.Load(); ls != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), statsWait)
+		defer cancel()
+		scopes, _ = ls.run.srv.ScopeStats(ctx) // a busy or stopped server leaves them out
+	}
 	r.cifMu.Lock()
 	defer r.cifMu.Unlock()
 	out := make(map[string]VLANSnapshot, len(r.clientIfaces))
@@ -96,6 +113,9 @@ func (r *Relay) VLANSnapshots() map[string]VLANSnapshot {
 			snap.Flood = ci.flood.snapshot()
 		}
 		snap.Shadow = ci.shadow.snapshot()
+		if st, ok := scopes[ci.scope]; ok {
+			snap.Server = &st
+		}
 		out[ci.name] = snap
 	}
 	return out

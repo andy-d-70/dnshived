@@ -23,6 +23,19 @@ type dnsRelayStatsResponse struct {
 	Misses        uint64  `json:"misses,omitempty"`
 	HitRatePct    float64 `json:"hit_rate_pct,omitempty"`
 	UpdatedAt     string  `json:"updated_at,omitempty"`
+
+	Queries       uint64 `json:"queries,omitempty"`
+	Dropped       uint64 `json:"dropped,omitempty"`
+	RateLimited   uint64 `json:"rate_limited,omitempty"`
+	ForwardLimit  uint64 `json:"forward_limited,omitempty"`
+	IfaceWaiting  uint64 `json:"vlan_waiting_limited,omitempty"`
+	LocalAnswered uint64 `json:"local_answered,omitempty"`
+	Forwarded     uint64 `json:"forwarded,omitempty"`
+	UpstreamFails uint64 `json:"upstream_errors,omitempty"`
+	ACLDenied     uint64 `json:"acl_denied,omitempty"`
+	// Servers and VLANs are handed on as the relay wrote them.
+	Servers json.RawMessage `json:"servers,omitempty"`
+	VLANs   json.RawMessage `json:"vlans,omitempty"`
 }
 
 // readDNSRelayStats reads path (written by cmd/dnshived-dnsrelay's own
@@ -46,5 +59,19 @@ func readDNSRelayStats(path string) dnsRelayStatsResponse {
 func dnsRelayStatsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, readDNSRelayStats(agent.DNSRelayStatsPath))
+	}
+}
+
+// dhcpStatsHandler hands on what the DHCP relay on this core counted, per VLAN and for its own server.
+func dhcpStatsHandler(relay interface {
+	Status() (json.RawMessage, error)
+}) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		raw, err := relay.Status()
+		if err != nil {
+			writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "no DHCP relay is running on this core"})
+			return
+		}
+		writeJSON(w, http.StatusOK, raw)
 	}
 }
