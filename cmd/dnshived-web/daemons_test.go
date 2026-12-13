@@ -102,7 +102,7 @@ func TestDaemonClass_DhcpRelayZeroEligibleIsDimNotCrit(t *testing.T) {
 }
 
 func TestDaemonClass_RealRelayUnitZeroEligibleIsDimNotCrit(t *testing.T) {
-	text, class := daemonClass(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "inactive", TotalCount: 0})
+	text, class := daemonClass(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "inactive", TotalCount: 0})
 	if class != "dim" {
 		t.Errorf("class = %q, want dim when zero scopes are relay-eligible, not crit", class)
 	}
@@ -112,7 +112,7 @@ func TestDaemonClass_RealRelayUnitZeroEligibleIsDimNotCrit(t *testing.T) {
 }
 
 func TestDaemonClass_RealRelayUnitActiveStaysOKEvenWithZeroEligible(t *testing.T) {
-	text, class := daemonClass(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 0})
+	text, class := daemonClass(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 0})
 	if class != "ok" {
 		t.Errorf("class = %q, want ok for a genuinely active unit regardless of TotalCount", class)
 	}
@@ -122,7 +122,7 @@ func TestDaemonClass_RealRelayUnitActiveStaysOKEvenWithZeroEligible(t *testing.T
 }
 
 func TestDaemonClass_RealRelayUnitActiveWithNonzeroEligibleStaysOK(t *testing.T) {
-	text, class := daemonClass(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 1})
+	text, class := daemonClass(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 1})
 	if class != "ok" {
 		t.Errorf("class = %q, want ok — a real unit's TotalCount is an eligibility signal, never an N/M display driver", class)
 	}
@@ -136,7 +136,7 @@ func TestIsRelayClientEntry(t *testing.T) {
 		"dhcp-relay: central-test-1 (ens19.200)": true,
 		"dhcp-relay: ens19.201":                  true,
 		"dhcp-relay":                             false, // the aggregate row
-		"dnshived-relay.service":                 false, // the real unit
+		"dnshived-dhcp-relay.service":            false, // the real unit
 	}
 	for unit, want := range cases {
 		if got := isRelayClientEntry(unit); got != want {
@@ -318,13 +318,13 @@ func TestRestartLabel(t *testing.T) {
 		{"dnshived-keepalived-mgmt.service", false, false, "Restart"},
 		{"dnshived-helper.service", false, false, "Restart"},
 		{"dnshived-web.service", false, false, "Restart"},
-		{"dnshived-relay.service", false, false, "Restart"},
+		{"dnshived-dhcp-relay.service", false, false, "Restart"},
 		{"dnshived-dnsrelay.service", false, false, "Restart"},
-		{"dnshived-relay.service", true, false, ""},    // not-found — e.g. never constructed yet
-		{"dnshived-relay.service", false, true, ""},    // wrong kind of unit for a probe host
-		{"dnshived-dnsrelay.service", false, true, ""}, // wrong kind of unit for a probe host
-		{"dnshived-helper.service", false, true, ""},   // wrong kind of unit for a probe host
-		{"dnsmasq", false, false, ""},                  // the aggregate row itself — no @, never restartable via this endpoint
+		{"dnshived-dhcp-relay.service", true, false, ""}, // not-found — e.g. never constructed yet
+		{"dnshived-dhcp-relay.service", false, true, ""}, // wrong kind of unit for a probe host
+		{"dnshived-dnsrelay.service", false, true, ""},   // wrong kind of unit for a probe host
+		{"dnshived-helper.service", false, true, ""},     // wrong kind of unit for a probe host
+		{"dnsmasq", false, false, ""},                    // the aggregate row itself — no @, never restartable via this endpoint
 		{"dnshived-dnsmasq@office.service", false, false, "Restart"},
 		{"dnshived-dnsmasq@office.service", false, true, ""},  // probe hosts never run scope dnsmasq units
 		{"dnshived-keepalived-mgmt.service", true, false, ""}, // not-found — e.g. arbiter, unit never even shipped there

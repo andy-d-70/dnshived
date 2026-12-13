@@ -234,7 +234,7 @@ var coreDaemonLogUnits = []daemonLogUnit{
 	{"dnshived-helper", "dnshived-helper.service"},
 	{"keepalived (mgmt VIP)", "dnshived-keepalived-mgmt.service"},
 	{"keepalived (scopes)", "dnshived-keepalived.service"},
-	{"dnshived-relay", "dnshived-relay.service"},
+	{"dnshived-dhcp-relay", "dnshived-dhcp-relay.service"},
 	{"dnshived-dnsrelay", "dnshived-dnsrelay.service"},
 }
 

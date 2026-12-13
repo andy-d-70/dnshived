@@ -19,7 +19,7 @@ func TestGetJournalTail_RejectsUnlistedUnit(t *testing.T) {
 func TestGetJournalTail_AllowedUnitsMatchTheHelperSFixedSet(t *testing.T) {
 	want := []string{
 		"dnshived.service", "dnshived-web.service", "dnshived-helper.service",
-		"dnshived-relay.service", "dnshived-dnsrelay.service",
+		"dnshived-dhcp-relay.service", "dnshived-dnsrelay.service",
 		"dnshived-keepalived.service", "dnshived-keepalived-mgmt.service",
 	}
 	if len(AllowedJournalUnits) != len(want) {

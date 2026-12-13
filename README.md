@@ -77,7 +77,7 @@ webhook, with quiet schedules and a log of every message sent.
 ```
 dnshived           controller daemon (unprivileged with helper)
 dnshived-helper    privileged helper (root, Unix socket)
-dnshived-relay     DHCP relay (to one shared dnsmasq pair per node)
+dnshived-dhcp-relay     DHCP relay (to one shared dnsmasq pair per node)
 dnshived-dnsrelay  DNS relay (active-active, separate module)
 dnshived-probe     external DHCP/DNS validation host
 dnshived-web       operator web UI (TLS by default, + dnshived-web-helper)

@@ -35,10 +35,10 @@ func main() {
 	gateSocket := flag.String("gate-socket", "/run/dnshived-relay/relay-gate.sock", "control socket for the authority gate")
 	runtimeDir := flag.String("runtime-dir", "/run/dnshived-relay", "directory for the per-scope track files")
 	showStatus := flag.Bool("status", false, "print the running relay's status (gate socket) and exit")
-	cliguard.Parse("dnshived-relay", false)
+	cliguard.Parse("dnshived-dhcp-relay", false)
 
 	if *showVersion {
-		fmt.Println("dnshived-relay", version)
+		fmt.Println("dnshived-dhcp-relay", version)
 		os.Exit(0)
 	}
 
@@ -46,13 +46,13 @@ func main() {
 	if *showStatus {
 		role = cliguard.RootTool
 	}
-	cliguard.CheckUser("dnshived-relay", role, "dnshived-relay")
+	cliguard.CheckUser("dnshived-dhcp-relay", role, "dnshived-relay")
 	// Signals are caught from the start: the daemon reloads a freshly started relay at once, and a SIGHUP before
 	// the handler existed ended the process (systemd counts that as a clean exit and does not restart it).
 	sig := make(chan os.Signal, 1)
 	if role == cliguard.Daemon {
 		if err := instlock.Hold(*runtimeDir + "/relay.lock"); err != nil {
-			cliguard.Exit("dnshived-relay", err)
+			cliguard.Exit("dnshived-dhcp-relay", err)
 		}
 		signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
 	}

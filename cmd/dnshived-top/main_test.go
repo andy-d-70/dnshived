@@ -701,7 +701,7 @@ func TestDaemonCell_DhcpRelayZeroEligibleIsDimNotRed(t *testing.T) {
 // TestDaemonCell_RealRelayUnitZeroEligibleIsDimNotRed mirrors
 // cmd/dnshived-web's identical test.
 func TestDaemonCell_RealRelayUnitZeroEligibleIsDimNotRed(t *testing.T) {
-	text, color := daemonCell(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "inactive", TotalCount: 0})
+	text, color := daemonCell(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "inactive", TotalCount: 0})
 	if color != cDim {
 		t.Errorf("color = %q, want cDim when zero scopes are relay-eligible, not cRed", color)
 	}
@@ -711,7 +711,7 @@ func TestDaemonCell_RealRelayUnitZeroEligibleIsDimNotRed(t *testing.T) {
 }
 
 func TestDaemonCell_RealRelayUnitActiveStaysGreenEvenWithZeroEligible(t *testing.T) {
-	text, color := daemonCell(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 0})
+	text, color := daemonCell(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 0})
 	if color != cGreen {
 		t.Errorf("color = %q, want cGreen for a genuinely active unit regardless of TotalCount", color)
 	}
@@ -723,7 +723,7 @@ func TestDaemonCell_RealRelayUnitActiveStaysGreenEvenWithZeroEligible(t *testing
 // TestDaemonCell_RealRelayUnitActiveWithNonzeroEligibleStaysGreen mirrors
 // cmd/dnshived-web's identical test.
 func TestDaemonCell_RealRelayUnitActiveWithNonzeroEligibleStaysGreen(t *testing.T) {
-	text, color := daemonCell(daemonStatus{Unit: "dnshived-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 1})
+	text, color := daemonCell(daemonStatus{Unit: "dnshived-dhcp-relay.service", LoadState: "loaded", ActiveState: "active", TotalCount: 1})
 	if color != cGreen {
 		t.Errorf("color = %q, want cGreen — a real unit's TotalCount is an eligibility signal, never an N/M display driver", color)
 	}
@@ -738,7 +738,7 @@ func TestIsRelayClientEntry(t *testing.T) {
 		"dhcp-relay: central-test-1 (ens19.200)": true,
 		"dhcp-relay: ens19.201":                  true,
 		"dhcp-relay":                             false,
-		"dnshived-relay.service":                 false,
+		"dnshived-dhcp-relay.service":            false,
 	}
 	for unit, want := range cases {
 		if got := isRelayClientEntry(unit); got != want {

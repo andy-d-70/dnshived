@@ -260,7 +260,7 @@ func TestRetainClosesScopesRemovedFromConfig(t *testing.T) {
 
 // The gate stays closed without the clock state, so the service sandbox must leave adjtimex callable.
 func TestRelayUnitAllowsClockRead(t *testing.T) {
-	data, err := os.ReadFile("../../packaging/systemd/dnshived-relay.service")
+	data, err := os.ReadFile("../../packaging/systemd/dnshived-dhcp-relay.service")
 	if err != nil {
 		t.Fatal(err)
 	}

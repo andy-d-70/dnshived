@@ -5,6 +5,12 @@ set -e
 # does not know unit names from older package versions.
 #DEBHELPER#
 
+# Going back to a release from before the unit was renamed: it does not know this one, which holds the DHCP sockets.
+if [ "$1" = "upgrade" ] && [ -d /run/systemd/system ] && dpkg --compare-versions "$2" lt "0.9.8.12~dev-21"; then
+    systemctl disable --now dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+    rm -f /etc/systemd/system/multi-user.target.wants/dnshived-dhcp-relay.service
+fi
+
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then
     if [ -d /run/systemd/system ]; then
         # Stop per-scope dnshived-keepalived@*.service units left by old

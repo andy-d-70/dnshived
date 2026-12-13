@@ -274,7 +274,7 @@ func TestGetJournalTail_RejectsUnlistedUnit(t *testing.T) {
 func TestGetJournalTail_AllowsRealUnits(t *testing.T) {
 	for _, u := range []string{
 		"dnshived.service", "dnshived-web.service", "dnshived-helper.service",
-		"dnshived-relay.service", "dnshived-dnsrelay.service",
+		"dnshived-dhcp-relay.service", "dnshived-dnsrelay.service",
 		"dnshived-keepalived.service", "dnshived-keepalived-mgmt.service",
 	} {
 		if !allowedJournalUnits[u] {
@@ -406,8 +406,8 @@ func TestHasIPv4(t *testing.T) {
 
 func TestExeReplaced(t *testing.T) {
 	for target, want := range map[string]bool{
-		"/usr/local/bin/dnshived-relay":           false,
-		"/usr/local/bin/dnshived-relay (deleted)": true,
+		"/usr/local/bin/dnshived-dhcp-relay":           false,
+		"/usr/local/bin/dnshived-dhcp-relay (deleted)": true,
 		"": false,
 	} {
 		if got := exeReplaced(target); got != want {

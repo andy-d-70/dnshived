@@ -140,7 +140,7 @@ whether or not it holds the VIP; VRRP only controls unicast delivery to
 an address. Reproduced in a lab: two servers, one VIP, two offers.
 
 Exclusivity therefore comes from one gate per scope on every node that
-must not answer. The gate is inside `dnshived-relay`: it refuses to
+must not answer. The gate is inside `dnshived-dhcp-relay`: it refuses to
 forward on the scope's VLAN until the relay has been authorized for that
 scope with a current witness token, and it closes again on revoke or
 when the authorization's deadline passes.
@@ -154,7 +154,7 @@ when the authorization's deadline passes.
   socket, with no firewall rule involved.
 - dnsmasq's own `dhcp-relay=` was evaluated first and rejected: relay
   and server cannot share a host (both need port 67, and replies to a
-  local `giaddr` are not relayed back out). `dnshived-relay` is a
+  local `giaddr` are not relayed back out). `dnshived-dhcp-relay` is a
   separate, purpose-built relay.
 
 DNS needs no gate: a duplicate or stale DNS answer is not a safety

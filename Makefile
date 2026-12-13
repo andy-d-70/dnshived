@@ -24,7 +24,7 @@ build:
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-web-helper ./cmd/dnshived-web-helper
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe ./cmd/dnshived-probe
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe-helper ./cmd/dnshived-probe-helper
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-relay ./cmd/dnshived-relay
+	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-relay ./cmd/dnshived-dhcp-relay
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-lease-hook ./cmd/dnshived-dhcp-lease-hook
 	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-preflight ./cmd/dnshived-preflight
 

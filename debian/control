@@ -29,7 +29,7 @@ Description: Clustered DNS/DHCP reliability appliance
  web UI (dnshived-web), the interactive console (dnshived-top), a
  Nagios-compatible monitor (dnshived-status), the invariant validation
  framework (dnshived-validate), a DHCP dual-active detector
- (dnshived-dhcp-probe), a BOOTP/DHCP relay agent (dnshived-relay), a DNS
+ (dnshived-dhcp-probe), a BOOTP/DHCP relay agent (dnshived-dhcp-relay), a DNS
  relay (dnshived-dnsrelay), and the probe host itself (dnshived-probe +
  its privileged companion dnshived-probe-helper) — none of the
  non-always-on units start by default, all are opt-in/config-driven.

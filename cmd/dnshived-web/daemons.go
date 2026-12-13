@@ -74,7 +74,7 @@ func restartLabel(unit string, notFound bool, isProbeHost bool) string {
 	switch {
 	case unit == "dnshived.service", unit == "dnshived-keepalived-mgmt.service",
 		unit == "dnshived-helper.service", unit == "dnshived-web.service",
-		unit == "dnshived-relay.service", unit == "dnshived-dnsrelay.service":
+		unit == "dnshived-dhcp-relay.service", unit == "dnshived-dnsrelay.service":
 		return "Restart"
 	case unit == "dnshived-keepalived.service":
 		return "Reload"
@@ -118,7 +118,7 @@ func daemonClass(d daemonStatus) (text, class string) {
 	if d.LoadState == "not-found" {
 		return "not installed", "dim"
 	}
-	if d.TotalCount == 0 && d.ActiveState != "active" && (d.Unit == "dhcp-relay" || d.Unit == "dnshived-relay.service" || d.Unit == "dnshived-dnsrelay.service") {
+	if d.TotalCount == 0 && d.ActiveState != "active" && (d.Unit == "dhcp-relay" || d.Unit == "dnshived-dhcp-relay.service" || d.Unit == "dnshived-relay.service" || d.Unit == "dnshived-dnsrelay.service") {
 		return "no scope eligible yet", "dim"
 	}
 	if d.TotalCount > 0 && (d.Unit == "dnsmasq" || d.Unit == "dhcp-relay") {
