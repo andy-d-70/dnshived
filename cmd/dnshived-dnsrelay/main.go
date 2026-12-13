@@ -103,6 +103,8 @@ type Config struct {
 	// FeedSocket is the unix socket the daemon publishes the table and its changes on. While a table arrives through
 	// it, TableFile is not read; the file is only the copy to start from.
 	FeedSocket string `json:"feed_socket,omitempty"`
+
+	ifaceRateDefault bool // no interface_rate_limit configured: it follows the subnet's size
 }
 
 // ACLConfig is one interface's policy override.
@@ -332,6 +334,10 @@ type resolvedACL struct {
 	allowedDomains     []string
 	deniedDomains      []string
 	rewrites           []resolvedRewriteRule
+
+	// forwardCap bounds the VLAN's queries waiting at the resolver; forwards counts them.
+	forwardCap int64
+	forwards   *atomic.Int64
 }
 
 // qtypeNames maps the ACLConfig-facing type names an operator writes in
@@ -799,6 +805,7 @@ type cacheStatsSnapshot struct {
 	Dropped       uint64  `json:"dropped"`
 	RateLimited   uint64  `json:"rate_limited"`
 	ForwardLimit  uint64  `json:"forward_limited"`
+	IfaceWaiting  uint64  `json:"vlan_waiting_limited"`
 	// Upstreams is the list in use. The daemon stops dnsmasq only once the relay reports it forwards itself.
 	Upstreams *[]string `json:"upstreams,omitempty"`
 	UpdatedAt string    `json:"updated_at"`
@@ -824,6 +831,7 @@ func buildCacheStatsSnapshot() cacheStatsSnapshot {
 		Dropped:       droppedTotal.Load(),
 		RateLimited:   rateLimitedTotal.Load(),
 		ForwardLimit:  forwardLimitedTotal.Load(),
+		IfaceWaiting:  ifaceWaitingTotal.Load(),
 		Upstreams:     appliedUpstreams.Load(),
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
@@ -1956,6 +1964,7 @@ func buildIfaceInfo(name string, snap *netsnap.Snapshot) (int, *ifaceInfo, error
 	if err != nil {
 		return 0, nil, fmt.Errorf("interface %q ACL: %w", name, err)
 	}
+	scaleLimits(acl, name, subnet)
 	return iface.Index, &ifaceInfo{name: name, subnet: subnet, acl: acl}, nil
 }
 
@@ -2121,6 +2130,8 @@ func sendUDPReply(conn *net.UDPConn, client *net.UDPAddr, resp []byte) {
 }
 
 func conf() *Config { return cfgPtr.Load() }
+
+var ifaceWaitingTotal atomic.Uint64
 
 var reverseNets atomic.Pointer[[]netip.Prefix]
 
@@ -2339,11 +2350,20 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			client.IP, conf().ForwardRateLimit, conf().ForwardRateBurst)
 		return
 	}
-	release, ok := acquireForward(client.IP)
+	releaseIface, ok := acquireIfaceForward(acl)
 	if !ok {
+		droppedTotal.Add(1)
+		ifaceWaitingTotal.Add(1)
+		logThrottled("iface_waiting:"+client.IP.Mask(net.CIDRMask(24, 32)).String(), "[RATELIMIT] dropped query from %s: its VLAN already has %d queries waiting at the resolver", client.IP, acl.forwardCap)
+		return
+	}
+	releaseClient, ok := acquireForward(client.IP)
+	if !ok {
+		releaseIface()
 		droppedTotal.Add(1)
 		return
 	}
+	release := func() { releaseClient(); releaseIface() }
 	// The wait for the resolver must not hold a worker: local and cached answers would queue behind it.
 	f := udpForward{conn: conn, packet: bytes.Clone(packet), client: client, decision: decision, key: cacheKey,
 		qname: qname, forwardQName: forwardQName, forwardQNameLower: forwardQNameLower, qtype: qtype, qclass: qclass, held: held}
@@ -2962,7 +2982,8 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.RateBurst <= 0 {
 		c.RateBurst = c.RateLimit * 2
 	}
-	if c.InterfaceRateLimit <= 0 {
+	c.ifaceRateDefault = c.InterfaceRateLimit <= 0
+	if c.ifaceRateDefault {
 		c.InterfaceRateLimit = c.RateLimit * 10
 	}
 	if c.InterfaceRateBurst <= 0 {

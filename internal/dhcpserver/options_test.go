@@ -58,3 +58,18 @@ func TestConditionalOptions(t *testing.T) {
 		t.Error("the router is missing for an unknown client")
 	}
 }
+
+func TestOfferHoldShortensUnderAFlood(t *testing.T) {
+	e, _ := newTestEngine(t, nil)
+	sc := e.byName["office"]
+	if got := e.holdFor(sc); got != DefaultOfferHold {
+		t.Fatalf("calm: %v", got)
+	}
+	size := int(sc.end - sc.start + 1)
+	for i := range max(16, size/2) + 1 {
+		sc.offers[sc.start+uint32(i)] = offer{key: "x"}
+	}
+	if got := e.holdFor(sc); got != crowdedOfferHold {
+		t.Fatalf("flooded: %v", got)
+	}
+}

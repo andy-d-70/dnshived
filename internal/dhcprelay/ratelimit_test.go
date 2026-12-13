@@ -317,3 +317,21 @@ func TestFloodAndJunkDoNotUseUpTheVLANAllowance(t *testing.T) {
 		t.Errorf("forwarded %d, want the flooder's burst of 3 and the quiet client's one", got)
 	}
 }
+
+func TestVLANLimitsFollowThePool(t *testing.T) {
+	for _, tc := range []struct {
+		pool, ifRate, clusterRate, rate, burst int
+	}{
+		{0, 0, 0, 100, 200},
+		{14, 0, 0, 100, 200},
+		{500, 0, 0, 250, 1000},
+		{65000, 0, 0, 5000, 20000},
+		{65000, 7, 0, 7, 14},
+		{65000, 0, 40, 40, 80},
+	} {
+		rate, burst := vlanLimits(ClientInterfaceConfig{PoolSize: tc.pool, RateLimit: tc.ifRate}, Config{RateLimit: tc.clusterRate})
+		if rate != tc.rate || burst != tc.burst {
+			t.Errorf("%+v: got %d/%d", tc, rate, burst)
+		}
+	}
+}

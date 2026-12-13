@@ -317,9 +317,20 @@ func (e *Engine) discover(sc *scope, p *Packet, now time.Time) Result {
 	if prev, ok := sc.offerByKey[key]; ok && prev != ip {
 		delete(sc.offers, prev)
 	}
-	sc.offers[ip] = offer{key: key, until: now.Add(e.OfferHold).UnixMilli()}
+	sc.offers[ip] = offer{key: key, until: now.Add(e.holdFor(sc)).UnixMilli()}
 	sc.offerByKey[key] = ip
 	return e.build(sc, p, Offer, ip, sc.leaseSecs(p), "offer")
+}
+
+// crowdedOfferHold is how long an offer is kept while half the pool is held by offers nobody has taken: a flood of
+// made-up clients then blocks addresses only briefly, while a real client asks within a second or two.
+const crowdedOfferHold = 5 * time.Second
+
+func (e *Engine) holdFor(sc *scope) time.Duration {
+	if len(sc.offers) > max(16, int(sc.end-sc.start+1)/2) {
+		return min(e.OfferHold, crowdedOfferHold)
+	}
+	return e.OfferHold
 }
 
 func (e *Engine) pick(sc *scope, p *Packet, key string, now time.Time) (uint32, string) {

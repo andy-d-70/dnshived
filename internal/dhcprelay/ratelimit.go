@@ -162,3 +162,23 @@ func (cl *clientLimiter) evictIdle(now time.Time) {
 		}
 	}
 }
+
+// Where no rate is configured, a VLAN's limit follows its pool, never below the fixed default: a large VLAN booting
+// at once must get through, and every client needs two messages.
+const (
+	maxPoolRate  = 5000
+	maxPoolBurst = 20000
+)
+
+// vlanLimits are one client interface's requests per second and burst.
+func vlanLimits(ci ClientInterfaceConfig, cfg Config) (rate, burst int) {
+	rate = resolveRateLimit(ci.RateLimit, cfg.RateLimit)
+	burst = resolveRateBurst(ci.RateBurst, cfg.RateBurst, rate)
+	if ci.RateLimit <= 0 && cfg.RateLimit <= 0 {
+		rate = min(max(ci.PoolSize/2, defaultRateLimit), maxPoolRate)
+		if ci.RateBurst <= 0 && cfg.RateBurst <= 0 {
+			burst = min(max(ci.PoolSize*2, defaultRateBurst), maxPoolBurst)
+		}
+	}
+	return rate, burst
+}

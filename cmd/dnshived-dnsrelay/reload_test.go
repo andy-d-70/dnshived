@@ -60,7 +60,9 @@ func jsonKeys() []string {
 	var keys []string
 	rt := reflect.TypeOf(Config{})
 	for i := 0; i < rt.NumField(); i++ {
-		keys = append(keys, strings.Split(rt.Field(i).Tag.Get("json"), ",")[0])
+		if rt.Field(i).IsExported() {
+			keys = append(keys, strings.Split(rt.Field(i).Tag.Get("json"), ",")[0])
+		}
 	}
 	return keys
 }
