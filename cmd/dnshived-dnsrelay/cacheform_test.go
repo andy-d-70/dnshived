@@ -94,7 +94,7 @@ func TestReadQuery(t *testing.T) {
 	if o := readQuery(testMsg(0x0100, "a.test", 1)); o.noCache || o.edns || o.udpSize != plainUDPSize {
 		t.Fatalf("plain: %+v", o)
 	}
-	if o := readQuery(opt(0x8000, nil)); o.noCache || !o.edns || !o.do || o.udpSize != 4096 {
+	if o := readQuery(opt(0x8000, nil)); o.noCache || !o.edns || !o.do || o.udpSize != maxUDPAnswer {
 		t.Fatalf("edns with DO: %+v", o)
 	}
 	if o := readQuery(opt(0, []byte{0, 10, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8})); o.noCache {

@@ -45,7 +45,7 @@ func readQuery(q []byte) queryOpts {
 	}
 	o.edns, o.do = true, rr[7]&0x80 != 0
 	if size := int(binary.BigEndian.Uint16(rr[3:5])); size > plainUDPSize {
-		o.udpSize = size
+		o.udpSize = min(size, maxUDPAnswer)
 	}
 	data := rr[11:]
 	if len(data) != int(binary.BigEndian.Uint16(rr[9:11])) {

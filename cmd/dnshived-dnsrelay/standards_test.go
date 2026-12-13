@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"net"
 	"sync/atomic"
@@ -176,4 +177,75 @@ func TestTCPAnswersAMalformedQueryAndStaysOpen(t *testing.T) {
 	}
 	c.Close()
 	<-done
+}
+
+func optRecord(q []byte, size uint16, version byte) []byte {
+	q = append(q, 0, 0, typeOPT, byte(size>>8), byte(size), 0, version, 0, 0, 0, 0)
+	q[11]++
+	return q
+}
+
+func TestAdditionalProblem(t *testing.T) {
+	q := func() []byte { return testQuery(1, "cam") }
+	if additionalProblem(q()) != nil || additionalProblem(optRecord(q(), 4096, 0)) != nil {
+		t.Fatal("a plain query was refused")
+	}
+	two := additionalProblem(optRecord(optRecord(q(), 1232, 0), 1232, 0))
+	if two == nil || two[3]&0x0f != rcodeFormErr {
+		t.Errorf("two OPT records: %x", two)
+	}
+	ver := additionalProblem(optRecord(q(), 1232, 1))
+	if ver == nil || ver[3]&0x0f != 0 || ver[11] != 1 || ver[len(ver)-6] != extendedBadVers {
+		t.Errorf("EDNS version 1: %x", ver)
+	}
+	answers := q()
+	answers[7] = 1
+	cut := optRecord(q(), 1232, 0)
+	for name, msg := range map[string][]byte{"answers in a query": answers, "cut record": cut[:len(cut)-3]} {
+		if r := additionalProblem(msg); r == nil || r[3]&0x0f != rcodeFormErr {
+			t.Errorf("%s: %x", name, r)
+		}
+	}
+}
+
+func TestAnswerLargerThanTheClientTakesIsTruncated(t *testing.T) {
+	t.Cleanup(flushFailures)
+	up := listenLocal(t, "127.0.0.1")
+	var asked atomic.Int32
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, from, err := up.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			q := bytes.Clone(buf[:n])
+			if o := readQueryLimit(q); o.edns {
+				end, _ := questionEndOffset(q)
+				asked.Store(int32(binary.BigEndian.Uint16(q[end+3:])))
+			}
+			q[2] |= 0x80
+			q[7] = 1
+			end, _ := questionEndOffset(q)
+			rr := append([]byte{0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 7, 208}, make([]byte, 2000)...)
+			_, _ = up.WriteToUDP(append(q[:end:end], rr...), from)
+		}
+	}()
+	usePool(t, up.LocalAddr().(*net.UDPAddr))
+	setCfg(t, func(c *Config) { c.Timeout = Duration(time.Second) })
+	srv, cli := listenLocal(t, "127.0.0.1"), listenLocal(t, "127.0.0.1")
+	from := cli.LocalAddr().(*net.UDPAddr)
+	buf := make([]byte, 4096)
+	for name, query := range map[string][]byte{"plain": testQuery(1, "big"), "edns 4096": optRecord(testQuery(2, "huge"), 4096, 0)} {
+		processUDPQuery(srv, query, from, nil)
+		_ = cli.SetReadDeadline(time.Now().Add(2 * time.Second))
+		n, err := cli.Read(buf)
+		forwardWG.Wait()
+		if err != nil || n > 512 || buf[2]&0x02 == 0 {
+			t.Errorf("%s: %d bytes, flags %x, %v", name, n, buf[2:4], err)
+		}
+	}
+	if got := asked.Load(); got != maxUDPAnswer {
+		t.Errorf("the resolver was asked for up to %d bytes", got)
+	}
 }
