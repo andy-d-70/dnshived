@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -1174,49 +1176,43 @@ func TestExampleConfig_ParsesAndRewriteRulesValidate(t *testing.T) {
 	}
 }
 
-func TestUpstreamClientQuery_CollisionAvoidsClobberingExistingPending(t *testing.T) {
-	// A real, silent listener — never replies, just absorbs bytes.
-	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
-	if err != nil {
-		t.Fatalf("ListenUDP: %v", err)
+func TestUpstreamLookup_OwnPortAndOnlyItsOwnReply(t *testing.T) {
+	up := listenLocal(t, "127.0.0.1")
+	var mu sync.Mutex
+	ports := map[int]bool{}
+	go func() {
+		buf := make([]byte, 512)
+		for {
+			n, from, err := up.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			ports[from.Port] = true
+			mu.Unlock()
+			q := append([]byte(nil), buf[:n]...)
+			q[2] |= 0x80
+			forged := [][]byte{bytes.Clone(q), bytes.Clone(q), bytes.Clone(q)[:8]}
+			forged[0][1]++     // another ID
+			forged[1][13] ^= 1 // another name
+			for _, f := range forged {
+				_, _ = up.WriteToUDP(f, from)
+			}
+			q[3] = 3
+			_, _ = up.WriteToUDP(q, from)
+		}
+	}()
+	p := usePool(t, up.LocalAddr().(*net.UDPAddr))
+	for i := range 50 {
+		resp, id, err := p.query(testQuery(uint16(i), "abc"), time.Second)
+		if err != nil || id != uint16(i) || resp[3] != 3 || resp[13] != 'a' {
+			t.Fatalf("lookup %d: %v %x", i, err, resp)
+		}
 	}
-	defer listener.Close()
-
-	uc, err := newUpstreamClient(listener.LocalAddr().(*net.UDPAddr), "")
-	if err != nil {
-		t.Fatalf("newUpstreamClient: %v", err)
-	}
-	defer uc.conn.Close()
-
-	const collidingID uint16 = 0x1234
-	sentinel := make(chan *dnsResponse, 1)
-	uc.pendMu.Lock()
-	uc.pending[collidingID] = sentinel
-	uc.pendMu.Unlock()
-
-	// query() only ever reads/writes modified[0:2] (the transaction
-	// ID) — the rest of the buffer's content is irrelevant here.
-	modified := make([]byte, 12)
-	binary.BigEndian.PutUint16(modified[0:2], collidingID)
-
-	_, usedID, err := uc.query(modified, 20*time.Millisecond)
-	if err == nil {
-		t.Fatal("expected a timeout error (nothing is listening on the dial target), got nil")
-	}
-	if usedID == collidingID {
-		t.Fatalf("usedID = %#04x, want a DIFFERENT id from the already-pending %#04x — the collision should have been avoided, not silently reused", usedID, collidingID)
-	}
-
-	uc.pendMu.Lock()
-	_, stillPresent := uc.pending[collidingID]
-	uc.pendMu.Unlock()
-	if !stillPresent {
-		t.Error("the original colliding entry was removed/overwritten — it should have been left completely untouched")
-	}
-	select {
-	case <-sentinel:
-		t.Error("the original sentinel channel was written to/closed — it should never have been touched by the second, colliding query")
-	default:
+	mu.Lock()
+	defer mu.Unlock()
+	if len(ports) < 40 {
+		t.Errorf("50 lookups used %d source ports", len(ports))
 	}
 }
 

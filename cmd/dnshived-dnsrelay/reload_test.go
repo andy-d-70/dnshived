@@ -5,6 +5,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -211,13 +212,8 @@ func TestReload_UpstreamPoolsAreKeptReplacedAndClosed(t *testing.T) {
 	if len(got) != 1 || got[0] != two[1] {
 		t.Fatal("the pool of the remaining upstream is kept")
 	}
-	if _, _, err := two[0].clients[0].query(make([]byte, 12), 50*time.Millisecond); err == nil {
-		t.Fatal("the removed pool's sockets are closed")
-	}
-	m["upstream_socket_pool_size"] = json.RawMessage(`4`)
-	reloadConfig(writeCfg(t, m))
-	if after := pools(); len(after) != 1 || after[0] == two[1] || len(after[0].clients) != 4 {
-		t.Fatal("a changed pool size makes a new pool")
+	if _, _, err := two[0].query(testQuery(1, "a"), 50*time.Millisecond); !errors.Is(err, errPoolClosed) {
+		t.Fatalf("the removed pool takes no more lookups: %v", err)
 	}
 }
 
