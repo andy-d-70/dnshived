@@ -232,8 +232,7 @@ func joinReason(a, b string) string {
 // oracle derives the records the configuration means, the way the central dnsmasq reads it: scope records and that
 // scope's reservation names (scopes by name), global records, then the local domains. Every name of an address
 // record also gets a reverse record unless the configuration has one for the address itself; reservation names only get
-// one where no record does. A record's own TTL is kept, every other record gets the default TTL; the reverse records
-// of one address share the lowest. Every
+// one where no record does. A record's own TTL is kept, every other record gets the default TTL. Every
 // value starts false; compareAnswers marks the records the table holds.
 func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 	out := map[rrKey]bool{}
@@ -330,14 +329,7 @@ func oracle(c *config.Cluster, defTTL uint32) (map[rrKey]bool, int) {
 			}
 		}
 	}
-	low := map[string]uint32{}
 	for _, p := range ptrs {
-		if t, ok := low[p.owner]; !ok || p.ttl < t {
-			low[p.owner] = p.ttl
-		}
-	}
-	for _, p := range ptrs {
-		p.ttl = low[p.owner]
 		out[p] = false
 	}
 	return out, reserved

@@ -5,9 +5,11 @@ package dnsanswer
 
 import (
 	"bytes"
+	"encoding/binary"
 	"fmt"
 	"math/rand"
 	"net/netip"
+	"slices"
 	"testing"
 )
 
@@ -379,4 +381,45 @@ func TestPTRKeepsTheGivenOrder(t *testing.T) {
 			t.Errorf("answer order: %x", resp)
 		}
 	}
+}
+
+// Records of one name and type leave with one TTL, the lowest, while other types keep their own.
+func TestRRsetsAreServedWithOneTTL(t *testing.T) {
+	a1, _ := RDataA("10.0.0.1")
+	a2, _ := RDataA("10.0.0.2")
+	aaaa, _ := RDataAAAA("fd00::1")
+	spec := &Spec{RRs: []RR{
+		{Owner: "n.lan", Type: TypeA, TTL: 300, RData: a1},
+		{Owner: "n.lan", Type: TypeA, TTL: 7, RData: a2},
+		{Owner: "n.lan", Type: TypeA, TTL: 60, RData: a2}, // the same record twice
+		{Owner: "n.lan", Type: TypeAAAA, TTL: 900, RData: aaaa},
+	}}
+	tb, err := spec.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for typ, want := range map[uint16][]uint32{TypeA: {7, 7}, TypeAAAA: {900}} {
+		resp, st := tb.Respond(mkQuery("n.lan", typ, false, 0), nil, false)
+		if st != Answered {
+			t.Fatal(st)
+		}
+		if got := answerTTLs(resp); !slices.Equal(got, want) {
+			t.Errorf("type %d: TTLs %v, want %v", typ, got, want)
+		}
+	}
+}
+
+// answerTTLs reads the TTLs of the answer records; every owner is a compression pointer to the question.
+func answerTTLs(m []byte) []uint32 {
+	off := 12
+	for m[off] != 0 {
+		off += int(m[off]) + 1
+	}
+	off += 5
+	var out []uint32
+	for range binary.BigEndian.Uint16(m[6:]) {
+		out = append(out, binary.BigEndian.Uint32(m[off+6:]))
+		off += 12 + int(binary.BigEndian.Uint16(m[off+10:]))
+	}
+	return out
 }

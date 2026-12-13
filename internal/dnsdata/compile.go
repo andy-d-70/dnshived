@@ -195,7 +195,6 @@ func Compile(v *dnsstore.View, cfg CompileConfig) (*dnsanswer.Spec, Report) {
 			}
 		}
 	}
-	equalPTRTTL(spec.RRs)
 	return spec, rep
 }
 
