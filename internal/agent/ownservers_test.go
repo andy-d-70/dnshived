@@ -4,6 +4,8 @@
 package agent
 
 import (
+	"dnshived/internal/daemonstatus"
+	"dnshived/internal/helper"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,5 +58,24 @@ func TestDNSRelayUpstreams(t *testing.T) {
 		if got != want {
 			t.Errorf("%s: %s, want %s", content, got, want)
 		}
+	}
+}
+
+// The helper's scoped stop refuses instances that are not scopes, so a central instance is stopped unscoped.
+func TestRetireDnsmasqStopsACentralInstance(t *testing.T) {
+	sock, requests := startBatchHelper(t, false, "")
+	a := newTestAgent("psk", nil)
+	a.SetHelper(helper.NewClient(sock))
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status {
+		return map[string]daemonstatus.Status{"dnshived-dnsmasq@core-dns.service": {ActiveState: "active"}}
+	})
+	hash := "x"
+	if err := a.retireDnsmasq("core-dns", &hash); err != nil {
+		t.Fatal(err)
+	}
+	got := requests()
+	if len(got) != 1 || got[0].Command != "stop-dnsmasq-unscoped" || got[0].Scope != "core-dns" || hash != "" {
+		t.Fatalf("%+v, hash %q", got, hash)
 	}
 }
