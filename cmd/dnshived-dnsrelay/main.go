@@ -799,7 +799,9 @@ type cacheStatsSnapshot struct {
 	Dropped       uint64  `json:"dropped"`
 	RateLimited   uint64  `json:"rate_limited"`
 	ForwardLimit  uint64  `json:"forward_limited"`
-	UpdatedAt     string  `json:"updated_at"`
+	// Upstreams is the list in use. The daemon stops dnsmasq only once the relay reports it forwards itself.
+	Upstreams *[]string `json:"upstreams,omitempty"`
+	UpdatedAt string    `json:"updated_at"`
 }
 
 // buildCacheStatsSnapshot is writeStatsFile's own pure half.
@@ -822,6 +824,7 @@ func buildCacheStatsSnapshot() cacheStatsSnapshot {
 		Dropped:       droppedTotal.Load(),
 		RateLimited:   rateLimitedTotal.Load(),
 		ForwardLimit:  forwardLimitedTotal.Load(),
+		Upstreams:     appliedUpstreams.Load(),
 		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
 	}
 }
@@ -2060,6 +2063,7 @@ func reloadConfig(configPath string) {
 	if len(kept) > 0 {
 		logger.Printf("[RELOAD] needs a restart, running value kept: %s", strings.Join(kept, ", "))
 	}
+	writeStatsFile()
 	logger.Printf("[RELOAD] configuration applied")
 }
 

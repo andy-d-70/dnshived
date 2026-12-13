@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"slices"
@@ -11,21 +12,86 @@ import (
 	"strings"
 	"time"
 
+	"dnshived/internal/activation"
 	"dnshived/internal/config"
 	"dnshived/internal/dhcplease"
+	"dnshived/internal/dnsrelayrender"
 	"dnshived/internal/leasesync"
 	"dnshived/internal/loglevel"
 	"dnshived/internal/relayrender"
 )
 
-// The central dnsmasq units stop only once the relay that replaces each one has taken its work over, so that
-// switching own_servers on leaves no gap.
+// dnsRelayStatsPath is what the DNS relay reports about itself.
+var dnsRelayStatsPath = "/var/lib/dnshived-dnsrelay/stats.json"
+
+// dnsRelayUpstreams is the list the running DNS relay says it uses; nil when it does not say, as older ones do not.
+func dnsRelayUpstreams() []string {
+	b, err := os.ReadFile(dnsRelayStatsPath)
+	if err != nil {
+		return nil
+	}
+	var st struct {
+		Upstreams *[]string `json:"upstreams"`
+	}
+	if json.Unmarshal(b, &st) != nil || st.Upstreams == nil {
+		return nil
+	}
+	return append([]string{}, *st.Upstreams...)
+}
+
+// The central dnsmasq units stop only once the running relay that replaces each one has taken its work over, so that
+// switching own_servers on leaves no gap. A relay process from before an upgrade never qualifies.
 func (a *Agent) dnsmasqDNSUnneeded() bool {
-	return a.ownServers.Load() && a.dnsRelayDirect.Load() && a.unitActive("dnshived-dnsrelay.service")
+	if !a.ownServers.Load() || !a.unitActive("dnshived-dnsrelay.service") {
+		return false
+	}
+	want, got := a.dnsRelayDirect.Load(), dnsRelayUpstreams()
+	ok := want != nil && got != nil && slices.Equal(*want, got)
+	a.noteRetireWait("DNS", ok)
+	return ok
 }
 
 func (a *Agent) dnsmasqDHCPUnneeded() bool {
-	return a.ownServers.Load() && a.dhcpAllOwn.Load() && a.unitActive("dnshived-relay.service")
+	if !a.ownServers.Load() || !a.dhcpAllOwn.Load() || !a.unitActive("dnshived-relay.service") || a.relayGate == nil {
+		return false
+	}
+	v, err := a.relayVersion()
+	if err != nil {
+		return false
+	}
+	cmp, known := activation.Compare(v, activation.OwnServersVersion)
+	a.noteRetireWait("DHCP", known && cmp >= 0)
+	return known && cmp >= 0
+}
+
+// noteRetireWait says once why a dnsmasq still runs although own_servers is on.
+func (a *Agent) noteRetireWait(what string, ready bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.retireWaiting == nil {
+		a.retireWaiting = map[string]bool{}
+	}
+	if !ready && !a.retireWaiting[what] {
+		loglevel.Infof("[AGENT:DNSMASQ_KEPT] the running %s relay has not taken over yet; a relay process from before an upgrade needs one restart", what)
+	}
+	a.retireWaiting[what] = !ready
+}
+
+func (a *Agent) relayVersion() (string, error) {
+	c, ok := a.relayGate.(interface{ Version() (string, error) })
+	if !ok {
+		return "", fmt.Errorf("the relay gate cannot be asked for its version")
+	}
+	return c.Version()
+}
+
+// directUpstreams is the upstream list of a DNS relay configuration that forwards itself, nil for one that does not.
+func directUpstreams(list []string) *[]string {
+	if !dnsrelayrender.Direct() {
+		return nil
+	}
+	c := append([]string{}, list...)
+	return &c
 }
 
 // retireDnsmasq stops a central dnsmasq unit; hash is forgotten so that switching back starts it again.

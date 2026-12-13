@@ -201,6 +201,8 @@ func applyUpstreams(parent context.Context, c *Config) error {
 		every = append(every, p)
 	}
 	everyPool.Store(&every)
+	list := append([]string{}, c.Upstreams...)
+	appliedUpstreams.Store(&list)
 	for _, p := range old {
 		if used[p.key()] != p {
 			p.close()
@@ -210,6 +212,9 @@ func applyUpstreams(parent context.Context, c *Config) error {
 }
 
 var everyPool atomic.Pointer[[]*upstreamPool]
+
+// appliedUpstreams is the configured list the pools were last built from; the daemon reads it from the stats file.
+var appliedUpstreams atomic.Pointer[[]string]
 
 // allPools are the pools of every server, default and per domain.
 func allPools() []*upstreamPool {

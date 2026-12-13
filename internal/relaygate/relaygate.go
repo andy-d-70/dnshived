@@ -101,6 +101,31 @@ type ShadowView struct {
 	LastDifference *time.Time `json:"last_difference,omitempty"`
 }
 
+// Version asks the running relay which version it is.
+func (c *Client) Version() (string, error) {
+	conn, err := net.DialTimeout("unix", c.Path, callTimeout)
+	if err != nil {
+		return "", fmt.Errorf("relay gate socket: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(callTimeout))
+	if err := json.NewEncoder(conn).Encode(request{Command: "status"}); err != nil {
+		return "", fmt.Errorf("relay gate socket: send: %w", err)
+	}
+	var resp struct {
+		OK      bool   `json:"ok"`
+		Error   string `json:"error"`
+		Version string `json:"version"`
+	}
+	if err := json.NewDecoder(io.LimitReader(conn, maxStatusReply)).Decode(&resp); err != nil {
+		return "", fmt.Errorf("relay gate socket: reply: %w", err)
+	}
+	if !resp.OK {
+		return "", errors.New(resp.Error)
+	}
+	return resp.Version, nil
+}
+
 // Shadows asks the relay for its status and returns the shadow comparison per client interface.
 func (c *Client) Shadows() (map[string]ShadowView, error) {
 	conn, err := net.DialTimeout("unix", c.Path, callTimeout)

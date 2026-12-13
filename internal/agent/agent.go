@@ -408,9 +408,10 @@ type Agent struct {
 	coreDNSAddress  string
 	coreDHCPAddress string
 
-	ownServers     atomic.Bool // config.Cluster.OwnServers
-	dnsRelayDirect atomic.Bool // the DNS relay runs with a configuration that forwards itself
-	dhcpAllOwn     atomic.Bool // the DHCP relay's own server answers every scope
+	ownServers     atomic.Bool              // config.Cluster.OwnServers
+	dnsRelayDirect atomic.Pointer[[]string] // upstreams of a DNS relay configuration that forwards itself
+	dhcpAllOwn     atomic.Bool              // the DHCP relay's own server answers every scope
+	retireWaiting  map[string]bool          // under mu
 
 	// coreDNSQueryLogging mirrors config.Cluster.CoreDNSQueryLogging.
 	coreDNSQueryLogging bool
@@ -1753,7 +1754,7 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 
 	alreadyActive := a.unitActive("dnshived-dnsrelay.service")
 	if !changed && alreadyActive {
-		a.dnsRelayDirect.Store(dnsrelayrender.Direct())
+		a.dnsRelayDirect.Store(directUpstreams(rendered.Upstreams))
 		return false, false, nil
 	}
 
@@ -1761,7 +1762,8 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 		return false, false, fmt.Errorf("write dnsrelay config: %w", err)
 	}
 
-	if alreadyActive && !cacheChanged {
+	// A relay that reports its upstreams also applies the cache settings on reload.
+	if alreadyActive && (!cacheChanged || dnsRelayUpstreams() != nil) {
 		throttled, err = a.reloadDNSRelayUnit()
 		if err != nil {
 			return true, false, fmt.Errorf("reload dnshived-dnsrelay: %w", err)
@@ -1782,7 +1784,7 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	a.mu.Lock()
 	a.dnsRelayConfigHash = hash
 	a.dnsRelayCacheHash = cacheHash
-	a.dnsRelayDirect.Store(dnsrelayrender.Direct())
+	a.dnsRelayDirect.Store(directUpstreams(rendered.Upstreams))
 	a.mu.Unlock()
 	return true, false, nil
 }
