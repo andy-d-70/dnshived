@@ -1185,12 +1185,18 @@ func main() {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "mac and ip are both required"})
 			return
 		}
-		err := ag.ReleaseLease(r.PathValue("scope"), mac, ip)
+		var err error
+		if currentConfig.Load().OwnServers {
+			// Only the lease store holds leases; an unreleased lease must not be reported as released.
+			err = errors.New("no active lease of this client on this address")
+		} else {
+			err = ag.ReleaseLease(r.PathValue("scope"), mac, ip)
+		}
 		if rt := leaseStore.Load(); rt != nil {
 			released, serr := rt.releaseStoreLease(r.PathValue("scope"), mac, ip, time.Now())
 			if released {
 				err = nil
-			} else if serr != nil && err == nil {
+			} else if serr != nil {
 				err = serr
 			}
 		}
@@ -1224,8 +1230,12 @@ func main() {
 			units = append(units, unitQuery{"dnshived-keepalived-mgmt.service", "", ""})
 		}
 
-		units = append(units, unitQuery{"dnshived-dnsmasq@core-dns.service", "", ""})
-		units = append(units, unitQuery{"dnshived-dnsmasq@core-dhcp.service", "", ""})
+		// Without dnsmasq its units are listed only while one still runs, so a stopped one is not shown as a fault.
+		for _, unit := range []string{"dnshived-dnsmasq@core-dns.service", "dnshived-dnsmasq@core-dhcp.service"} {
+			if !liveCfg.OwnServers || daemonstatus.QueryMany([]string{unit})[unit].ActiveState == "active" {
+				units = append(units, unitQuery{unit, "", ""})
+			}
+		}
 
 		units = append(units, unitQuery{"dnshived-relay.service", "/usr/local/bin/dnshived-relay", ""})
 

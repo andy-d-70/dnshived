@@ -408,7 +408,9 @@ type Agent struct {
 	coreDNSAddress  string
 	coreDHCPAddress string
 
-	ownServers atomic.Bool // config.Cluster.OwnServers
+	ownServers     atomic.Bool // config.Cluster.OwnServers
+	dnsRelayDirect atomic.Bool // the DNS relay runs with a configuration that forwards itself
+	dhcpAllOwn     atomic.Bool // the DHCP relay's own server answers every scope
 
 	// coreDNSQueryLogging mirrors config.Cluster.CoreDNSQueryLogging.
 	coreDNSQueryLogging bool
@@ -1609,6 +1611,7 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 
 	alreadyActive := a.unitActive("dnshived-relay.service")
 	if !changed && alreadyActive {
+		a.noteDHCPCoverage(cluster, opts)
 		return false, false, nil
 	}
 
@@ -1635,6 +1638,7 @@ func (a *Agent) applyRelayConfig(relayScopes map[string]config.ScopeConfig) (res
 	a.mu.Lock()
 	a.relayConfigHash = hash
 	a.mu.Unlock()
+	a.noteDHCPCoverage(cluster, opts)
 	return true, false, nil
 }
 
@@ -1749,6 +1753,7 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 
 	alreadyActive := a.unitActive("dnshived-dnsrelay.service")
 	if !changed && alreadyActive {
+		a.dnsRelayDirect.Store(dnsrelayrender.Direct())
 		return false, false, nil
 	}
 
@@ -1777,6 +1782,7 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	a.mu.Lock()
 	a.dnsRelayConfigHash = hash
 	a.dnsRelayCacheHash = cacheHash
+	a.dnsRelayDirect.Store(dnsrelayrender.Direct())
 	a.mu.Unlock()
 	return true, false, nil
 }
@@ -2187,6 +2193,9 @@ func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err er
 	if last := a.leaseNames.Load(); last == nil || !slices.EqualFunc(*last, names, func(x, y config.DNSRecord) bool { return x.Name == y.Name && x.Value == y.Value }) {
 		a.leaseNames.Store(&names)
 	}
+	if a.dnsmasqDNSUnneeded() {
+		return false, false, nil
+	}
 	text, err := dnscentralrender.RenderDynamicHosts(entries)
 	if err != nil {
 		return false, false, fmt.Errorf("render central DNS dynamic hosts file: %w", err)
@@ -2509,6 +2518,9 @@ func (a *Agent) SeedPeerLeasesFromRestore(entries []leasesync.SyncedLease) int {
 }
 
 func (a *Agent) applyCoreDHCPHostsFile() (reloaded, throttled bool, err error) {
+	if a.dnsmasqDHCPUnneeded() {
+		return false, false, nil
+	}
 	a.coreDHCPHostsMu.Lock()
 	defer a.coreDHCPHostsMu.Unlock()
 
@@ -2631,6 +2643,9 @@ func (a *Agent) renderCoreDNSConfig() (text, hash string, err error) {
 }
 
 func (a *Agent) applyCoreDNSConfig() (restarted, throttled bool, err error) {
+	if a.dnsmasqDNSUnneeded() {
+		return false, false, a.retireDnsmasq("core-dns", &a.coreDNSConfigHash)
+	}
 	text, hash, err := a.renderCoreDNSConfig()
 	if err != nil {
 		return false, false, fmt.Errorf("render dnsmasq.central config: %w", err)
@@ -2695,6 +2710,14 @@ func (a *Agent) constructCoreDHCPPlane() bool {
 
 // applyCoreDHCPConfig is applyCoreDNSConfig's DHCP counterpart.
 func (a *Agent) applyCoreDHCPConfig() (restarted, throttled bool, err error) {
+	if a.dnsmasqDHCPUnneeded() {
+		return false, false, a.retireDnsmasq("core-dhcp", &a.coreDHCPConfigHash)
+	}
+	if !a.unitActive("dnshived-dnsmasq@core-dhcp.service") {
+		if err := a.exportStoreLeases(filepath.Join(a.dataDir, dhcpcentralrender.CoreDHCPLeaseFileName)); err != nil {
+			loglevel.Warnf("[AGENT:ERROR] write the lease store's leases into dnsmasq's lease file: %v", err)
+		}
+	}
 	text, err := dhcpcentralrender.Render(config.Cluster{
 		Scopes:             a.allScopes(),
 		DefaultDHCPOptions: a.defaultDHCPOptions,

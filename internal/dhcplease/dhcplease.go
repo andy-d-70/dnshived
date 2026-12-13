@@ -154,3 +154,9 @@ func SendRelease(centralDHCPAddr, mac, ip string) error {
 	}
 	return nil
 }
+
+// ValidLeaseFields says whether mac and ip can stand in a lease file line.
+func ValidLeaseFields(mac, ip string) bool {
+	hw, err := net.ParseMAC(mac)
+	return err == nil && len(hw) == 6 && net.ParseIP(ip) != nil
+}
