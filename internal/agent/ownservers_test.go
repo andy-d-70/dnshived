@@ -4,6 +4,9 @@
 package agent
 
 import (
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -27,5 +30,31 @@ func TestMergeLeaseFile(t *testing.T) {
 	}
 	if mergeLeaseFile("", nil, now) != "" {
 		t.Fatal("nothing to write stays empty")
+	}
+}
+
+func TestDNSRelayUpstreams(t *testing.T) {
+	old := dnsRelayStatsPath
+	t.Cleanup(func() { dnsRelayStatsPath = old })
+	dnsRelayStatsPath = filepath.Join(t.TempDir(), "stats.json")
+	if dnsRelayUpstreams() != nil {
+		t.Fatal("no file, no claim")
+	}
+	for content, want := range map[string]string{
+		`{"queries":5}`:                  "nil",
+		`{"upstreams":[]}`:               "[]",
+		`{"upstreams":["192.0.2.1#54"]}`: "[192.0.2.1#54]",
+		`{"upstreams":`:                  "nil",
+	} {
+		if err := os.WriteFile(dnsRelayStatsPath, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := "nil"
+		if u := dnsRelayUpstreams(); u != nil {
+			got = fmt.Sprint(u)
+		}
+		if got != want {
+			t.Errorf("%s: %s, want %s", content, got, want)
+		}
 	}
 }
