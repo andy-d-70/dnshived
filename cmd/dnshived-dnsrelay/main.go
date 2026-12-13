@@ -2294,7 +2294,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			sendUDPReply(conn, client, resp)
 			return
 		}
-		held = st == dnsanswer.ForwardHeld
+		held = st == dnsanswer.ForwardHeld || isHeldAbove(strings.ToLower(qname))
 	}
 
 	forwardQName := qname
@@ -2647,7 +2647,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 				writeTCPResponse(conn, resp)
 				continue
 			}
-			held = st == dnsanswer.ForwardHeld
+			held = st == dnsanswer.ForwardHeld || isHeldAbove(strings.ToLower(qname))
 		}
 
 		forwardQName := qname
@@ -2778,6 +2778,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 func asNoData(resp []byte) {
 	if len(resp) >= 12 && resp[3]&0x0f == 3 && resp[6] == 0 && resp[7] == 0 {
 		resp[3] &^= 0x0f
+		resp[2] |= 0x04 // authoritative, as dnsmasq answered it
 	}
 }
 
@@ -3092,6 +3093,7 @@ func tableLoop(ctx context.Context) {
 		if path == "" {
 			if lastPath != "" {
 				localTable.Store(nil)
+				heldAbove.Store(nil)
 				logger.Printf("[INFO] table dropped: no table_file configured any more")
 				lastPath = ""
 			}
@@ -3116,6 +3118,7 @@ func tableLoop(ctx context.Context) {
 			logger.Printf("[ERROR] table %s: %v (keeping the table in use)", path, err)
 			continue
 		}
+		heldAbove.Store(namesAbove(spec))
 		localTable.Store(t)
 		logger.Printf("[INFO] table loaded: %d names, %d records, serial %d", t.Names(), t.Records(), spec.Serial)
 	}
