@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"slices"
 	"testing"
 )
@@ -86,5 +87,43 @@ func TestRouteFor(t *testing.T) {
 				t.Fatalf("%s: wrong servers", tc.qname)
 			}
 		})
+	}
+}
+
+func TestCacheIsEmptiedWhenTheServersChange(t *testing.T) {
+	oldList, oldEvery, oldRoutes, oldPools := appliedUpstreams.Load(), everyPool.Load(), activeRoutes.Load(), upstreamPools.Load()
+	t.Cleanup(func() {
+		appliedUpstreams.Store(oldList)
+		everyPool.Store(oldEvery)
+		activeRoutes.Store(oldRoutes)
+		upstreamPools.Store(oldPools)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	everyPool.Store(&[]*upstreamPool{})
+	appliedUpstreams.Store(nil)
+	apply := func(server string) {
+		if err := applyUpstreams(ctx, &Config{Upstreams: []string{server}, UpstreamSocketPoolSize: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply("127.0.0.1#5301")
+	shard := cacheShards[0]
+	entries := func() int {
+		shard.mu.Lock()
+		defer shard.mu.Unlock()
+		return len(shard.items)
+	}
+	cacheFlushAll()
+	shard.mu.Lock()
+	shard.items[cacheKey{}] = &cacheEntry{}
+	shard.mu.Unlock()
+	apply("127.0.0.1#5301")
+	if entries() != 1 {
+		t.Fatal("unchanged servers must keep the cache")
+	}
+	apply("127.0.0.1#5302")
+	if entries() != 0 {
+		t.Fatal("the cache still holds answers of the old server")
 	}
 }
