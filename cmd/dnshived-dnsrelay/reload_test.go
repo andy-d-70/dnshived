@@ -32,6 +32,7 @@ var hotChanges = map[string]struct {
 	"interface_rate_burst":      {`12`, func(c *Config) any { return c.InterfaceRateBurst }, 12},
 	"forward_rate_limit":        {`7`, func(c *Config) any { return c.ForwardRateLimit }, 7},
 	"forward_rate_burst":        {`9`, func(c *Config) any { return c.ForwardRateBurst }, 9},
+	"failure_cache_seconds":     {`3`, func(c *Config) any { return c.FailureCacheSeconds }, 3},
 	"upstream_socket_pool_size": {`3`, func(c *Config) any { return c.UpstreamSocketPoolSize }, 3},
 	"cache_size":                {`77`, func(c *Config) any { return c.CacheSize }, 77},
 	"cache_max_bytes":           {`1000`, func(c *Config) any { return c.CacheMaxBytes }, 1000},
