@@ -64,6 +64,12 @@ var LegacyRoleAliases = map[string]string{
 // understands.
 const CurrentSchemaVersion = 2
 
+// NodeFileSchema marks a node file: the file a core keeps while the database alone holds the configuration.
+const NodeFileSchema = 3
+
+// ErrNodeFile is returned where a node file is read as a configuration.
+var ErrNodeFile = errors.New("this is a node file: the configuration is in the database")
+
 // Platform describes the physical network interfaces on this node.
 type Platform struct {
 	Mgmt    string   `json:"mgmt"`              // management interface — PROTECTED, never touched
@@ -1329,6 +1335,9 @@ func (c *Cluster) validate() error {
 	effective := c.SchemaVersion
 	if effective == 0 {
 		effective = 1
+	}
+	if effective == NodeFileSchema {
+		return ErrNodeFile
 	}
 	if effective > CurrentSchemaVersion {
 		return fmt.Errorf("config schema_version %d is newer than supported %d — upgrade dnshived",
