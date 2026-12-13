@@ -190,7 +190,8 @@ func WriteRelayConfig(path string, cluster config.Cluster) error {
 	if err != nil {
 		return fmt.Errorf("marshal relay config: %w", err)
 	}
-	if err := atomicWriteFile(path, data, 0640); err != nil {
+	// Nothing in it is secret, and the relay shares no group with the daemon.
+	if err := atomicWriteFile(path, data, 0644); err != nil {
 		return err
 	}
 	return chownToDnshivedGroup(path)

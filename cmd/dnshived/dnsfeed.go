@@ -43,7 +43,7 @@ func startDNSFeed(ctx context.Context, path string, pub *dnsfeed.Publisher) erro
 		_ = ln.Close()
 		return err
 	}
-	if err := ownership.Dnshived(path); err != nil {
+	if err := ownership.Group(path, ownership.DNSRelayGroup); err != nil {
 		loglevel.Warnf("[DNSFEED:ERROR] owner of %s: %v", path, err)
 	}
 	go func() {

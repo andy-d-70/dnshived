@@ -321,14 +321,15 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
 - keepalived and dnsmasq set no `NoNewPrivileges`: under SELinux it
   blocks their transition into `keepalived_t`/`dnsmasq_t`, and in the
   unit's `init_t` they cannot open VRRP sockets or their PID file.
-- The DNS relay (as `dnshived`), the DHCP relay (as `dnshived-relay`),
+- The DNS relay (as `dnshived-dnsrelay`), the DHCP relay (as `dnshived-relay`),
   the probe daemon and the web UI (as `dnshived`) have only `CAP_NET_BIND_SERVICE` and
   `NoNewPrivileges`; binding a socket to an interface needs no capability
   (Linux 5.7+, all supported systems have 5.14+).
 - Both relays parse every client's packets and are sandboxed further:
   read-only system, private `/tmp` and devices, restricted system calls,
-  address families and namespaces. The DNS relay also cannot see the
-  daemon's key and store directories. The DHCP relay keeps `adjtimex`
+  address families and namespaces. The DNS relay's user is in
+  no other group, so the helper's socket, the DHCP relay's sockets and the
+  daemon's key and token files are closed to it. The DHCP relay keeps `adjtimex`
   to log and report the clock state; an unsynchronised clock never
   closes a gate (a clock error must not stop serving).
 - `dnshived-web-helper`: root without any capability (its one command,

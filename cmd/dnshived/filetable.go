@@ -72,7 +72,7 @@ func (f *fileTable) write(spec *dnsanswer.Spec) (*dnsanswer.Table, bool) {
 	if f.wrote && table.Digest() == f.digest {
 		return table, true
 	}
-	if err := config.ReplaceFile(f.path, dnsanswer.EncodeTable(spec, table.Digest()), 0o640); err != nil {
+	if err := config.ReplaceFile(f.path, dnsanswer.EncodeTable(spec, table.Digest()), 0o644); err != nil {
 		loglevel.Warnf("[DNSFILES:ERROR] write %s: %v", f.path, err)
 		return nil, false
 	}

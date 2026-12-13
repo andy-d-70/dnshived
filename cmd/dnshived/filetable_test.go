@@ -39,8 +39,8 @@ func TestFileTable_FollowsTheConfiguration(t *testing.T) {
 	}
 	f.update(cluster("192.0.2.1"), nil)
 	first, st1 := load()
-	if first.Records() != 2 || st1.Mode().Perm() != 0o640 {
-		t.Fatalf("records %d mode %v, want the address and its reverse, 0640", first.Records(), st1.Mode())
+	if first.Records() != 2 || st1.Mode().Perm() != 0o644 {
+		t.Fatalf("records %d mode %v, want the address and its reverse, 0644", first.Records(), st1.Mode())
 	}
 	f.update(cluster("192.0.2.1"), nil)
 	if _, st2 := load(); !os.SameFile(st1, st2) {
