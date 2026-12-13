@@ -92,17 +92,8 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		out.Probe = dhcpserver.ProbeOff
 	}
 	out.Authoritative = sc.DHCPAuthoritative != nil && *sc.DHCPAuthoritative
-	seen := map[uint8]bool{}
-	for _, o := range ans.Options {
-		code, val, err := convertDnsmasqOption(o)
-		if err != nil {
-			return nil, fmt.Sprintf("DHCP option %q: %v", o, err)
-		}
-		if seen[code] {
-			return nil, fmt.Sprintf("DHCP option %d is set twice", code)
-		}
-		seen[code] = true
-		out.Options = append(out.Options, dhcpserver.ExtraOption{Code: code, Hex: hex.EncodeToString(val)})
+	if why := addOptions(out, ans.Options, optEnv{self: vip.Addr(), scope: name}); why != "" {
+		return nil, why
 	}
 	for _, r := range sc.Reservations {
 		ip, err := netip.ParseAddr(r.IP)
@@ -180,4 +171,55 @@ func ParseLeaseTime(s string) (time.Duration, error) {
 		return 0, fmt.Errorf("lease time %q is not understood by the local server", s)
 	}
 	return time.Duration(n) * unit, nil
+}
+
+// addOptions puts the scope's dhcp-option lines into out the way dnsmasq applies them: a later line replaces an
+// earlier one for the same clients, sub-options of one option are sent together, and a line for every client
+// replaces the server's own router or DNS servers.
+func addOptions(out *dhcpserver.Scope, lines []string, env optEnv) string {
+	type key struct {
+		code         uint8
+		class, known string
+	}
+	set := map[key]parsedOpt{}
+	var order []key
+	for _, line := range lines {
+		p, err := parseDnsmasqOption(line, env)
+		if err != nil {
+			return fmt.Sprintf("DHCP option %q: %v", line, err)
+		}
+		if p.skip {
+			continue
+		}
+		k := key{p.code, p.class, p.known}
+		prev, seen := set[k]
+		if !seen {
+			order = append(order, k)
+		}
+		if p.sub && prev.sub {
+			p.val = append(prev.val, p.val...)
+		}
+		set[k] = p
+	}
+	for _, k := range order {
+		p := set[k]
+		if k.class == "" && k.known == "" {
+			switch k.code {
+			case 3:
+				out.Routers = nil
+			case 6:
+				out.DNSServers = nil
+			}
+			if p.suppress {
+				continue
+			}
+		}
+		val := p.val
+		if p.sub && k.code != 125 {
+			val = append(val, 0xff)
+		}
+		out.Options = append(out.Options, dhcpserver.ExtraOption{Code: k.code, Hex: hex.EncodeToString(val),
+			VendorClass: k.class, Known: k.known, Suppress: p.suppress})
+	}
+	return ""
 }

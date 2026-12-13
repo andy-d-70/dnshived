@@ -4,12 +4,14 @@
 package dhcpserver
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"hash/fnv"
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,6 +77,7 @@ type scope struct {
 	offerByKey         map[string]uint32
 	routers, dns       []byte
 	extra              map[uint8][]byte
+	cond               []condOption // least specific first
 	leaseT, minT, maxT time.Duration
 	probe              string
 	exempt             map[string]bool
@@ -240,8 +243,13 @@ func newScope(c Scope) (*scope, error) {
 		if err != nil {
 			return nil, err
 		}
-		sc.extra[o.Code] = v
+		if o.conditional() {
+			sc.cond = append(sc.cond, condOption{o, v})
+		} else {
+			sc.extra[o.Code] = v
+		}
 	}
+	slices.SortStableFunc(sc.cond, func(a, b condOption) int { return a.conditions() - b.conditions() })
 	return sc, nil
 }
 
@@ -564,6 +572,14 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 	for c, v := range sc.extra {
 		optional[c] = v
 	}
+	sc.applyConditional(p, optional)
+	// dnsmasq lets the configuration override these two, which every reply carries.
+	for _, c := range []uint8{optSubnetMask, optBroadcast} {
+		if v, ok := optional[c]; ok {
+			r.setOption(c, v)
+			delete(optional, c)
+		}
+	}
 	order := optionalOrder(p.Options[optParamList], optional)
 	for _, c := range order {
 		r.setOption(c, optional[c])
@@ -579,6 +595,34 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 		}
 		delete(r.Options, order[len(order)-1])
 		order = order[:len(order)-1]
+	}
+}
+
+type condOption struct {
+	ExtraOption
+	value []byte
+}
+
+// applyConditional lays the options that depend on the client over the others.
+func (sc *scope) applyConditional(p *Packet, optional map[uint8][]byte) {
+	if len(sc.cond) == 0 {
+		return
+	}
+	class := p.Options[optVendorClass]
+	known := sc.reservationFor(p) != nil
+	for _, o := range sc.cond {
+		if o.VendorClass != "" && !bytes.Contains(class, []byte(o.VendorClass)) || o.Known != "" && (o.Known == "yes") != known {
+			continue
+		}
+		if o.Suppress {
+			delete(optional, o.Code)
+			continue
+		}
+		optional[o.Code] = o.value
+		if o.VendorClass != "" {
+			// PXE firmware takes vendor options only from a server that names the class.
+			optional[optVendorClass] = class
+		}
 	}
 }
 

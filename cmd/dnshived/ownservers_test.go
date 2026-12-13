@@ -26,6 +26,10 @@ func TestCheckOwnServers(t *testing.T) {
 	if err := checkOwnServers(&config.Cluster{}, on); err == nil || !strings.Contains(err.Error(), "core-2") {
 		t.Fatalf("an old core must block the switch: %v", err)
 	}
+	broken := &config.Cluster{OwnServers: true, Scopes: map[string]config.ScopeConfig{"new": {VLANID: 9}}}
+	if err := checkOwnServers(on, broken); err == nil || !strings.Contains(err.Error(), "new") {
+		t.Fatalf("while on, a scope the own server cannot answer must be refused: %v", err)
+	}
 	if err := checkOwnServers(on, on); err != nil {
 		t.Fatalf("an unchanged setting is not checked again: %v", err)
 	}

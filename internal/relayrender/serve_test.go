@@ -5,9 +5,11 @@ package relayrender
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,15 +79,9 @@ func TestServeScope_Refused(t *testing.T) {
 		why    string
 	}{
 		{name: "more than one core", mutate: func(_ *config.ScopeConfig, c *config.Cluster) { c.Peers = []string{"10.0.0.2:9443"} }, why: "more than one core"},
-		{name: "tagged option", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
-			sc.DHCPOptions = []string{"option:ntp-server,10.0.0.1", "tag:printers,42,10.0.0.2"}
-		}, why: "tags"},
-		{name: "default option the server sets", mutate: func(_ *config.ScopeConfig, c *config.Cluster) {
-			c.DefaultDHCPOptions = []string{"option:lease-time,3600"}
-		}, why: "option 51"},
-		{name: "option twice", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
-			sc.DHCPOptions = []string{"42,10.0.0.1", "option:ntp-server,10.0.0.2"}
-		}, why: "set twice"},
+		{name: "an option the server sets itself", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) {
+			sc.DHCPOptions = []string{"54,10.0.0.2"}
+		}, why: "set by the server"},
 		{name: "bad reservation lease", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Reservations[0].LeaseTime = "x" }, why: "reservation"},
 		{name: "incomplete scope", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.Gateway = "" }, why: "not complete"},
 		{name: "DNS server name", mutate: func(sc *config.ScopeConfig, _ *config.Cluster) { sc.ClientDNSServer = "dns.example" }, why: "not an address"},
@@ -267,9 +263,37 @@ func TestRenderRelayConfig_Shadow(t *testing.T) {
 	}
 	tagged := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
 		sc.DHCPLocalServer = false
-		sc.DHCPOptions = []string{"tag:x,42,10.0.0.1"}
+		sc.DHCPOptions = []string{"54,10.0.0.2"}
 	})
 	if cfg, _ := RenderRelayConfig(tagged, ""); cfg.ClientInterfaces[0].Shadow != nil {
 		t.Fatal("a scope the own server cannot answer is not shadowed")
+	}
+}
+
+func TestServeScope_OptionsAsDnsmasqApplies(t *testing.T) {
+	c := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
+		sc.DHCPOptions = []string{
+			"3", "option:ntp-server,10.0.0.1", "option:ntp-server,10.0.0.2", "tag:printers,42,10.9.9.9",
+			"vendor:MSFT,2,1i", "vendor:MSFT,1,1b", "tag:known,42,10.0.0.3",
+		}
+	})
+	cfg, err := RenderRelayConfig(c, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := cfg.ClientInterfaces[0].Serve
+	if sc == nil {
+		t.Fatalf("not served: %v", LocalServeStatus(c, Options{}))
+	}
+	if len(sc.Routers) != 0 {
+		t.Fatalf("a bare 3 removes the router: %v", sc.Routers)
+	}
+	var got []string
+	for _, o := range sc.Options {
+		got = append(got, fmt.Sprintf("%d %s %s %s", o.Code, o.Hex, o.VendorClass, o.Known))
+	}
+	want := []string{"42 0a000002  ", "43 020400000001010101ff MSFT ", "42 0a000003  yes"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("options %q, want %q", got, want)
 	}
 }
