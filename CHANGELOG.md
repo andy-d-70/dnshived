@@ -17,6 +17,7 @@
 
 **Fixed**
 
+- A scope answered by dnshived's own DHCP server can be restored or added again after it was removed; until now the commit was refused because no core was serving it yet to compare with dnsmasq. Every core must still run a version with the own server.
 - A core that gave up a scope could open its relay's DHCP gate again for a few seconds, when the periodic renewal ran while the core was still closing it. A closed scope is no longer renewed.
 - Web login: a password check that ran while the users changed could keep the old password accepted for up to 12 hours, and so could a change that was applied but could not be saved. Such a result is no longer remembered. The login form now checks the password every time (the cache remains only for scripts that use HTTP Basic authentication), so resubmitting a wrong password counts toward the lockout each time, and the lockout applies to the right password too.
 - Web password change: wrong entries of the current password now count toward the login lockout.

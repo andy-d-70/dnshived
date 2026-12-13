@@ -59,11 +59,7 @@ func decideCutover(scope, node string, in cutoverInputs) cutoverReport {
 	add("conversion", in.conversion == "", in.conversion)
 	vdetail := ""
 	if !in.versions.Active {
-		var names []string
-		for _, b := range in.versions.Blocking {
-			names = append(names, fmt.Sprintf("%s (%s)", b.Name, b.Reason))
-		}
-		vdetail = "every core must run " + in.versions.Required + " or newer: " + strings.Join(names, ", ")
+		vdetail = versionBlockers(in.versions)
 	}
 	add("versions", in.versions.Active, vdetail)
 	switch {
@@ -100,6 +96,14 @@ func decideCutover(scope, node string, in cutoverInputs) cutoverReport {
 		rep.Ready = rep.Ready && c.OK
 	}
 	return rep
+}
+
+func versionBlockers(res activation.Result) string {
+	var names []string
+	for _, b := range res.Blocking {
+		names = append(names, fmt.Sprintf("%s (%s)", b.Name, b.Reason))
+	}
+	return "every core must run " + res.Required + " or newer: " + strings.Join(names, ", ")
 }
 
 // localCutoverReport gathers this core's view of scope.
@@ -182,6 +186,11 @@ var cutoverEvent func(msg string)
 
 func newCutoverGuard(ag *agent.Agent, observer *cluster.Observer, relay *relaygate.Client) func(live, next *config.Cluster) error {
 	return func(live, next *config.Cluster) error {
+		if added := addedOnServer(live, next); len(added) > 0 {
+			if v := evaluateActivation(observer, activation.OwnDHCPVersion); !v.Active {
+				return fmt.Errorf("scope %s cannot use the own DHCP server yet: %s", added[0], versionBlockers(v))
+			}
+		}
 		for _, name := range switchedOn(live, next) {
 			if ok, why := clusterCutoverReady(name, ag, observer, relay); !ok {
 				return fmt.Errorf("scope %s cannot move to the own DHCP server yet: %s", name, why)
@@ -191,11 +200,24 @@ func newCutoverGuard(ag *agent.Agent, observer *cluster.Observer, relay *relayga
 	}
 }
 
-// switchedOn lists the scopes whose dhcp_local_server goes from off to on.
+// switchedOn lists the existing scopes whose dhcp_local_server goes from off to on.
 func switchedOn(live, next *config.Cluster) []string {
 	var out []string
 	for name, sc := range next.Scopes {
-		if sc.DHCPLocalServer && !live.Scopes[name].DHCPLocalServer {
+		if old, ok := live.Scopes[name]; ok && sc.DHCPLocalServer && !old.DHCPLocalServer {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// addedOnServer lists new (or restored) scopes with dhcp_local_server: no core serves them yet, so there is
+// nothing to compare; only the cores' versions are checked.
+func addedOnServer(live, next *config.Cluster) []string {
+	var out []string
+	for name, sc := range next.Scopes {
+		if _, ok := live.Scopes[name]; !ok && sc.DHCPLocalServer {
 			out = append(out, name)
 		}
 	}
@@ -205,7 +227,7 @@ func switchedOn(live, next *config.Cluster) []string {
 
 // checkCutover runs the guard unless forced; a forced cutover is logged.
 func checkCutover(live, next *config.Cluster, force bool, author string) error {
-	if cutoverGuard == nil || len(switchedOn(live, next)) == 0 {
+	if cutoverGuard == nil || len(switchedOn(live, next))+len(addedOnServer(live, next)) == 0 {
 		return nil
 	}
 	err := cutoverGuard(live, next)

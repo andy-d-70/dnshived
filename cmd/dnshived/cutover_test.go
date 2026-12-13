@@ -51,8 +51,30 @@ func TestDecideCutover(t *testing.T) {
 func TestSwitchedOn(t *testing.T) {
 	live := &config.Cluster{Scopes: map[string]config.ScopeConfig{"a": {}, "b": {DHCPLocalServer: true}, "c": {DHCPLocalServer: true}}}
 	next := &config.Cluster{Scopes: map[string]config.ScopeConfig{"a": {DHCPLocalServer: true}, "b": {DHCPLocalServer: true}, "c": {}, "d": {DHCPLocalServer: true}}}
-	if got := switchedOn(live, next); strings.Join(got, ",") != "a,d" {
-		t.Fatalf("only off-to-on counts (a new scope too), never on-to-off: %v", got)
+	if got := switchedOn(live, next); strings.Join(got, ",") != "a" {
+		t.Fatalf("only an existing scope going off-to-on is a move: %v", got)
+	}
+	if got := addedOnServer(live, next); strings.Join(got, ",") != "d" {
+		t.Fatalf("a new or restored scope with the own server: %v", got)
+	}
+}
+
+// A removed scope that used the own server comes back without a comparison: no core serves it yet.
+func TestCutoverGuard_RestoredScope(t *testing.T) {
+	oldCfg, oldVersion, oldGuard := currentConfig.Load(), version, cutoverGuard
+	t.Cleanup(func() { currentConfig.Store(oldCfg); version, cutoverGuard = oldVersion, oldGuard })
+	currentConfig.Store(&config.Cluster{NodeID: "core-1", Role: config.RoleCore1})
+	live := &config.Cluster{}
+	next := &config.Cluster{Scopes: map[string]config.ScopeConfig{"office": {DHCPLocalServer: true}}}
+	cutoverGuard = newCutoverGuard(nil, nil, nil)
+
+	version = activation.OwnDHCPVersion
+	if err := checkCutover(live, next, false, "admin"); err != nil {
+		t.Fatalf("restore refused: %v", err)
+	}
+	version = "0.9.8.10"
+	if err := checkCutover(live, next, false, "admin"); err == nil || !strings.Contains(err.Error(), activation.OwnDHCPVersion) {
+		t.Fatalf("an older core must still refuse it: %v", err)
 	}
 }
 
