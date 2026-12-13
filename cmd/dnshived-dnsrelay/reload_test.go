@@ -21,6 +21,8 @@ var hotChanges = map[string]struct {
 	got  func(*Config) any
 	want any
 }{
+	"local_reverse":             {`["10.0.0.0/24"]`, func(c *Config) any { return c.LocalReverse }, []string{"10.0.0.0/24"}},
+	"query_log":                 {`true`, func(c *Config) any { return c.QueryLog }, true},
 	"upstreams":                 {`["127.0.0.2"]`, func(c *Config) any { return c.Upstreams }, []string{"127.0.0.2"}},
 	"allowed_interfaces":        {`["lo"]`, func(c *Config) any { return c.AllowedInterfaces }, []string{"lo"}},
 	"rate_limit":                {`7`, func(c *Config) any { return c.RateLimit }, 7},
@@ -164,12 +166,12 @@ func TestReload_ABadConfigurationChangesNothing(t *testing.T) {
 	before := conf()
 	pb := pools()
 	for name, body := range map[string]string{
-		"not json":          `{`,
-		"bad scope":         `{"upstreams":["127.0.0.1"],"allowed_interfaces":["lo"],"rate_limit_scope":"galaxy"}`,
-		"no upstreams":      `{"allowed_interfaces":["lo"]}`,
-		"upstream port":     `{"upstreams":["127.0.0.1:5353"],"allowed_interfaces":["lo"]}`,
-		"upstream not ipv4": `{"upstreams":["::1"],"allowed_interfaces":["lo"]}`,
-		"bad duration":      `{"upstreams":["127.0.0.1"],"allowed_interfaces":["lo"],"timeout":"soon"}`,
+		"not json":           `{`,
+		"bad scope":          `{"upstreams":["127.0.0.1"],"allowed_interfaces":["lo"],"rate_limit_scope":"galaxy"}`,
+		"no upstreams":       `{"allowed_interfaces":["lo"]}`,
+		"upstream port":      `{"upstreams":["127.0.0.1:0"],"allowed_interfaces":["lo"]}`,
+		"upstream is a name": `{"upstreams":["resolver.example"],"allowed_interfaces":["lo"]}`,
+		"bad duration":       `{"upstreams":["127.0.0.1"],"allowed_interfaces":["lo"],"timeout":"soon"}`,
 	} {
 		p := filepath.Join(t.TempDir(), "bad.json")
 		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {

@@ -192,4 +192,7 @@ func (u configUpdate) keepStaged(next, staged *config.Cluster) {
 	if u.ScopeStartBatch == nil {
 		next.ScopeStartBatch = staged.ScopeStartBatch
 	}
+	if u.OwnServers == nil {
+		next.OwnServers = staged.OwnServers
+	}
 }

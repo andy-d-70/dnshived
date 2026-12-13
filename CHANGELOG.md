@@ -4,6 +4,8 @@
 
 **New**
 
+- A cluster setting, own_servers, serves DHCP and DNS without dnsmasq. It can be switched on once every core is up to date and every scope can be answered by the own server, and off again; no daemon is restarted for it.
+- DNS without dnsmasq: the DNS relay forwards to the cluster's DNS servers itself and understands the same server forms dnsmasq did (IPv4 or IPv6, other ports, servers for single domains, local-only domains, a source address or interface, or no servers at all), answers reverse lookups for the served networks itself, gives every DHCP address a reverse name, and logs queries when query logging is on.
 - Many scopes are set up and removed much faster: the VLAN interfaces are created in batches without starting a program per interface, and removed scopes' interfaces are deleted in one step. A helper that has not been restarted yet is used as before.
 - DHCP by dnshived's own server keeps running when the cores have no lease leader (for example one of two cores down): each core then gives new addresses only from its own share of the pool, so two cores never hand out the same one. Existing leases and reservations are not affected. Until now such scopes were handed to dnsmasq.
 - Moving a scope to another core: the core that gives it up now releases its permission on the other cores as soon as its relay has closed, and they look at once; until now the new core had to wait up to 15 seconds for the permission to run out, with no DHCP on that scope meanwhile. A core running an older version ignores the release and behaves as before.

@@ -811,6 +811,10 @@ type Cluster struct {
 	// not handed to the relays or the web interface.
 	AccessListActive bool `json:"access_list_active,omitempty"`
 
+	// OwnServers serves DHCP and DNS without dnsmasq: every scope uses the relays' own DHCP server and the DNS
+	// relay answers and forwards itself.
+	OwnServers bool `json:"own_servers,omitempty"`
+
 	// AccessAlwaysFrom is set by the agent when it renders a relay config from a partial cluster copy: it replaces
 	// the list AccessAlways would derive. It is never stored.
 	AccessAlwaysFrom []string `json:"-"`
@@ -1043,10 +1047,16 @@ type documentV2Extra struct {
 
 	// ReachTargets is left out while there are none, so a cluster without a list keeps its hash.
 	ReachTargets []string `json:"reach_targets,omitempty"`
+
+	// OwnServers is left out while off.
+	OwnServers bool `json:"own_servers,omitempty"`
 }
 
 // ConfigDocumentHash returns a stable, truncated SHA-256 digest over every
 // field a coordination-plane config push actually distributes.
+// OwnDHCP says whether the relays' own server answers the scope.
+func (c Cluster) OwnDHCP(sc ScopeConfig) bool { return c.OwnServers || sc.DHCPLocalServer }
+
 func (c *Cluster) documentJSON() ([]byte, error) {
 	normalizedScopes := make(map[string]ScopeConfig, len(c.Scopes))
 	for name, sc := range c.Scopes {

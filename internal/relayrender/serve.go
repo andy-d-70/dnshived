@@ -23,7 +23,7 @@ import (
 func LocalServeStatus(cluster config.Cluster, opts Options) map[string]string {
 	out := map[string]string{}
 	for name, sc := range cluster.Scopes {
-		if !sc.DHCPLocalServer {
+		if !cluster.OwnDHCP(sc) {
 			continue
 		}
 		_, why := serveScope(cluster, name, opts)

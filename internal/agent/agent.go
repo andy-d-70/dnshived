@@ -407,6 +407,8 @@ type Agent struct {
 	coreDNSAddress  string
 	coreDHCPAddress string
 
+	ownServers atomic.Bool // config.Cluster.OwnServers
+
 	// coreDNSQueryLogging mirrors config.Cluster.CoreDNSQueryLogging.
 	coreDNSQueryLogging bool
 
@@ -1332,6 +1334,12 @@ func (a *Agent) ScopeBeaconSnapshot() []topobeacon.ScopeStatus {
 	return snap
 }
 
+// SetOwnServers tells the agent that the cluster serves without dnsmasq.
+func (a *Agent) SetOwnServers(on bool) {
+	a.ownServers.Store(on)
+	a.dnsRenderVer.Add(1)
+}
+
 func (a *Agent) SetCoreDNSQueryLogging(enabled bool) {
 	a.coreDNSQueryLogging = enabled
 	a.dnsRenderVer.Add(1)
@@ -1698,6 +1706,8 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 	cluster := config.Cluster{
 		Scopes:                a.resolveScopeParents(scopes),
 		CoreDNSAddress:        a.coreDNSAddress,
+		CoreDNSQueryLogging:   a.coreDNSQueryLogging,
+		OwnServers:            a.ownServers.Load(),
 		DNSRelayCacheSize:     a.dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: a.dnsRelayCacheMaxBytes,
 	}

@@ -4,7 +4,9 @@
 package main
 
 import (
+	"dnshived/internal/relayrender"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -77,6 +79,9 @@ func checkFeatureGates(live, next *config.Cluster) error {
 	if err := checkVRRPReuse(live, next); err != nil {
 		return err
 	}
+	if err := checkOwnServers(live, next); err != nil {
+		return err
+	}
 	if err := checkStartBatch(live, next); err != nil {
 		return err
 	}
@@ -84,6 +89,34 @@ func checkFeatureGates(live, next *config.Cluster) error {
 		return err
 	}
 	return checkClusterKeyChange(live, next)
+}
+
+// ownServersGuard says whether every core can serve without dnsmasq; installed by main.
+var ownServersGuard func() activation.Result
+
+// checkOwnServers allows switching dnsmasq off only when every core can do without it and the relays' own DHCP
+// server can answer every scope. Switching back is never refused.
+func checkOwnServers(live, next *config.Cluster) error {
+	if next == nil || !next.OwnServers || live != nil && live.OwnServers {
+		return nil
+	}
+	if ownServersGuard != nil {
+		if res := ownServersGuard(); !res.Active {
+			return fmt.Errorf("own_servers: %s", versionBlockers(res))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(next.Scopes)) {
+		if next.Scopes[name].DNSMasqDisabled {
+			continue
+		}
+		if why := relayrender.ServeCheck(*next, name); why != "" {
+			return fmt.Errorf("own_servers: the own DHCP server cannot answer scope %s: %s", name, why)
+		}
+	}
+	if _, why := directServers(next); why != "" {
+		return fmt.Errorf("own_servers: %s", why)
+	}
+	return nil
 }
 
 // checkStartBatch refuses to change the batch size while a core would drop the setting.

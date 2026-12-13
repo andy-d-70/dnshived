@@ -117,6 +117,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	if live.CoreDHCPAddress != candidate.CoreDHCPAddress {
 		out = append(out, clusterDiffEntry{"core_dhcp_address", fmt.Sprintf("%q → %q", live.CoreDHCPAddress, candidate.CoreDHCPAddress)})
 	}
+	if live.OwnServers != candidate.OwnServers {
+		out = append(out, clusterDiffEntry{"own_servers", fmt.Sprintf("%v → %v", live.OwnServers, candidate.OwnServers)})
+	}
 	if live.CoreDNSQueryLogging != candidate.CoreDNSQueryLogging {
 		out = append(out, clusterDiffEntry{"core_dns_query_logging", fmt.Sprintf("%v → %v", live.CoreDNSQueryLogging, candidate.CoreDNSQueryLogging)})
 	}

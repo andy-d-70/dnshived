@@ -93,6 +93,10 @@ type Config struct {
 	// no matter what. Both are absent until every core can enforce the list.
 	Access       *access.Config `json:"access,omitempty"`
 	AccessAlways []string       `json:"access_always,omitempty"`
+	// LocalReverse are the served subnets: a reverse name in one that the table does not hold does not exist.
+	LocalReverse []string `json:"local_reverse,omitempty"`
+	// QueryLog writes one line per query.
+	QueryLog bool `json:"query_log,omitempty"`
 	// TableFile is the answer table the daemon publishes; names in it are answered here instead of being forwarded.
 	// Empty means the relay only forwards. A reload picks up a change.
 	TableFile string `json:"table_file,omitempty"`
@@ -868,6 +872,7 @@ type dnsResponse struct {
 
 type upstreamClient struct {
 	addr     *net.UDPAddr
+	source   string
 	conn     *net.UDPConn
 	mu       sync.Mutex
 	pending  map[uint16]chan *dnsResponse
@@ -876,13 +881,19 @@ type upstreamClient struct {
 	lastFail atomic.Int64
 }
 
-func newUpstreamClient(addr *net.UDPAddr) (*upstreamClient, error) {
-	conn, err := net.DialUDP("udp4", nil, addr)
+func newUpstreamClient(addr *net.UDPAddr, source string) (*upstreamClient, error) {
+	c, err := sourceDialer("udp", source).Dial("udp", addr.String())
 	if err != nil {
 		return nil, err
 	}
+	conn, ok := c.(*net.UDPConn)
+	if !ok {
+		_ = c.Close()
+		return nil, fmt.Errorf("upstream %s: not a UDP socket", addr)
+	}
 	uc := &upstreamClient{
 		addr:    addr,
+		source:  source,
 		conn:    conn,
 		pending: make(map[uint16]chan *dnsResponse),
 	}
@@ -1005,6 +1016,7 @@ func (uc *upstreamClient) isHealthy() bool { return uc.healthy.Load() }
 
 type upstreamPool struct {
 	addr    *net.UDPAddr
+	source  string
 	size    int
 	clients []*upstreamClient
 	mu      sync.RWMutex
@@ -1025,11 +1037,11 @@ func (p *upstreamPool) close() {
 	p.mu.Unlock()
 }
 
-func newUpstreamPool(addr *net.UDPAddr, size int, parent context.Context) (*upstreamPool, error) {
+func newUpstreamPool(addr *net.UDPAddr, source string, size int, parent context.Context) (*upstreamPool, error) {
 	ctx, cancel := context.WithCancel(parent)
-	pool := &upstreamPool{addr: addr, size: size, cancel: cancel}
+	pool := &upstreamPool{addr: addr, source: source, size: size, cancel: cancel}
 	for i := 0; i < size; i++ {
-		uc, err := newUpstreamClient(addr)
+		uc, err := newUpstreamClient(addr, source)
 		if err != nil {
 			cancel()
 			for _, c := range pool.clients {
@@ -1065,7 +1077,7 @@ func (p *upstreamPool) reaper(ctx context.Context) {
 
 			// Replace outside the lock
 			for _, i := range deadIdx {
-				newClient, err := newUpstreamClient(p.addr)
+				newClient, err := newUpstreamClient(p.addr, p.source)
 				if err == nil {
 					p.mu.Lock()
 					p.clients[i].conn.Close()
@@ -2041,6 +2053,7 @@ func reloadConfig(configPath string) {
 		cfgPtr.Store(old)
 		return
 	}
+	setLocalReverse(next)
 	if err := applyUpstreams(shutdownCtx, next); err != nil {
 		logger.Printf("[RELOAD] upstreams: %v (the running upstreams stay)", err)
 	}
@@ -2058,9 +2071,10 @@ func randomUint16() uint16 {
 	return uint16(time.Now().UnixNano() & 0xFFFF)
 }
 
-func forwardTCP(upstream *net.UDPAddr, query []byte, timeout time.Duration) ([]byte, error) {
-	addr := &net.TCPAddr{IP: upstream.IP, Port: upstream.Port}
-	conn, err := net.DialTimeout("tcp4", addr.String(), timeout)
+func forwardTCP(upstream *net.UDPAddr, source string, query []byte, timeout time.Duration) ([]byte, error) {
+	d := sourceDialer("tcp", source)
+	d.Timeout = timeout
+	conn, err := d.Dial("tcp", upstream.String())
 	if err != nil {
 		return nil, err
 	}
@@ -2103,6 +2117,26 @@ func sendUDPReply(conn *net.UDPConn, client *net.UDPAddr, resp []byte) {
 }
 
 func conf() *Config { return cfgPtr.Load() }
+
+var reverseNets atomic.Pointer[[]netip.Prefix]
+
+func localReverse() []netip.Prefix {
+	if p := reverseNets.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+func setLocalReverse(c *Config) {
+	nets := parsePrefixes(c.LocalReverse)
+	reverseNets.Store(&nets)
+}
+
+func logQuery(proto, qname string, qtype uint16, client net.IP) {
+	if c := conf(); c != nil && c.QueryLog {
+		logger.Printf("query %s %q type %d from %s", proto, qname, qtype, client)
+	}
+}
 
 func pools() []*upstreamPool {
 	if p := upstreamPools.Load(); p != nil {
@@ -2207,6 +2241,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 	}
 	qname, qtype, qclass, _ := parseQuestion(packet)
 	rawQName, _ := parseRawQName(packet)
+	logQuery("udp", qname, qtype, client.IP)
 
 	if aclDenies(acl, qname, qtype) {
 		aclDeniedTotal.Add(1)
@@ -2261,6 +2296,11 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 	}
 
 	opts := readQuery(packet)
+	if resp, ok := answerHere(packet, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
+		localAnsweredTotal.Add(1)
+		sendUDPReply(conn, client, forClient(resp, packet, opts, true, false))
+		return
+	}
 	cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass, do: opts.do, cd: opts.cd}
 
 	if isCacheableType(qtype) && !opts.noCache {
@@ -2350,7 +2390,7 @@ func (f udpForward) run() {
 	binary.BigEndian.PutUint16(modified[0:2], newID)
 
 	var lastErr error
-	for _, pool := range orderedPools(time.Now()) {
+	for _, pool := range orderedPools(time.Now(), upstreamsFor(forwardQNameLower)) {
 		resp, usedID, err := pool.query(modified, conf().Timeout.D())
 		if err != nil {
 			upstreamErrors.Add(1)
@@ -2373,7 +2413,7 @@ func (f udpForward) run() {
 				copy(tcpQuery, modified)
 				binary.BigEndian.PutUint16(tcpQuery[0:2], originalID)
 			}
-			tcpResp, err := forwardTCP(pool.addr, tcpQuery, conf().TCPTimeout.D())
+			tcpResp, err := forwardTCP(pool.addr, pool.source, tcpQuery, conf().TCPTimeout.D())
 			if err == nil {
 				if validateDNSResponse(tcpResp, originalID, forwardQName, qtype, qclass) {
 					resp = tcpResp
@@ -2603,6 +2643,11 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		}
 
 		opts := readQuery(query)
+		if resp, ok := answerHere(query, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
+			localAnsweredTotal.Add(1)
+			writeTCPResponse(conn, forClient(resp, query, opts, false, false))
+			continue
+		}
 		cacheKey := cacheKey{qnameRaw: string(bytes.ToLower(rawForwardName)), qtype: qtype, qclass: qclass, do: opts.do, cd: opts.cd}
 
 		if isCacheableType(qtype) && !opts.noCache {
@@ -2640,8 +2685,8 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 
 		// Held explicitly, released at every exit point below instead of deferred.
 		var resp []byte
-		for _, pool := range orderedPools(time.Now()) {
-			r, err := forwardTCP(pool.addr, queryToSend, conf().TCPTimeout.D())
+		for _, pool := range orderedPools(time.Now(), upstreamsFor(forwardQNameLower)) {
+			r, err := forwardTCP(pool.addr, pool.source, queryToSend, conf().TCPTimeout.D())
 			if err == nil {
 				resp = r
 				break
@@ -2802,6 +2847,7 @@ func main() {
 	shutdownCtx, shutdownCancel = context.WithCancel(context.Background())
 	defer shutdownCancel()
 
+	setLocalReverse(conf())
 	if err := applyUpstreams(shutdownCtx, conf()); err != nil {
 		logger.Fatalf("failed to create the upstream pools: %v", err)
 	}
@@ -2960,81 +3006,14 @@ func parseConfig(data []byte) (*Config, error) {
 	if c.AddrRefreshInterval.D() <= 0 {
 		c.AddrRefreshInterval = Duration(2 * time.Second)
 	}
+	// An empty list is allowed and means: answer what is held here, forward nothing. A missing one is a broken file.
+	if c.Upstreams == nil {
+		return nil, fmt.Errorf("no upstreams in the configuration")
+	}
 	if _, err := parseUpstreams(c.Upstreams); err != nil {
 		return nil, err
 	}
 	return c, nil
-}
-
-func parseUpstreams(list []string) ([]*net.UDPAddr, error) {
-	var out []*net.UDPAddr
-	for _, s := range list {
-		s = strings.TrimSpace(s)
-		host, port, err := net.SplitHostPort(s)
-		if err != nil {
-			host = s
-			port = "53"
-		}
-		ip := net.ParseIP(host).To4()
-		if ip == nil {
-			return nil, fmt.Errorf("invalid upstream IPv4 address: %q", s)
-		}
-		p, err := net.LookupPort("udp", port)
-		if err != nil {
-			return nil, fmt.Errorf("invalid upstream port %q: %w", port, err)
-		}
-		if p != 53 {
-			return nil, fmt.Errorf("upstream DNS port must be 53, got %d", p)
-		}
-		out = append(out, &net.UDPAddr{IP: ip, Port: 53})
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("no upstream DNS servers configured")
-	}
-	return out, nil
-}
-
-// applyUpstreams makes the pools match the configuration: a pool whose address and size are unchanged is kept, new
-// ones are opened first, the list is swapped in one step and the pools that are no longer wanted are closed.
-func applyUpstreams(parent context.Context, c *Config) error {
-	want, err := parseUpstreams(c.Upstreams)
-	if err != nil {
-		return err
-	}
-	old := pools()
-	next := make([]*upstreamPool, 0, len(want))
-	var created []*upstreamPool
-	reused := make(map[*upstreamPool]bool)
-	for _, addr := range want {
-		var found *upstreamPool
-		for _, p := range old {
-			if !reused[p] && p.addr.IP.Equal(addr.IP) && p.size == c.UpstreamSocketPoolSize {
-				found = p
-				break
-			}
-		}
-		if found != nil {
-			reused[found] = true
-			next = append(next, found)
-			continue
-		}
-		p, err := newUpstreamPool(addr, c.UpstreamSocketPoolSize, parent)
-		if err != nil {
-			for _, n := range created {
-				n.close()
-			}
-			return fmt.Errorf("upstream %s: %w", addr, err)
-		}
-		created = append(created, p)
-		next = append(next, p)
-	}
-	upstreamPools.Store(&next)
-	for _, p := range old {
-		if !reused[p] {
-			p.close()
-		}
-	}
-	return nil
 }
 
 func ipToUint32(ip net.IP) uint32 {

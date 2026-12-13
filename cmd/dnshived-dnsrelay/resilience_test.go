@@ -26,7 +26,7 @@ func listenLocal(t *testing.T, ip string) *net.UDPConn {
 
 func usePool(t *testing.T, addr *net.UDPAddr) *upstreamPool {
 	t.Helper()
-	p, err := newUpstreamPool(addr, 4, context.Background())
+	p, err := newUpstreamPool(addr, "", 4, context.Background())
 	if err != nil {
 		t.Fatalf("newUpstreamPool: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestTimeoutsDoNotSwitchForwardingOff(t *testing.T) {
 	if !p.isHealthy() {
 		t.Error("timeouts must not mark the sockets dead")
 	}
-	if got := orderedPools(time.Now()); len(got) != 1 {
+	if got := orderedPools(time.Now(), pools()); len(got) != 1 {
 		t.Errorf("the only resolver must still be tried, got %d", len(got))
 	}
 }
@@ -122,10 +122,10 @@ func TestSilentResolverIsTriedAfterTheAnsweringOne(t *testing.T) {
 	upstreamPools.Store(&[]*upstreamPool{a, b})
 	defer upstreamPools.Store(old)
 	now := time.Now()
-	if got := orderedPools(now); got[0] != a {
+	if got := orderedPools(now, pools()); got[0] != a {
 		t.Error("a silent resolver gets one probe first")
 	}
-	if got := orderedPools(now); got[0] != b || got[1] != a {
+	if got := orderedPools(now, pools()); got[0] != b || got[1] != a {
 		t.Error("between probes the answering resolver comes first and none is dropped")
 	}
 }
