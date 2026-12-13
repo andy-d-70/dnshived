@@ -35,6 +35,11 @@ func LocalServeStatus(cluster config.Cluster, opts Options) map[string]string {
 // ServeCheck says why the scope cannot be answered by the relays' own server ("" = it can), leaving out the
 // multi-core lease replication condition the render checks live.
 func ServeCheck(cluster config.Cluster, name string) string {
+	// node_ip is each core's own and filled in after a commit: a scope being added has none yet.
+	if sc, ok := cluster.Scopes[name]; ok && sc.NodeIP == "" {
+		sc.NodeIP = sc.VIP
+		cluster.Scopes = map[string]config.ScopeConfig{name: sc}
+	}
 	_, why := serveScope(cluster, name, Options{LeaseSync: true})
 	return why
 }

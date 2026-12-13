@@ -297,3 +297,15 @@ func TestServeScope_OptionsAsDnsmasqApplies(t *testing.T) {
 		t.Fatalf("options %q, want %q", got, want)
 	}
 }
+
+// node_ip is each core's own and filled in after the commit, so a scope that is being added has none yet.
+func TestServeCheckNewScopeWithoutNodeIP(t *testing.T) {
+	c := config.Cluster{Scopes: map[string]config.ScopeConfig{"new": {Parent: "eth0", VLANID: 10, VIP: "192.0.2.254/24",
+		Gateway: "192.0.2.1", DHCPRange: [2]string{"192.0.2.100", "192.0.2.200"}}}}
+	if why := ServeCheck(c, "new"); why != "" {
+		t.Fatalf("refused: %s", why)
+	}
+	if c.Scopes["new"].NodeIP != "" {
+		t.Fatal("the check must not change the configuration")
+	}
+}
