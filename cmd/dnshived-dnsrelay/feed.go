@@ -106,6 +106,7 @@ func setFeedSocket(parent context.Context, path string) {
 	c := dnsfeed.NewConsumer(dnsfeed.ConsumerOptions{
 		Dial: dialFeed(path),
 		OnTable: func(t *dnsanswer.Table, i dnsfeed.Info) {
+			heldAbove.Store(nil)
 			localTable.Store(t)
 			feedState.active.Store(true)
 			feedTablesTotal.Add(1)
