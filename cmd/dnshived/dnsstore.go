@@ -229,6 +229,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 	opts := dnsservice.Options{
 		Dir:       storeDir,
 		TablePath: filepath.Join(dir, "dnstable.bin"),
+		TableMode: 0o644, // the DNS relay has a user of its own
 		Keys:      keys,
 		Store:     st,
 		Input:     dnsStoreInput,

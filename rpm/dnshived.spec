@@ -128,7 +128,7 @@ getent passwd dnshived-dnsrelay >/dev/null || \
             -c "dnshived DNS relay" dnshived-dnsrelay
 usermod -aG dnshived-dnsrelay dnshived
 # The running daemon may start the new DNS relay unit while the upgrade is still under way.
-chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || :
+chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || :
 exit 0
 
 %post
@@ -232,7 +232,7 @@ elif [ "$1" -ge 2 ]; then
     rm -f /run/dnshived-relay/*.track
     systemctl try-restart dnshived-relay.service >/dev/null 2>&1 || :
     # The DNS relay has a user of its own from this version on.
-    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || :
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin 2>/dev/null || :
     chown -R dnshived-dnsrelay:dnshived-dnsrelay /var/lib/dnshived-dnsrelay 2>/dev/null || :
     systemctl daemon-reload >/dev/null 2>&1 || :
     systemctl try-restart dnshived-dnsrelay.service >/dev/null 2>&1 || :
