@@ -133,7 +133,8 @@ if [ "$1" -ge 2 ]; then
         mkdir -p /run/dnshived-rename
         systemctl is-enabled -q dnshived-relay.service && touch /run/dnshived-rename/enabled
         systemctl is-active -q dnshived-relay.service && touch /run/dnshived-rename/active
-        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl stop dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl disable dnshived-relay.service >/dev/null 2>&1 || :
     fi
 fi
 # The running daemon may start the new DNS relay unit while the upgrade is still under way.
@@ -256,16 +257,17 @@ fi
 exit 0
 
 %posttrans
-if [ -e /run/dnshived-rename ]; then
     if [ -d /run/systemd/system ]; then
-        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        # Stopped on its own: "disable --now" does nothing for a unit whose file is already gone.
+        systemctl stop dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl disable dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl unmask --runtime dnshived-dhcp-relay.service >/dev/null 2>&1 || :
         rm -f /etc/systemd/system/multi-user.target.wants/dnshived-relay.service
         systemctl daemon-reload >/dev/null 2>&1 || :
         [ ! -e /run/dnshived-rename/enabled ] || systemctl enable dnshived-dhcp-relay.service >/dev/null 2>&1 || :
         [ ! -e /run/dnshived-rename/active ] || systemctl start dnshived-dhcp-relay.service >/dev/null 2>&1 || :
         rm -rf /run/dnshived-rename
     fi
-fi
 
 %preun
 if [ "$1" -eq 0 ]; then
@@ -295,7 +297,8 @@ exit 0
 systemctl daemon-reload >/dev/null 2>&1 || :
 # Going back to a release from before the unit was renamed: it does not know this one, which holds the DHCP sockets.
 if [ "$1" -ge 1 ] && [ ! -e %{_unitdir}/dnshived-dhcp-relay.service ]; then
-    systemctl disable --now dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+    systemctl stop dnshived-dhcp-relay.service >/dev/null 2>&1 || :
+    systemctl disable dnshived-dhcp-relay.service >/dev/null 2>&1 || :
     rm -f /etc/systemd/system/multi-user.target.wants/dnshived-dhcp-relay.service
 fi
 if [ "$1" -eq 0 ] && command -v semodule >/dev/null 2>&1; then

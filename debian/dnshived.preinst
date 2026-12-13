@@ -20,7 +20,8 @@ if [ "$1" = "upgrade" ]; then
         mkdir -p /run/dnshived-rename
         systemctl is-enabled -q dnshived-relay.service && touch /run/dnshived-rename/enabled
         systemctl is-active -q dnshived-relay.service && touch /run/dnshived-rename/active
-        systemctl disable --now dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl stop dnshived-relay.service >/dev/null 2>&1 || :
+        systemctl disable dnshived-relay.service >/dev/null 2>&1 || :
     fi
 fi
 
