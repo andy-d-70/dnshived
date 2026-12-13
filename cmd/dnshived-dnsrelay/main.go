@@ -1449,28 +1449,10 @@ func isCacheableType(qtype uint16) bool {
 	}
 }
 
-func makeServFail(query []byte) []byte {
-	resp := make([]byte, len(query))
-	copy(resp, query)
-	flags := binary.BigEndian.Uint16(resp[2:4])
-	flags |= 0x8000
-	flags &^= 0xF
-	flags |= 0x2
-	binary.BigEndian.PutUint16(resp[2:4], flags)
-	return resp
-}
+func makeServFail(query []byte) []byte { return errorReply(query, 2) }
 
 // makeRefused builds a real REFUSED (RCODE 5) response.
-func makeRefused(query []byte) []byte {
-	resp := make([]byte, len(query))
-	copy(resp, query)
-	flags := binary.BigEndian.Uint16(resp[2:4])
-	flags |= 0x8000
-	flags &^= 0xF
-	flags |= 0x5
-	binary.BigEndian.PutUint16(resp[2:4], flags)
-	return resp
-}
+func makeRefused(query []byte) []byte { return errorReply(query, 5) }
 
 func encodeName(name string) ([]byte, error) {
 	if name == "" {
@@ -2299,7 +2281,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			droppedTotal.Add(1)
 			return
 		}
-		sendUDPReply(conn, client, makeSynthesizedAnswer(packet, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord))
+		sendUDPReply(conn, client, withOPT(makeSynthesizedAnswer(packet, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord), packet))
 		return
 	}
 
@@ -2333,6 +2315,7 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 
 	opts := readQuery(packet)
 	if resp, ok := answerHere(packet, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
+		resp = withOPT(resp, packet)
 		localAnsweredTotal.Add(1)
 		sendUDPReply(conn, client, forClient(resp, packet, opts, true, false))
 		return
@@ -2652,7 +2635,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 				droppedTotal.Add(1)
 				continue
 			}
-			writeTCPResponse(conn, makeSynthesizedAnswer(query, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord))
+			writeTCPResponse(conn, withOPT(makeSynthesizedAnswer(query, qnameEnd, decision.answer, decision.answerTTL, decision.hasRecord), query))
 			continue
 		}
 
@@ -2697,6 +2680,7 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 
 		opts := readQuery(query)
 		if resp, ok := answerHere(query, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
+			resp = withOPT(resp, query)
 			localAnsweredTotal.Add(1)
 			writeTCPResponse(conn, forClient(resp, query, opts, false, false))
 			continue
