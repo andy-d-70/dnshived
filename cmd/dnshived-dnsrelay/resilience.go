@@ -85,8 +85,8 @@ func acquireForward(ip net.IP) (release func(), ok bool) {
 }
 
 // orderedPools puts resolvers that stopped answering last, retries one first now and then, and never skips all.
-func orderedPools(now time.Time) []*upstreamPool {
-	list := slices.Clone(pools())
+func orderedPools(now time.Time, servers []*upstreamPool) []*upstreamPool {
+	list := slices.Clone(servers)
 	rank := make(map[*upstreamPool]int, len(list))
 	for _, p := range list {
 		if p.silent.Load() < silentAfter && p.isHealthy() {

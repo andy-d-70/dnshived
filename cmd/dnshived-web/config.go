@@ -66,6 +66,7 @@ type configPushPayload struct {
 	CoreDNSAddress        string                `json:"core_dns_address"`
 	CoreDHCPAddress       string                `json:"core_dhcp_address"`
 	CoreDNSQueryLogging   bool                  `json:"core_dns_query_logging"`
+	OwnServers            bool                  `json:"own_servers"`
 	DNSRelayCacheSize     int                   `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                   `json:"dnsrelay_cache_max_bytes"`
 	ScopeStartBatch       int                   `json:"scope_start_batch"`
@@ -1218,6 +1219,7 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 		CoreDNSAddress:        strings.TrimSpace(f.Get("core_dns_address")),
 		CoreDHCPAddress:       strings.TrimSpace(f.Get("core_dhcp_address")),
 		CoreDNSQueryLogging:   f.Get("core_dns_query_logging") != "",
+		OwnServers:            f.Get("own_servers") != "",
 		DNSRelayCacheSize:     dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: dnsRelayCacheMaxBytes,
 		ScopeStartBatch:       scopeStartBatch,
@@ -1380,6 +1382,7 @@ func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 		ScopeDefaults: c.ScopeDefaults, DefaultDHCPOptions: c.DefaultDHCPOptions,
 		CoreDNSAddress: c.CoreDNSAddress, CoreDHCPAddress: c.CoreDHCPAddress,
 		CoreDNSQueryLogging:   c.CoreDNSQueryLogging,
+		OwnServers:            c.OwnServers,
 		DNSRelayCacheSize:     c.DNSRelayCacheSize,
 		DNSRelayCacheMaxBytes: c.DNSRelayCacheMaxBytes,
 		ScopeStartBatch:       c.ScopeStartBatch,

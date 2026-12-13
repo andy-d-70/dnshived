@@ -135,7 +135,7 @@ func (s *Source) Counts() map[Group]int {
 
 func settingsPresent(c *config.Cluster) bool {
 	return c.LogLevel != "" || c.ProbeIntervalMS != 0 || c.DNSRelayCacheSize != 0 || c.DNSRelayCacheMaxBytes != 0 || c.ScopeStartBatch != 0 ||
-		c.CoreDNSQueryLogging || c.SanityCheckDisabled || c.BackupEnabled || c.BackupIntervalHours != 0 ||
+		c.CoreDNSQueryLogging || c.OwnServers || c.SanityCheckDisabled || c.BackupEnabled || c.BackupIntervalHours != 0 ||
 		c.BackupRetentionCount != 0 || c.BackupReplicateToPeers || c.CoreDNSAddress != "" || c.CoreDHCPAddress != ""
 }
 
@@ -624,6 +624,7 @@ func applySettings(out *config.Cluster, src *config.Cluster, mode Mode, gr *Grou
 		{"dnsrelay_cache_size", out.DNSRelayCacheSize, src.DNSRelayCacheSize, func() { out.DNSRelayCacheSize = src.DNSRelayCacheSize }, src.DNSRelayCacheSize == 0},
 		{"scope_start_batch", out.ScopeStartBatch, src.ScopeStartBatch, func() { out.ScopeStartBatch = src.ScopeStartBatch }, src.ScopeStartBatch == 0},
 		{"dnsrelay_cache_max_bytes", out.DNSRelayCacheMaxBytes, src.DNSRelayCacheMaxBytes, func() { out.DNSRelayCacheMaxBytes = src.DNSRelayCacheMaxBytes }, src.DNSRelayCacheMaxBytes == 0},
+		{"own_servers", out.OwnServers, src.OwnServers, func() { out.OwnServers = src.OwnServers }, !src.OwnServers},
 		{"core_dns_query_logging", out.CoreDNSQueryLogging, src.CoreDNSQueryLogging, func() { out.CoreDNSQueryLogging = src.CoreDNSQueryLogging }, !src.CoreDNSQueryLogging},
 		{"sanity_check_disabled", out.SanityCheckDisabled, src.SanityCheckDisabled, func() { out.SanityCheckDisabled = src.SanityCheckDisabled }, !src.SanityCheckDisabled},
 		{"core_dns_address", out.CoreDNSAddress, src.CoreDNSAddress, func() { out.CoreDNSAddress = src.CoreDNSAddress }, src.CoreDNSAddress == ""},

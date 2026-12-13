@@ -16,7 +16,8 @@ import (
 )
 
 func TestFileTable_FollowsTheConfiguration(t *testing.T) {
-	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }}
+	t.Cleanup(func() { dnsrelayrender.SetTableFiles("") })
+	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }, files: true}
 	load := func() (*dnsanswer.Table, os.FileInfo) {
 		t.Helper()
 		b, err := os.ReadFile(f.path)
@@ -59,7 +60,7 @@ func TestFileTable_FollowsTheConfiguration(t *testing.T) {
 
 func TestFileTable_LeaseNamesAndDirectForwarding(t *testing.T) {
 	defer dnsrelayrender.SetDirectUpstreams(nil)
-	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }, direct: true}
+	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }, files: true, direct: true}
 	cfg := func(records []config.DNSRecord, servers ...string) *config.Cluster {
 		return &config.Cluster{
 			GlobalDNSRecords: records,
@@ -79,7 +80,7 @@ func TestFileTable_LeaseNamesAndDirectForwarding(t *testing.T) {
 	good := cfg(nil, "9.9.9.9", "1.1.1.1#53")
 
 	f.update(good, nil)
-	if got := upstreams(good); got == "9.9.9.9,1.1.1.1" {
+	if got := upstreams(good); got == "9.9.9.9,1.1.1.1#53" {
 		t.Fatal("without the client names dnsmasq is still needed")
 	}
 	f.update(good, leases)
@@ -91,14 +92,12 @@ func TestFileTable_LeaseNamesAndDirectForwarding(t *testing.T) {
 	if err != nil || tb.Records() != 2 {
 		t.Fatalf("want the client name and its reverse: %v, %d records", err, tb.Records())
 	}
-	if got := upstreams(good); got != "9.9.9.9,1.1.1.1" {
+	if got := upstreams(good); got != "9.9.9.9,1.1.1.1#53" {
 		t.Fatalf("upstreams %q", got)
 	}
 	for name, c := range map[string]*config.Cluster{
 		"unanswerable record": cfg([]config.DNSRecord{{Name: "broken.lan.", Type: "A", Value: "no"}}, "9.9.9.9"),
-		"ipv6 server":         cfg(nil, "9.9.9.9", "2620:fe::fe"),
-		"other port":          cfg(nil, "9.9.9.9#5353"),
-		"per domain server":   cfg(nil, "/corp/10.0.0.1"),
+		"not an address":      cfg(nil, "resolver.example"),
 		"no server":           cfg(nil),
 	} {
 		f.update(good, leases)
@@ -112,5 +111,55 @@ func TestFileTable_LeaseNamesAndDirectForwarding(t *testing.T) {
 	f.update(logging, leases)
 	if got := upstreams(logging); got != dnscentralrender.DefaultAddress {
 		t.Errorf("query logging: upstreams %q", got)
+	}
+}
+
+func TestFileTable_WithoutDnsmasq(t *testing.T) {
+	t.Cleanup(func() { dnsrelayrender.SetDirectUpstreams(nil); dnsrelayrender.SetTableFiles("") })
+	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }}
+	cfg := &config.Cluster{
+		OwnServers:          true,
+		CoreDNSQueryLogging: true,
+		GlobalDNSRecords:    []config.DNSRecord{{Name: "a.lan.", Type: "A", Value: "192.0.2.1"}, {Name: "broken.lan.", Type: "A", Value: "no"}},
+		ScopeDefaults:       &config.ScopeDefaults{Upstream: []string{"2620:fe::fe", "9.9.9.9#5353", "/corp/10.0.0.1"}},
+		Scopes:              map[string]config.ScopeConfig{"s": {Parent: "eth0", VLANID: 10, NodeIP: "192.0.2.5/24"}},
+	}
+	f.update(cfg, nil)
+	r, err := dnsrelayrender.RenderRelayConfig(*cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(r.Upstreams, ",") != "2620:fe::fe,9.9.9.9#5353,/corp/10.0.0.1" || !r.QueryLog || strings.Join(r.LocalReverse, ",") != "192.0.2.0/24" {
+		t.Fatalf("relay config %+v", r)
+	}
+	if dnsrelayrender.TableFile() != f.path {
+		t.Fatal("the relay is not told about the table")
+	}
+	read := func() int {
+		b, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tb, _, err := dnsanswer.DecodeTable(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tb.Records()
+	}
+	if got := read(); got != 2 {
+		t.Fatalf("%d records; a broken record or query logging must not empty the table", got)
+	}
+	none := &config.Cluster{OwnServers: true, Scopes: cfg.Scopes}
+	f.update(none, nil)
+	if r, err = dnsrelayrender.RenderRelayConfig(*none); err != nil || len(r.Upstreams) != 0 {
+		t.Fatalf("no servers configured: upstreams %v, %v", r.Upstreams, err)
+	}
+	back := &config.Cluster{Scopes: cfg.Scopes}
+	f.update(back, nil)
+	if r, err = dnsrelayrender.RenderRelayConfig(*back); err != nil || strings.Join(r.Upstreams, ",") != dnscentralrender.DefaultAddress || dnsrelayrender.TableFile() != "" {
+		t.Fatalf("switched off again: upstreams %v table %q %v", r.Upstreams, dnsrelayrender.TableFile(), err)
+	}
+	if got := read(); got != 0 {
+		t.Fatalf("%d records left in a table nobody updates any more", got)
 	}
 }

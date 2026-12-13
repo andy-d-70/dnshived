@@ -8,6 +8,7 @@ package dnsrelayrender
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"os"
 	"slices"
 	"sort"
@@ -32,6 +33,10 @@ type RelayConfig struct {
 	// every core can enforce the list.
 	Access       *access.Config `json:"access,omitempty"`
 	AccessAlways []string       `json:"access_always,omitempty"`
+
+	// LocalReverse and QueryLog are set while the relay forwards itself: dnsmasq did both until then.
+	LocalReverse []string `json:"local_reverse,omitempty"`
+	QueryLog     bool     `json:"query_log,omitempty"`
 }
 
 // directUpstreams, while set, are written into the relay config in place of the central dnsmasq.
@@ -40,7 +45,7 @@ var directUpstreams atomic.Pointer[[]string]
 // SetDirectUpstreams makes the relay forward to these servers itself; nil goes back to the central dnsmasq. Safe for
 // concurrent use.
 func SetDirectUpstreams(list []string) {
-	if len(list) == 0 {
+	if list == nil {
 		directUpstreams.Store(nil)
 		return
 	}
@@ -60,6 +65,7 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 	}
 	if direct := directUpstreams.Load(); direct != nil {
 		cfg.Upstreams = slices.Clone(*direct)
+		cfg.QueryLog = cluster.CoreDNSQueryLogging
 	}
 
 	if cluster.Access != nil && cluster.AccessListActive {
@@ -79,6 +85,9 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 			continue
 		}
 		cfg.AllowedInterfaces = append(cfg.AllowedInterfaces, ifname.InterfaceName(sc.Parent, sc.VLANID))
+		if p, err := netip.ParsePrefix(sc.NodeIP); err == nil && p.Addr().Is4() && directUpstreams.Load() != nil {
+			cfg.LocalReverse = append(cfg.LocalReverse, p.Masked().String())
+		}
 	}
 
 	if len(cfg.AllowedInterfaces) == 0 {
@@ -87,12 +96,34 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 	return cfg, nil
 }
 
-// TableFile, when set by the daemon, is written into the relay config as the answer table to serve from.
-var TableFile string
+type tables struct {
+	file    string
+	retired []string
+}
 
-// RetiredTableFiles are tables the daemon does not write in this run; a relay config naming one loses the entry,
-// so an outdated table is never served after its switch went off.
-var RetiredTableFiles []string
+var tableFiles atomic.Pointer[tables]
+
+// SetTableFiles names the answer table written into the relay config ("" = none) and the tables not written any
+// more: a relay config naming one of those loses the entry, so an outdated table is never served after its switch
+// went off. Safe for concurrent use.
+func SetTableFiles(file string, retired ...string) {
+	tableFiles.Store(&tables{file, slices.Clone(retired)})
+}
+
+// TableFile is the answer table set with SetTableFiles.
+func TableFile() string {
+	if t := tableFiles.Load(); t != nil {
+		return t.file
+	}
+	return ""
+}
+
+func retiredTableFiles() []string {
+	if t := tableFiles.Load(); t != nil {
+		return t.retired
+	}
+	return nil
+}
 
 // FeedSocket, when set by the daemon, is written into the relay config as the socket to follow the table feed on.
 var FeedSocket string
@@ -126,15 +157,23 @@ func WriteRelayConfig(path string, cluster config.Cluster) error {
 	if rendered.CacheMaxBytes != 0 {
 		existing["cache_max_bytes"] = rendered.CacheMaxBytes
 	}
-	if TableFile != "" {
-		existing["table_file"] = TableFile
-	} else if name, _ := existing["table_file"].(string); name != "" && slices.Contains(RetiredTableFiles, name) {
+	if file := TableFile(); file != "" {
+		existing["table_file"] = file
+	} else if name, _ := existing["table_file"].(string); name != "" && slices.Contains(retiredTableFiles(), name) {
 		delete(existing, "table_file")
 	}
 	if FeedSocket != "" {
 		existing["feed_socket"] = FeedSocket
 	} else {
 		delete(existing, "feed_socket")
+	}
+	delete(existing, "local_reverse")
+	delete(existing, "query_log")
+	if len(rendered.LocalReverse) > 0 {
+		existing["local_reverse"] = rendered.LocalReverse
+	}
+	if rendered.QueryLog {
+		existing["query_log"] = true
 	}
 	if rendered.Access != nil {
 		existing["access"] = rendered.Access

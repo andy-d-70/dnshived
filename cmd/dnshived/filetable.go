@@ -4,7 +4,6 @@
 package main
 
 import (
-	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,101 +33,145 @@ func dnsFilesEnabled() bool {
 	return err == nil
 }
 
-// fileTable publishes the relay's answer table for one configuration after another. Not safe for concurrent use.
+// fileTable publishes the relay's answer table for one configuration after another. The relay answers and forwards
+// itself while the cluster serves without dnsmasq (config own_servers), or where the switch files say so. Not safe
+// for concurrent use.
 type fileTable struct {
-	path   string
-	chown  func(string) error
-	cfg    *config.Cluster
-	leases *[]config.DNSRecord
-	direct bool
-	why    string
-	digest [32]byte
-	wrote  bool
+	path      string
+	storePath string // set when the DNS store writes the table; only the forwarding is decided then
+	chown     func(string) error
+	cfg       *config.Cluster
+	leases    *[]config.DNSRecord
+	files     bool // dns-files.enable
+	direct    bool // dns-direct.enable
+	why       string
+	digest    [32]byte
+	wrote     bool
 }
 
-// update writes the table of c unless it is already published. With query logging on the table stays empty, because
-// the log is written by dnsmasq and an answer from the relay would be missing from it. A table that cannot be built
-// is replaced by an empty one: forwarding everything is right, an outdated answer is not.
+// off stops the relay from being pointed at a table: one left from an earlier run is emptied, so a relay that still
+// names it forwards everything.
+func (f *fileTable) off() {
+	dnsrelayrender.SetDirectUpstreams(nil)
+	dnsrelayrender.SetTableFiles("", filepath.Join(filepath.Dir(f.path), "dnstable.bin"), f.path)
+	if _, err := os.Stat(f.path); err == nil {
+		f.write(&dnsanswer.Spec{NegTTL: dnsStoreNegTTL})
+		f.wrote = false
+	}
+}
+
+func (f *fileTable) write(spec *dnsanswer.Spec) (*dnsanswer.Table, bool) {
+	table, err := spec.Build()
+	if err != nil {
+		loglevel.Warnf("[DNSFILES:ERROR] %v", err)
+		return nil, false
+	}
+	if f.wrote && table.Digest() == f.digest {
+		return table, true
+	}
+	if err := config.ReplaceFile(f.path, dnsanswer.EncodeTable(spec, table.Digest()), 0o640); err != nil {
+		loglevel.Warnf("[DNSFILES:ERROR] write %s: %v", f.path, err)
+		return nil, false
+	}
+	if err := f.chown(f.path); err != nil {
+		loglevel.Warnf("[DNSFILES:ERROR] chown %s: %v", f.path, err)
+		return nil, false
+	}
+	f.digest, f.wrote = table.Digest(), true
+	loglevel.Infof("[DNSFILES] answer table: %d names, %d records", table.Names(), table.Records())
+	return table, true
+}
+
+// update writes the table of c unless it is already published. While dnsmasq writes the query log the table stays
+// empty, because an answer from the relay would be missing from it. A table that cannot be built is replaced by an
+// empty one: forwarding everything is right, an outdated answer is not.
 func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
 	if c == nil || c == f.cfg && leases == f.leases {
 		return
 	}
+	if f.storePath != "" {
+		dnsrelayrender.SetTableFiles(f.storePath)
+		f.setDirect(c, leases, "")
+		f.cfg, f.leases = c, leases
+		return
+	}
+	if !f.files && !c.OwnServers {
+		f.off()
+		f.cfg, f.leases = c, leases
+		return
+	}
+	// The client names of the last run stay in the table until this run knows them.
+	if _, err := os.Stat(f.path); err == nil && c.OwnServers && leases == nil && !f.wrote {
+		dnsrelayrender.SetTableFiles(f.path)
+		f.setDirect(c, leases, "")
+		return
+	}
 	var records []config.DNSRecord
-	if !c.CoreDNSQueryLogging {
+	if c.OwnServers || !c.CoreDNSQueryLogging {
 		records = dnscentralrender.Records(*c)
 		if leases != nil {
 			records = append(records, *leases...)
 		}
 	}
 	spec, errs := dnsdata.SpecFromRecords(records, uint32(time.Now().Unix()), dnsStoreNegTTL)
-	table, err := spec.Build()
-	if err != nil {
+	problem := ""
+	if len(errs) > 0 {
+		problem = "a record cannot be answered by the relay: " + errs[0].Error()
+	}
+	if _, err := spec.Build(); err != nil {
 		loglevel.Warnf("[DNSFILES:ERROR] %v; the relay forwards every query", err)
-		f.setDirect(c, leases, "the answer table cannot be built")
-		spec = &dnsanswer.Spec{Serial: spec.Serial, NegTTL: spec.NegTTL}
-		if table, err = spec.Build(); err != nil {
-			loglevel.Warnf("[DNSFILES:ERROR] empty table: %v", err)
-			return
-		}
+		problem = "the answer table cannot be built"
+		spec, errs = &dnsanswer.Spec{Serial: spec.Serial, NegTTL: spec.NegTTL}, nil
 	}
-	unbuilt := ""
-	if len(errs) > 0 {
-		unbuilt = "a record cannot be answered by the relay: " + errs[0].Error()
-	}
-	if f.wrote && table.Digest() == f.digest {
-		f.cfg, f.leases = c, leases
-		f.setDirect(c, leases, unbuilt)
+	if _, ok := f.write(spec); !ok {
 		return
 	}
-	if err := config.ReplaceFile(f.path, dnsanswer.EncodeTable(spec, table.Digest()), 0o640); err != nil {
-		loglevel.Warnf("[DNSFILES:ERROR] write %s: %v", f.path, err)
-		return
+	if len(errs) > 0 && (f.cfg == nil || f.cfg != c) {
+		loglevel.Warnf("[DNSFILES] %d record(s) the relay cannot answer, first: %v", len(errs), errs[0])
 	}
-	if err := f.chown(f.path); err != nil {
-		loglevel.Warnf("[DNSFILES:ERROR] chown %s: %v", f.path, err)
-		return
-	}
-	f.cfg, f.leases, f.digest, f.wrote = c, leases, table.Digest(), true
-	f.setDirect(c, leases, unbuilt)
-	loglevel.Infof("[DNSFILES] answer table: %d names, %d records", table.Names(), table.Records())
-	if len(errs) > 0 {
-		loglevel.Warnf("[DNSFILES] %d record(s) left to dnsmasq, first: %v", len(errs), errs[0])
-	}
+	f.cfg, f.leases = c, leases
+	dnsrelayrender.SetTableFiles(f.path)
+	f.setDirect(c, leases, problem)
 }
 
-// directServers returns the cluster's DNS servers in the form the relay takes: IPv4, port 53.
+// directServers returns the cluster's DNS servers in the form the relay takes.
 func directServers(c *config.Cluster) ([]string, string) {
-	if c.ScopeDefaults == nil || len(c.ScopeDefaults.Upstream) == 0 {
-		return nil, "no DNS servers to forward to are configured"
+	out := []string{}
+	if c.ScopeDefaults == nil {
+		return out, ""
 	}
-	var out []string
 	for _, s := range c.ScopeDefaults.Upstream {
-		addr, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimSpace(s), "#53"))
-		if err != nil || !addr.Is4() {
-			return nil, "the relay cannot forward to " + s + " (IPv4 addresses on port 53 only)"
+		s = strings.TrimSpace(s)
+		if !dnsrelayrender.ValidServer(s) {
+			return nil, "the relay cannot forward to " + s
 		}
-		out = append(out, addr.String())
+		out = append(out, s)
 	}
 	return out, ""
 }
 
-// setDirect points the relay at the cluster's DNS servers when nothing is left that only dnsmasq can do, and back to
-// dnsmasq otherwise. The table has been written before.
+// setDirect points the relay at the cluster's DNS servers. Without own_servers that happens only when nothing is left
+// that only dnsmasq can do; with it there is no dnsmasq to go back to.
 func (f *fileTable) setDirect(c *config.Cluster, leases *[]config.DNSRecord, problem string) {
-	if !f.direct {
+	if !f.direct && !c.OwnServers {
+		dnsrelayrender.SetDirectUpstreams(nil)
 		return
 	}
 	servers, why := directServers(c)
-	switch {
-	case problem != "":
-		why = problem
-	case c.CoreDNSQueryLogging:
-		why = "DNS query logging is on and written by dnsmasq"
-	case leases == nil:
-		why = "the DHCP client names are not known yet"
-	}
-	if why != "" {
-		servers = nil
+	if !c.OwnServers {
+		switch {
+		case problem != "":
+			why = problem
+		case c.CoreDNSQueryLogging:
+			why = "DNS query logging is on and written by dnsmasq"
+		case leases == nil:
+			why = "the DHCP client names are not known yet"
+		case len(servers) == 0:
+			why = "no DNS servers to forward to are configured"
+		}
+		if why != "" {
+			servers = nil
+		}
 	}
 	dnsrelayrender.SetDirectUpstreams(servers)
 	if state := why + strings.Join(servers, ","); state != f.why {
@@ -136,24 +179,21 @@ func (f *fileTable) setDirect(c *config.Cluster, leases *[]config.DNSRecord, pro
 		if why != "" {
 			loglevel.Infof("[DNSDIRECT] DNS still goes through dnsmasq: %s", why)
 		} else {
-			loglevel.Infof("[DNSDIRECT] the relay forwards to %s itself", strings.Join(servers, ", "))
+			loglevel.Infof("[DNSDIRECT] the relay forwards itself to [%s]", strings.Join(servers, ", "))
 		}
 	}
 }
 
-// startFileTable keeps the table current. With the switch off, a table left from an earlier run is emptied, so a
-// relay that still names it forwards everything.
+// startFileTable keeps the table and the relay's forwarding current.
 func startFileTable(leases func() *[]config.DNSRecord) {
-	f := &fileTable{path: filepath.Join(dataDir(currentConfig.Load()), fileTableName), chown: ownership.Dnshived}
-	if dnsStoreEnabled() || !dnsFilesEnabled() {
-		if _, err := os.Stat(f.path); err == nil {
-			f.update(&config.Cluster{}, nil)
-		}
-		return
-	}
+	cfg := currentConfig.Load()
+	f := &fileTable{path: filepath.Join(dataDir(cfg), fileTableName), chown: ownership.Dnshived, files: dnsFilesEnabled()}
 	_, err := os.Stat(dnsDirectEnableFile)
 	f.direct = err == nil
-	f.update(currentConfig.Load(), leases())
+	if dnsStoreEnabled() {
+		f.storePath = filepath.Join(dataDir(cfg), "dnstable.bin")
+	}
+	f.update(cfg, leases())
 	go func() {
 		for range time.Tick(time.Second) {
 			f.update(currentConfig.Load(), leases())

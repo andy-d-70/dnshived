@@ -266,15 +266,16 @@ func main() {
 	}
 	go loglevel.Summarize(context.Background())
 	currentConfig.Store(cfg)
-	if dnsStoreEnabled() {
-		dnsrelayrender.TableFile = filepath.Join(dataDir(cfg), "dnstable.bin")
+	switch {
+	case dnsStoreEnabled():
+		dnsrelayrender.SetTableFiles(filepath.Join(dataDir(cfg), "dnstable.bin"))
 		if dnsFeedEnabled() {
 			dnsrelayrender.FeedSocket = filepath.Join(dataDir(cfg), "dnsfeed.sock")
 		}
-	} else if dnsFilesEnabled() {
-		dnsrelayrender.TableFile = filepath.Join(dataDir(cfg), fileTableName)
-	} else {
-		dnsrelayrender.RetiredTableFiles = []string{filepath.Join(dataDir(cfg), "dnstable.bin"), filepath.Join(dataDir(cfg), fileTableName)}
+	case dnsFilesEnabled() || cfg.OwnServers:
+		dnsrelayrender.SetTableFiles(filepath.Join(dataDir(cfg), fileTableName))
+	default:
+		dnsrelayrender.SetTableFiles("", filepath.Join(dataDir(cfg), "dnstable.bin"), filepath.Join(dataDir(cfg), fileTableName))
 	}
 	labprofile.Start(func() string { return dataDir(currentConfig.Load()) })
 	outage.rules.active.Store(cfg.OutageRulesActive)
@@ -424,6 +425,7 @@ func main() {
 	ag.SetCoreDNSAddress(cfg.CoreDNSAddress)
 	ag.SetCoreDHCPAddress(cfg.CoreDHCPAddress)
 	ag.SetCoreDNSQueryLogging(cfg.CoreDNSQueryLogging)
+	ag.SetOwnServers(cfg.OwnServers)
 	ag.SetDNSRelayCacheSize(cfg.DNSRelayCacheSize)
 	ag.SetDNSRelayCacheMaxBytes(cfg.DNSRelayCacheMaxBytes)
 	ag.SetScopeStartBatch(cfg.ScopeStartBatch)
@@ -1147,6 +1149,7 @@ func main() {
 	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
 	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
 	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }
+	ownServersGuard = func() activation.Result { return evaluateActivation(observer, activation.OwnServersVersion) }
 	pskChangeGuard = func() activation.Result { return evaluateActivation(observer, activation.DatabaseKeyVersion) }
 	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
 
@@ -2321,6 +2324,8 @@ type configUpdate struct {
 	// ScopeStartBatch left out (an older web interface) keeps the stored value.
 	ScopeStartBatch     *int `json:"scope_start_batch,omitempty"`
 	SanityCheckDisabled bool `json:"sanity_check_disabled"`
+	// OwnServers left out (an older web interface) keeps the stored value.
+	OwnServers *bool `json:"own_servers,omitempty"`
 
 	// Access is the access list: absent leaves it unchanged, null clears it.
 	Access json.RawMessage `json:"access"`
@@ -2393,6 +2398,9 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 		c.ScopeStartBatch = *u.ScopeStartBatch
 	}
 	c.SanityCheckDisabled = u.SanityCheckDisabled
+	if u.OwnServers != nil {
+		c.OwnServers = *u.OwnServers
+	}
 	c.BackupEnabled = u.BackupEnabled
 	c.BackupIntervalHours = u.BackupIntervalHours
 	c.BackupRetentionCount = u.BackupRetentionCount
@@ -2492,6 +2500,7 @@ func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Age
 		ag.SetCoreDNSAddress(current.CoreDNSAddress)
 		ag.SetCoreDHCPAddress(current.CoreDHCPAddress)
 		ag.SetCoreDNSQueryLogging(current.CoreDNSQueryLogging)
+		ag.SetOwnServers(current.OwnServers)
 		ag.SetDNSRelayCacheSize(current.DNSRelayCacheSize)
 		ag.SetDNSRelayCacheMaxBytes(current.DNSRelayCacheMaxBytes)
 		ag.SetScopeStartBatch(current.ScopeStartBatch)

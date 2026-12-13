@@ -72,7 +72,7 @@ func RenderRelayConfigWith(cluster config.Cluster, serverAddr string, opts Optio
 			Network:          network,
 		}
 		ci.LeaseSecs, ci.PoolSize = floodInputs(cluster, name)
-		if sc.DHCPLocalServer {
+		if cluster.OwnDHCP(sc) {
 			ci.Serve, _ = serveScope(cluster, name, opts)
 		}
 		if ci.Serve == nil {

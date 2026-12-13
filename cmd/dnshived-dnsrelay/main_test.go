@@ -1181,7 +1181,7 @@ func TestUpstreamClientQuery_CollisionAvoidsClobberingExistingPending(t *testing
 	}
 	defer listener.Close()
 
-	uc, err := newUpstreamClient(listener.LocalAddr().(*net.UDPAddr))
+	uc, err := newUpstreamClient(listener.LocalAddr().(*net.UDPAddr), "")
 	if err != nil {
 		t.Fatalf("newUpstreamClient: %v", err)
 	}
