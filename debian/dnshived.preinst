@@ -1,0 +1,19 @@
+#!/bin/sh
+set -e
+
+# Before the new files are unpacked: the running daemon may start the new DNS relay unit while the upgrade is still
+# under way, so its user and its access to its two files have to be there already.
+if command -v adduser >/dev/null && { [ "$1" = "install" ] || [ "$1" = "upgrade" ]; }; then
+    if ! getent group dnshived-dnsrelay >/dev/null; then
+        addgroup --system dnshived-dnsrelay
+    fi
+    if ! getent passwd dnshived-dnsrelay >/dev/null; then
+        adduser --system --no-create-home --home /nonexistent --shell /usr/sbin/nologin \
+                --ingroup dnshived-dnsrelay dnshived-dnsrelay
+    fi
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || true
+fi
+
+#DEBHELPER#
+
+exit 0
