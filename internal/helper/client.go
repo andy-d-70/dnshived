@@ -26,6 +26,8 @@ type Request struct {
 	// Action: manage-unit only. Iface: link-up.
 	Action string `json:"action,omitempty"`
 	Iface  string `json:"iface,omitempty"`
+	// Items: create-interfaces and delete-interfaces only.
+	Items []InterfaceItem `json:"items,omitempty"`
 }
 
 // Response matches the helper's output.
@@ -36,6 +38,7 @@ type Response struct {
 	VRRPDump     string   `json:"vrrp_dump,omitempty"`
 	Throttled    bool     `json:"throttled,omitempty"`
 	JournalLines []string `json:"journal_lines,omitempty"`
+	Results      []string `json:"results,omitempty"`
 }
 
 // Client communicates with dnshived-helper over a Unix socket.
@@ -55,12 +58,16 @@ func NewClient(socketPath string) *Client {
 // roundTrip sends a request and returns the full response, including
 // fields (like GateState) that a plain success/error result would discard.
 func (c *Client) roundTrip(req Request) (Response, error) {
+	return c.roundTripWithin(req, c.timeout)
+}
+
+func (c *Client) roundTripWithin(req Request, timeout time.Duration) (Response, error) {
 	conn, err := net.DialTimeout("unix", c.socketPath, c.timeout)
 	if err != nil {
 		return Response{}, fmt.Errorf("helper connect: %w", err)
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(c.timeout))
+	conn.SetDeadline(time.Now().Add(timeout))
 
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return Response{}, fmt.Errorf("helper send: %w", err)

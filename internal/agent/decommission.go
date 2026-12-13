@@ -81,6 +81,14 @@ func (a *Agent) DecommissionRemovedScopes() (removed []string, saveErr error) {
 	known := loadKnownScopes(a.dataDir)
 	removed = removedScopes(known, currentScopes)
 
+	var targets []scopeTarget
+	for _, name := range removed {
+		if !isUnsafeScopeName(name) {
+			targets = append(targets, scopeTarget{name, config.ScopeConfig{Parent: known[name].Parent, VLANID: known[name].VLANID}})
+		}
+	}
+	a.deleteInterfaces(targets)
+
 	for _, name := range removed {
 		if isUnsafeScopeName(name) {
 			loglevel.Warnf("[AGENT:WARN] known-scopes entry %q looks unsafe — skipping teardown for it", name)
@@ -88,14 +96,12 @@ func (a *Agent) DecommissionRemovedScopes() (removed []string, saveErr error) {
 		}
 
 		ks := known[name]
-		sc := config.ScopeConfig{Parent: ks.Parent, VLANID: ks.VLANID}
 		reason := "no longer in config"
 		if cur, stillConfigured := currentScopes[name]; stillConfigured {
 			reason = fmt.Sprintf("moved from %s.%d to %s.%d", ks.Parent, ks.VLANID, cur.Parent, cur.VLANID)
 		}
 		loglevel.Infof("[AGENT:DECOMMISSION] scope %s %s — tearing down %s.%d and its dnsmasq unit",
 			name, reason, ks.Parent, ks.VLANID)
-		a.deleteInterface(name, sc)
 		if err := a.stopDnsmasqUnit(name); err != nil {
 			loglevel.Warnf("[AGENT:WARN] scope %s: stop dnsmasq: %v", name, err)
 		}
