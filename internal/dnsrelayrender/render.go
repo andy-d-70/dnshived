@@ -53,6 +53,9 @@ func SetDirectUpstreams(list []string) {
 	directUpstreams.Store(&c)
 }
 
+// Direct says whether the relay is being told to forward itself.
+func Direct() bool { return directUpstreams.Load() != nil }
+
 func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 	upstream := cluster.CoreDNSAddress
 	if upstream == "" {

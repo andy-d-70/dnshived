@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Andreas Dunkl
+
+package agent
+
+import (
+	"testing"
+	"time"
+
+	"dnshived/internal/leasesync"
+)
+
+func TestMergeLeaseFile(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1000, 0)
+	old := "duid 00:01\n2000 02:00:00:00:00:01 10.0.0.1 old 01:aa\n5000 02:00:00:00:00:02 10.0.0.2 keep *\n"
+	got := mergeLeaseFile(old, []leasesync.SyncedLease{
+		{MAC: "02:00:00:00:00:0A", IP: "10.0.0.1", Hostname: "new", ExpiresAt: 3000},
+		{MAC: "02:00:00:00:00:0b", IP: "10.0.0.2", Hostname: "shorter", ExpiresAt: 3000},
+		{MAC: "02:00:00:00:00:0c", IP: "10.0.0.3", Hostname: "evil\nname", ExpiresAt: 0},
+		{MAC: "02:00:00:00:00:0d", IP: "10.0.0.4", ExpiresAt: 900},
+		{MAC: "not a mac", IP: "10.0.0.5", ExpiresAt: 3000},
+	}, now)
+	want := "duid 00:01\n3000 02:00:00:00:00:0a 10.0.0.1 new *\n5000 02:00:00:00:00:02 10.0.0.2 keep *\n0 02:00:00:00:00:0c 10.0.0.3 * *\n"
+	if got != want {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	if mergeLeaseFile("", nil, now) != "" {
+		t.Fatal("nothing to write stays empty")
+	}
+}

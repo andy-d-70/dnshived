@@ -71,7 +71,9 @@ func (l *leaseRuntime) importPass(cfg *config.Cluster, path string, now time.Tim
 		return
 	}
 	im := &l.imp
-	if st.ModTime().Equal(im.mtime) && st.Size() == im.size && now.Sub(im.full) < leaseImportForced {
+	// Without dnsmasq the file only changes when it was written last; looking again at a stale one would bring
+	// released leases back.
+	if st.ModTime().Equal(im.mtime) && st.Size() == im.size && (cfg.OwnServers || now.Sub(im.full) < leaseImportForced) {
 		return
 	}
 	leases, err := dhcplease.ParseFile(path)
