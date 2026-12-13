@@ -60,6 +60,5 @@ func SpecFromRecords(records []config.DNSRecord, serial, negTTL uint32) (*dnsans
 		names.Add(r.name)
 		spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: r.name, Type: dnsanswer.TypePTR, TTL: r.ttl, RData: w})
 	}
-	equalPTRTTL(spec.RRs)
 	return spec, errs
 }

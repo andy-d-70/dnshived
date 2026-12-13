@@ -5,6 +5,7 @@ package dnsanswer
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -235,7 +236,10 @@ func (b *Builder) Build(serial, negTTL uint32) (*Table, error) {
 				if a.Type != b.Type {
 					return int(a.Type) - int(b.Type)
 				}
-				return bytes.Compare(a.RData, b.RData)
+				if c := bytes.Compare(a.RData, b.RData); c != 0 {
+					return c
+				}
+				return cmp.Compare(a.TTL, b.TTL) // of two equal records the lower TTL is kept
 			})
 		}
 		uniq := p.rrs[:0]
@@ -254,9 +258,10 @@ func (b *Builder) Build(serial, negTTL uint32) (*Table, error) {
 			h.Write([]byte{byte(len(wire)), p.flags})
 			h.Write(wire)
 		}
-		// The digest covers the sorted records, so it does not depend on the order kept here.
+		// An RRset is served with one TTL, the lowest (RFC 2181 5.2). The digest covers the sorted records as the spec
+		// has them, so neither this nor the order kept here changes it.
 		for i, rr := range inGivenOrder(uniq, given) {
-			t.rrs = append(t.rrs, rrEnt{typ: rr.Type, rdLen: uint16(len(rr.RData)), ttl: rr.TTL, rdOff: uint32(len(t.arena))})
+			t.rrs = append(t.rrs, rrEnt{typ: rr.Type, rdLen: uint16(len(rr.RData)), ttl: lowestTTL(uniq, rr.Type), rdOff: uint32(len(t.arena))})
 			t.arena = append(t.arena, rr.RData...)
 			if h != nil {
 				sorted := uniq[i]
@@ -369,4 +374,17 @@ func inGivenOrder(sorted, given []RR) []RR {
 	}
 	slices.SortStableFunc(out[first:last], func(a, b RR) int { return at[string(a.RData)] - at[string(b.RData)] })
 	return out
+}
+
+// lowestTTL is the lowest TTL of the records of one type; sorted holds them next to each other.
+func lowestTTL(sorted []RR, typ uint16) uint32 {
+	i, _ := slices.BinarySearchFunc(sorted, typ, func(rr RR, t uint16) int { return cmp.Compare(rr.Type, t) })
+	low := sorted[i].TTL
+	for _, rr := range sorted[i+1:] {
+		if rr.Type != typ {
+			break
+		}
+		low = min(low, rr.TTL)
+	}
+	return low
 }
