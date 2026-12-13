@@ -19,6 +19,7 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/user"
@@ -2026,22 +2027,12 @@ func domainNames(domains []config.LocalDomain) []config.DNSRecord {
 // via central DNS's own reload-capable addn-hosts file. Configured names
 // win; of two clients with one name the earlier lease keeps it.
 func dynamicDNSHosts(scopes map[string]config.ScopeConfig, global []config.DNSRecord, local, peer []leasesync.SyncedLease) (published []dnscentralrender.DynamicHostEntry, refused []string) {
-	staticNames := make(map[string]bool)
+	staticNames := configuredNames(scopes, global)
 	reservedMAC := make(map[string]bool)
-	taken := func(name string) { staticNames[strings.ToLower(strings.TrimSuffix(name, "."))] = true }
 	for _, sc := range scopes {
-		for _, r := range sc.DNSRecords {
-			taken(r.Name)
-		}
 		for _, res := range sc.Reservations {
 			reservedMAC[strings.ToLower(res.MAC)] = true
-			for _, n := range res.DNSNames() {
-				taken(n)
-			}
 		}
-	}
-	for _, r := range global {
-		taken(r.Name)
 	}
 
 	// When an address was first leased may be known to one view only; the choice between two clients of one
@@ -2098,6 +2089,68 @@ func dynamicDNSHosts(scopes map[string]config.ScopeConfig, global []config.DNSRe
 	return published, refused
 }
 
+// configuredNames are the names the configuration holds itself, lower case without a trailing dot.
+func configuredNames(scopes map[string]config.ScopeConfig, global []config.DNSRecord) map[string]bool {
+	names := make(map[string]bool)
+	taken := func(name string) { names[strings.ToLower(strings.TrimSuffix(name, "."))] = true }
+	for _, sc := range scopes {
+		for _, r := range sc.DNSRecords {
+			taken(r.Name)
+		}
+		for _, res := range sc.Reservations {
+			for _, n := range res.DNSNames() {
+				taken(n)
+			}
+		}
+	}
+	for _, r := range global {
+		taken(r.Name)
+	}
+	return names
+}
+
+// generatedDNSHosts names the addresses in use that have no name, "dhcp-" and the address, so that every address
+// has a reverse record.
+func generatedDNSHosts(scopes map[string]config.ScopeConfig, global []config.DNSRecord, published []dnscentralrender.DynamicHostEntry, local, peer []leasesync.SyncedLease) []dnscentralrender.DynamicHostEntry {
+	configured := configuredNames(scopes, global)
+	covered := make(map[string]bool, len(published))
+	used := make(map[string]bool, len(published))
+	for _, p := range published {
+		covered[p.IP] = true
+		used[strings.ToLower(p.Hostname)] = true
+	}
+	var out []dnscentralrender.DynamicHostEntry
+	generate := func(ip string) {
+		addr, err := netip.ParseAddr(ip)
+		if err != nil || !addr.Is4() || covered[ip] {
+			return
+		}
+		name := "dhcp-" + strings.ReplaceAll(ip, ".", "-")
+		if !configured[name] && !used[name] {
+			covered[ip] = true
+			out = append(out, dnscentralrender.DynamicHostEntry{Hostname: name, IP: ip})
+		}
+	}
+	for _, sc := range scopes {
+		for _, res := range sc.Reservations {
+			if len(res.DNSNames()) > 0 {
+				covered[res.IP] = true
+			}
+		}
+	}
+	for _, sc := range scopes {
+		for _, res := range sc.Reservations {
+			generate(res.IP)
+		}
+	}
+	for _, entries := range [][]leasesync.SyncedLease{local, peer} {
+		for _, l := range entries {
+			generate(l.IP)
+		}
+	}
+	return out
+}
+
 // logRefusedNames logs each DHCP name that is not published once, when it first appears. The caller holds
 // coreDNSDynamicHostsMu.
 func (a *Agent) logRefusedNames(refused []string) {
@@ -2120,8 +2173,10 @@ func (a *Agent) applyCoreDNSDynamicHostsFile() (reloaded, throttled bool, err er
 	defer a.coreDNSDynamicHostsMu.Unlock()
 
 	local, peer := a.dhcpLeaseViews()
-	entries, refused := dynamicDNSHosts(a.allScopes(), append(domainNames(a.localDomains), a.globalDNSRecords...), local, peer)
+	scopes, global := a.allScopes(), append(domainNames(a.localDomains), a.globalDNSRecords...)
+	entries, refused := dynamicDNSHosts(scopes, global, local, peer)
 	a.logRefusedNames(refused)
+	entries = append(entries, generatedDNSHosts(scopes, global, entries, local, peer)...)
 	names := make([]config.DNSRecord, len(entries))
 	for i, e := range entries {
 		names[i] = config.DNSRecord{Name: e.Hostname, Type: "A", Value: e.IP}

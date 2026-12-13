@@ -36,7 +36,8 @@ import (
 
 const dnsStoreEnableFile = "/etc/dnshived/dns-store.enable"
 
-const dnsStoreNegTTL = 60
+// dnsStoreNegTTL is short so that a name given out a moment ago is not remembered as missing.
+const dnsStoreNegTTL = 5
 
 // dnsCutoverRefusal: this release keeps the files as the source of all data. Switching the authority off still works.
 const dnsCutoverRefusal = "this version keeps the DNS records in the configuration files; making the DNS database authoritative comes with the data migration in a later version"
