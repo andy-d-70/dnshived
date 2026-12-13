@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -202,7 +203,10 @@ func applyUpstreams(parent context.Context, c *Config) error {
 	}
 	everyPool.Store(&every)
 	list := append([]string{}, c.Upstreams...)
-	appliedUpstreams.Store(&list)
+	// An answer of a server that is no longer asked must not be served from the cache, as dnsmasq emptied it.
+	if prev := appliedUpstreams.Swap(&list); prev != nil && !slices.Equal(*prev, list) {
+		logger.Printf("[CACHE] the DNS servers changed: flushed %d entries", cacheFlushAll())
+	}
 	for _, p := range old {
 		if used[p.key()] != p {
 			p.close()
