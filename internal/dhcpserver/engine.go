@@ -67,6 +67,7 @@ type scope struct {
 	counters           scopeCounters
 	noOfferLogged      time.Time
 	capLogged          time.Time
+	fullUntil          int64 // the pool had no free address: do not search it again before this
 	cfg                Scope
 	network, bcast     uint32
 	start, end         uint32
@@ -373,11 +374,14 @@ func (e *Engine) pick(sc *scope, p *Packet, key string, now time.Time) (uint32, 
 	h := fnv.New32a()
 	h.Write([]byte(key))
 	first := h.Sum32() % size
-	for i := uint32(0); i < size; i++ {
-		ip := sc.start + (first+i)%size
-		if sc.mine(ip) && sc.dynamicFree(ip, key, ms) {
-			return ip, ""
+	if ms >= sc.fullUntil {
+		for i := uint32(0); i < size; i++ {
+			ip := sc.start + (first+i)%size
+			if sc.mine(ip) && sc.dynamicFree(ip, key, ms) {
+				return ip, ""
+			}
 		}
+		sc.fullUntil = ms + fullPoolRecheck.Milliseconds()
 	}
 	if sc.cfg.Parts > 1 {
 		return 0, "no free address in this core's part of the pool (leases are not shared right now)"
@@ -554,6 +558,7 @@ func (e *Engine) release(sc *scope, p *Packet, now time.Time) Result {
 	nl := *l
 	nl.State, nl.Expiry = StateReleased, now.UnixMilli()
 	sc.leases[ip] = &nl
+	sc.fullUntil = 0
 	return Result{Ops: []dnsstore.Op{putLease(&nl)}, Reason: "released"}
 }
 
@@ -884,6 +889,9 @@ func (e *Engine) ApplyRemote(l Lease, rev uint64) {
 	nl := l
 	sc.leases[ip] = &nl
 	sc.indexDevice(ip, &nl)
+	if nl.State != StateActive {
+		sc.fullUntil = 0
+	}
 	if l.State != StateDeclined {
 		cur, ok := sc.byClient[l.ClientKey]
 		if !ok || cur == ip || sc.leases[cur] == nil || sc.leases[cur].Expiry <= l.Expiry {

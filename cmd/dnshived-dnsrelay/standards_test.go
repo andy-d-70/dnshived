@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -247,5 +248,29 @@ func TestAnswerLargerThanTheClientTakesIsTruncated(t *testing.T) {
 	}
 	if got := asked.Load(); got != maxUDPAnswer {
 		t.Errorf("the resolver was asked for up to %d bytes", got)
+	}
+}
+
+func TestCacheKeepsWhatIsAskedFor(t *testing.T) {
+	cacheFlushAll()
+	t.Cleanup(func() { cacheFlushAll() })
+	setCfg(t, func(c *Config) { c.CacheSize = 2 * cacheShardCount })
+	var same []cacheKey
+	for i := 0; len(same) < 3; i++ {
+		k := cacheKey{qnameRaw: strconv.Itoa(i), qtype: 1, qclass: 1}
+		if cacheShardIndex(k) == 0 {
+			same = append(same, k)
+		}
+	}
+	answer := append(testQuery(1, "a"), 0)
+	cacheSet(same[0], answer, 60)
+	cacheSet(same[1], answer, 60)
+	cacheGet(same[0])
+	cacheSet(same[2], answer, 60)
+	if _, ok := cacheGet(same[0]); !ok {
+		t.Error("the entry just asked for was dropped")
+	}
+	if _, ok := cacheGet(same[1]); ok {
+		t.Error("the entry nobody asked for was kept")
 	}
 }

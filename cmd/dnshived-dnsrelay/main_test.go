@@ -800,9 +800,9 @@ func sameShardQNames(t testing.TB, prefix string, n int) []string {
 	return out
 }
 
-func TestCacheSet_ByteCeilingEvictsOldestToStayUnderBudget(t *testing.T) {
+func TestCacheSet_ByteCeilingEvictsLeastRecentlyAsked(t *testing.T) {
 	// Budget fits exactly 2 of these ~500-byte entries — the 3rd must
-	// evict the 1st (oldest, this shard's own FIFO order), not the 2nd.
+	// evict the one asked for least recently: the 2nd, since the 1st is looked up.
 	cacheMaxBytesTestCleanup(t, 1000)
 
 	names := sameShardQNames(t, "bytecap-evict", 3)
@@ -818,11 +818,11 @@ func TestCacheSet_ByteCeilingEvictsOldestToStayUnderBudget(t *testing.T) {
 
 	cacheSet(key3, resp3, 300)
 
-	if _, found := cacheGet(key1); found {
-		t.Error("entry 1 (oldest) should have been evicted once the byte budget was exceeded")
+	if _, found := cacheGet(key2); found {
+		t.Error("entry 2, not asked since it was stored, should have been evicted")
 	}
-	if _, found := cacheGet(key2); !found {
-		t.Error("entry 2 should NOT have been evicted — only the oldest entry needed to go")
+	if _, found := cacheGet(key1); !found {
+		t.Error("entry 1 was just asked for and only one entry needed to go")
 	}
 	if _, found := cacheGet(key3); !found {
 		t.Error("entry 3 (just inserted) should be cached")

@@ -21,6 +21,7 @@
 - DNS relay, malformed queries: answers or a second OPT record in a query get FORMERR and an unknown EDNS version BADVERS (RFC 6891); such queries for local names were passed on to the resolver.
 - DNS relay, answer size: a reply over UDP is never larger than the client's query allows, at most 1232 bytes; a larger one is sent truncated so the client asks over TCP. Before, an answer fetched over TCP from the resolver was forwarded over UDP in full.
 - Lease names `wpad`, `isatap` and `localhost` are not published in DNS; records entered by hand may still use them.
+- Performance under load: the DNS cache drops the least recently asked entry instead of the oldest, so a flood of random names no longer pushes out popular ones; a DHCP pool with no free address is searched at most once a second (5 ms per request on a full /16 before).
 - After an upgrade the configuration moves into the database by itself, once every core runs this version, a backup password is set and nothing is pending: the configuration journal is switched on, every core takes a backup and checks the copy, and the web overview says what is happening. If a check fails the files stay in use and the move can be retried there. `GET /api/v1/data-import` shows the state.
 - A core that restarts without the other cores shows the last committed configuration change; before, its database could show the state one change earlier.
 - Records of one name and type are answered with one TTL, the lowest of theirs (RFC 2181 5.2).
