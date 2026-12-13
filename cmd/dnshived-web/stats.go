@@ -60,12 +60,19 @@ type statsDHCPScope struct {
 	Last      string `json:"last_refusal"`
 }
 
+type statsRelayCounters struct {
+	RequestsSeen, RequestsForwarded, RequestsDropped, RequestsRateLimited, RequestsClientLimit, RepliesForwarded, GateClosedRequests int64
+}
+
+// OtherDrops are the drops that are not simply another core's requests.
+func (c statsRelayCounters) OtherDrops() int64 {
+	return max(c.RequestsDropped-c.GateClosedRequests, 0)
+}
+
 type statsDHCP struct {
-	OK       bool `json:"ok"`
-	Counters *struct {
-		RequestsSeen, RequestsForwarded, RequestsDropped, RequestsRateLimited, RequestsClientLimit, RepliesForwarded int64
-	} `json:"counters"`
-	Server *struct {
+	OK       bool                `json:"ok"`
+	Counters *statsRelayCounters `json:"counters"`
+	Server   *struct {
 		Received   uint64 `json:"received"`
 		Malformed  uint64 `json:"malformed"`
 		Replies    uint64 `json:"replies"`
@@ -94,6 +101,7 @@ type statsIfaceRow struct {
 	Node, Class, Name string
 	DNS               statsDNSVLAN
 	Seen, Dropped     int64
+	Elsewhere         int64  // ignored because another core serves the scope: not a fault
 	Why               string // drop reasons with their counts
 	Scope             statsDHCPScope
 	trouble           uint64
@@ -131,7 +139,10 @@ func ifaceRows(node, class, query string, dns statsDNS, dhcp statsDHCP) []statsI
 		r.Seen = v.RequestsSeen
 		var why []string
 		for reason, n := range v.Drops {
-			if n > 0 {
+			switch {
+			case reason == "gate_closed":
+				r.Elsewhere = n
+			case n > 0:
 				r.Dropped += n
 				why = append(why, reason+" "+strconv.FormatInt(n, 10))
 			}
@@ -170,15 +181,15 @@ var statsTmpl = template.Must(template.New("stats").Parse(`<!doctype html>
 {{end}}</table>{{end}}
 <h2>DHCP</h2>
 <table border="1" cellpadding="4" cellspacing="0" data-stack>
-<tr><th>Core</th><th>Requests</th><th>Replies</th><th>Dropped</th><th>Rate limited</th><th title="requests the own DHCP server could not take into its queue">Server overflow</th><th>Malformed</th><th>Send errors</th></tr>
-{{range .Cores}}{{if .DHCP.Counters}}<tr><td class="{{.Class}}">{{.Node}}</td><td>{{.DHCP.Counters.RequestsSeen}}</td><td>{{.DHCP.Counters.RepliesForwarded}}</td><td>{{.DHCP.Counters.RequestsDropped}}</td><td>{{.DHCP.Counters.RequestsRateLimited}} / {{.DHCP.Counters.RequestsClientLimit}}</td>{{with .DHCP.Server}}<td>{{.Overflow}}</td><td>{{.Malformed}}</td><td>{{.SendErrors}}</td>{{else}}<td>—</td><td>—</td><td>—</td>{{end}}</tr>
+<tr><th>Core</th><th>Requests</th><th>Replies</th><th title="ignored because another core serves the scope: every core hears every request">Served elsewhere</th><th>Dropped</th><th>Rate limited</th><th title="requests the own DHCP server could not take into its queue">Server overflow</th><th>Malformed</th><th>Send errors</th></tr>
+{{range .Cores}}{{if .DHCP.Counters}}<tr><td class="{{.Class}}">{{.Node}}</td><td>{{.DHCP.Counters.RequestsSeen}}</td><td>{{.DHCP.Counters.RepliesForwarded}}</td><td>{{.DHCP.Counters.GateClosedRequests}}</td><td>{{.DHCP.Counters.OtherDrops}}</td><td>{{.DHCP.Counters.RequestsRateLimited}} / {{.DHCP.Counters.RequestsClientLimit}}</td>{{with .DHCP.Server}}<td>{{.Overflow}}</td><td>{{.Malformed}}</td><td>{{.SendErrors}}</td>{{else}}<td>—</td><td>—</td><td>—</td>{{end}}</tr>
 {{end}}{{end}}</table>
 <h2>Per VLAN</h2>
 <form method="get" action="/stats"><input type="search" name="q" value="{{.Query}}" placeholder="interface name"> <button type="submit">Filter</button></form>
 <p class="dim">{{len .Rows}} of {{.Matched}} shown, those with drops or refusals first.</p>
 <table border="1" cellpadding="4" cellspacing="0" data-stack>
-<tr><th>Core</th><th>Interface</th><th>DNS queries</th><th title="rate limited / over the share of waiting queries">DNS limited</th><th>DHCP requests</th><th>Dropped</th><th title="active leases, open offers and declined addresses of the pool">Pool use</th><th>Offers / ACKs</th><th>NAKs</th><th title="requests that found no free address">Pool empty</th></tr>
-{{range .Rows}}<tr><td class="{{.Class}}">{{.Node}}</td><td>{{.Name}}</td><td>{{.DNS.Queries}}</td><td>{{.DNS.RateLimited}} / {{.DNS.WaitingLimited}}</td><td>{{.Seen}}</td><td{{if .Why}} title="{{.Why}}"{{end}}>{{.Dropped}}</td><td>{{if .Scope.Pool}}<span title="{{.Scope.Active}} active, {{.Scope.Offered}} offered, {{.Scope.Declined}} declined">{{.Scope.Active}} / {{.Scope.Pool}}</span>{{else}}—{{end}}</td><td>{{.Scope.Offers}} / {{.Scope.Acks}}</td><td{{if .Scope.Last}} title="latest refusal: {{.Scope.Last}}"{{end}}>{{.Scope.Naks}}</td><td>{{.Scope.Exhausted}}</td></tr>
+<tr><th>Core</th><th>Interface</th><th>DNS queries</th><th title="rate limited / over the share of waiting queries">DNS limited</th><th>DHCP requests</th><th title="ignored because another core serves the scope">Served elsewhere</th><th>Dropped</th><th title="active leases, open offers and declined addresses of the pool">Pool use</th><th>Offers / ACKs</th><th>NAKs</th><th title="requests that found no free address">Pool empty</th></tr>
+{{range .Rows}}<tr><td class="{{.Class}}">{{.Node}}</td><td>{{.Name}}</td><td>{{.DNS.Queries}}</td><td>{{.DNS.RateLimited}} / {{.DNS.WaitingLimited}}</td><td>{{.Seen}}</td><td>{{.Elsewhere}}</td><td{{if .Why}} title="{{.Why}}"{{end}}>{{.Dropped}}</td><td>{{if .Scope.Pool}}<span title="{{.Scope.Active}} active, {{.Scope.Offered}} offered, {{.Scope.Declined}} declined">{{.Scope.Active}} / {{.Scope.Pool}}</span>{{else}}—{{end}}</td><td>{{.Scope.Offers}} / {{.Scope.Acks}}</td><td{{if .Scope.Last}} title="latest refusal: {{.Scope.Last}}"{{end}}>{{.Scope.Naks}}</td><td>{{.Scope.Exhausted}}</td></tr>
 {{end}}</table>
 {{if not .Rows}}<p class="dim">(no traffic counted)</p>{{end}}
 `))
