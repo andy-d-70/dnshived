@@ -120,4 +120,8 @@ if [ "$1" = "configure" ]; then
     deb-systemd-invoke try-restart dnshived-relay.service >/dev/null 2>&1 || true
 fi
 
+if [ "$1" = "configure" ] && [ -n "$2" ]; then
+    /usr/local/bin/dnshived --upgrade-note 2>/dev/null || true
+fi
+
 exit 0

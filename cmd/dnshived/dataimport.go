@@ -5,7 +5,10 @@ package main
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -122,6 +125,43 @@ func (d *dataImport) run(j *cfgJournalRuntime) {
 	d.set("", false)
 }
 
+// upgradeNoteFor is what the package scripts print: "" when this node's configuration will not be moved.
+func upgradeNoteFor(cfg *config.Cluster) string {
+	if cfg.PSK == "" || !isCoreRole(cfg.Role) || dataSourceIsDatabase(dataDir(cfg)) {
+		return ""
+	}
+	entries, err := importEntries(cfg)
+	if err != nil {
+		return ""
+	}
+	seconds := max(1, int(math.Ceil((time.Duration(entries) * importRowTime).Seconds())))
+	return fmt.Sprintf(`
+dnshived: After all cores are upgraded, your configuration is moved into the
+database. This takes about %d s for %s entries. A backup is made first. DNS and
+DHCP keep running; configuration changes wait until it has finished. If any
+check fails, your files stay in use.
+
+`, seconds, groupDigits(entries))
+}
+
+// importEntries is the number of rows the configuration becomes.
+func importEntries(cfg *config.Cluster) (int, error) {
+	tree, err := cfgjournal.Replicated(cfg)
+	if err != nil {
+		return 0, err
+	}
+	rows, err := datarows.Split(tree)
+	return len(rows), err
+}
+
+func groupDigits(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
 // count keeps the number of rows the configuration becomes, for the expected time.
 func (d *dataImport) count(cfg *config.Cluster) {
 	d.mu.Lock()
@@ -130,17 +170,13 @@ func (d *dataImport) count(cfg *config.Cluster) {
 	if known > 0 {
 		return
 	}
-	tree, err := cfgjournal.Replicated(cfg)
-	if err != nil {
-		return
-	}
-	rows, err := datarows.Split(tree)
+	entries, err := importEntries(cfg)
 	if err != nil {
 		loglevel.Warnf("[DATADB] count the entries to import: %v", err)
 		return
 	}
 	d.mu.Lock()
-	d.entries = len(rows)
+	d.entries = entries
 	d.mu.Unlock()
 }
 

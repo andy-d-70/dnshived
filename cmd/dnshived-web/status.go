@@ -1273,7 +1273,9 @@ setting once every node is reachable.</strong></p>
 <p class="{{.ResetMessageClass}}"><strong>{{.ResetMessage}}</strong></p>
 {{end}}
 
-<p class="banner {{.BannerClass}}"><strong>{{.BannerText}}</strong>{{with .BannerDetail}}<span class="banner-detail">{{.}}</span>{{end}}<span class="grow"></span>{{if .StableSince}}<span class="banner-right" title="stable since {{.StableSince}} (this web host's time)">stable for {{.StableFor}}</span>{{end}}</p>
+<div id="import-notice">{{with .ImportError}}<p class="crit"><strong>{{.}}</strong></p>{{end}}{{with .Import}}<div class="banner {{.Class}}" title="Scopes, reservations, DNS records, options and settings move into the replicated database. A backup is made on every core first. If a check fails, the files stay in use."><strong>{{.Head}}</strong><span class="banner-detail">{{.Detail}}</span><span class="grow"></span>{{with .Estimate}}<span class="banner-right">{{.}}</span>{{end}}{{if .Done}}<span class="banner-right"><a href="/backup">Backups</a></span><form method="post" action="/data-import/dismiss" style="margin:0"><button class="btn quiet sm">Dismiss</button></form>{{end}}{{if .Failed}}<form method="post" action="/data-import/retry" style="margin:0"><button class="btn quiet sm">Try again</button></form>{{end}}</div>{{end}}</div>
+
+<p class="banner {{.BannerClass}}" data-cluster><strong>{{.BannerText}}</strong>{{with .BannerDetail}}<span class="banner-detail">{{.}}</span>{{end}}<span class="grow"></span>{{if .StableSince}}<span class="banner-right" title="stable since {{.StableSince}} (this web host's time)">stable for {{.StableFor}}</span>{{end}}</p>
 
 <div class="card-grid">
 <section class="card" data-w="nodes">
@@ -1400,7 +1402,8 @@ setting once every node is reachable.</strong></p>
     fetch(location.pathname+location.search,{credentials:'same-origin',headers:{'Accept':'text/html'}}).then(function(r){return r.ok&&!r.redirected?r.text():null}).then(function(t){
       if(!t)return;
       var doc=new DOMParser().parseFromString(t,'text/html');
-      swap(doc,'p.banner');
+      swap(doc,'p.banner[data-cluster]');
+      swap(doc,'#import-notice');
       [].forEach.call(document.querySelectorAll('[data-w]'),function(w){
         var k=w.getAttribute('data-w'),n=doc.querySelector('[data-w="'+k+'"]');
         if(!n)return;
@@ -1569,6 +1572,8 @@ type overviewData struct {
 	BannerText           string
 	BannerDetail         string
 	BannerClass          string
+	Import               *importNotice
+	ImportError          string
 	ClusterState         string
 	ClusterClass         string
 	Witness              string
@@ -2037,6 +2042,7 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 			TopoSightingRows:     topoSightRows,
 		}
 		data.ResetMessage, data.ResetMessageClass = resetResultBanner(r.URL.Query())
+		data.Import, data.ImportError = fetchImportNotice(cfg), r.URL.Query().Get("import_error")
 		if n := len(configuredScopes); n > 0 {
 			data.ServingPct = len(servingScopes) * 100 / n
 			data.UnservedCount = n - len(servingScopes)

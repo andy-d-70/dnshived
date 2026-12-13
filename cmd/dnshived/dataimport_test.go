@@ -4,6 +4,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,19 @@ func TestDataImport_AFailedCheckWaitsForARetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.settle(datadb.Database)
+}
+
+func TestUpgradeNote(t *testing.T) {
+	cfg := &config.Cluster{Role: "core-1", PSK: testPSK, DataDir: t.TempDir()}
+	note := upgradeNoteFor(cfg)
+	if !strings.Contains(note, "takes about 1 s for ") || !strings.Contains(note, "your files stay in use") {
+		t.Fatalf("note: %q", note)
+	}
+	cfg.PSK = ""
+	if got := upgradeNoteFor(cfg); got != "" {
+		t.Fatalf("a single node without a cluster key keeps its files: %q", got)
+	}
+	if got := groupDigits(1234567); got != "1,234,567" {
+		t.Fatalf("grouping: %s", got)
+	}
 }

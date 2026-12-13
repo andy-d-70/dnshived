@@ -230,6 +230,7 @@ elif [ "$1" -ge 2 ]; then
     systemctl try-restart dnshived-probe-helper.service >/dev/null 2>&1 || :
     systemctl try-restart dnshived-probe.service >/dev/null 2>&1 || :
     systemctl try-restart dnshived-web.service dnshived-web-helper.service >/dev/null 2>&1 || :
+    /usr/local/bin/dnshived --upgrade-note 2>/dev/null || :
 fi
 exit 0
 

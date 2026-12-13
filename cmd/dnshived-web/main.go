@@ -218,6 +218,8 @@ func main() {
 	mux.HandleFunc("/simulator", requirePermission(store, webauth.PermViewStatus, handleSimulator(ref)))
 	mux.HandleFunc("GET /dns/store", requirePermission(store, webauth.PermViewStatus, handleDNSStore(ref)))
 	mux.HandleFunc("POST /dns/store/import", requirePermission(store, webauth.PermEditConfig, handleDNSStoreImport(ref)))
+	mux.HandleFunc("POST /data-import/retry", requirePermission(store, webauth.PermEditConfig, handleDataImport(ref, "retry")))
+	mux.HandleFunc("POST /data-import/dismiss", requirePermission(store, webauth.PermEditConfig, handleDataImport(ref, "dismiss")))
 	mux.HandleFunc("POST /dns/store/cutover", requirePermission(store, webauth.PermEditConfig, handleDNSStoreCutover(ref)))
 	mux.HandleFunc("/config/dhcp", requirePermission(store, webauth.PermViewStatus, handleDHCPDNSConfigGet(ref, templates)))
 	mux.HandleFunc("/config/access", requirePermission(store, webauth.PermViewStatus, handleAccessPage(ref, "networks")))

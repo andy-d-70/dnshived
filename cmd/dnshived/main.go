@@ -188,6 +188,7 @@ func main() {
 		"make this node the only cluster member (console recovery when the other cores are gone; asks for confirmation, root only)")
 	checkConfig := flag.Bool("check-config", false, "validate config and exit")
 	printConfig := flag.Bool("print-config", false, "print the configuration as one JSON document and exit, whatever the storage format (single file or split directory); root or the dnshived user")
+	upgradeNote := flag.Bool("upgrade-note", false, "print what the upgrade will do with the configuration, if anything (used by the package scripts)")
 	configFormat := flag.String("config-format", "auto", "how the configuration is stored: auto and split keep it as a manifest plus one part per domain and scope (a single cluster.json is migrated at start, keeping a copy as cluster.json.pre-split); single keeps one cluster.json (a split directory is turned back at start)")
 	emergencyCloseGates := flag.Bool("emergency-close-gates", false,
 		"close every DHCP gate on this node's relay at once and exit (otherwise each gate closes when its permission runs out)")
@@ -230,6 +231,14 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(append(doc, '\n'))
+		os.Exit(0)
+	}
+
+	if *upgradeNote {
+		config.LocalName = ifname.Resolve
+		if cfg, err := config.Load(*cfgPath); err == nil {
+			fmt.Print(upgradeNoteFor(cfg))
+		}
 		os.Exit(0)
 	}
 
