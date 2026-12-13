@@ -98,16 +98,21 @@ func (l *Lease) Encode() []byte { return l.encode() }
 // Held reports whether l is an active lease that has not expired at ms (Unix milliseconds).
 func (l *Lease) Held(ms int64) bool { return held(l, ms) }
 
+// The history of one address keeps the last lease that ended on each of the last historyDays days, in rows that are
+// written again when their day comes round, so it cannot grow without limit.
+const (
+	historyDays = 30
+	dayMs       = 24 * 60 * 60 * 1000
+)
+
 func historyRowID(l *Lease) dnsstore.ID {
 	h := sha256.New()
 	h.Write([]byte("dhcp-history\x00"))
 	h.Write([]byte(l.Scope))
 	h.Write([]byte{0})
 	h.Write(l.IP[:])
-	h.Write([]byte(l.ClientKey))
-	var t [16]byte
-	binary.LittleEndian.PutUint64(t[:8], uint64(l.Start))
-	binary.LittleEndian.PutUint64(t[8:], uint64(l.Ended))
+	var t [8]byte
+	binary.LittleEndian.PutUint64(t[:], uint64(l.Ended/dayMs%historyDays))
 	h.Write(t[:])
 	return dnsstore.ID(h.Sum(nil)[:16])
 }
