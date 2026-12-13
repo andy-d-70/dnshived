@@ -175,7 +175,7 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	}
 	keys, storeID, token := dk.Journal.Keys(), dk.Journal.StoreID(), dk.Journal.Token
 	dir := filepath.Join(dataDir(cfg), "cfgjournal")
-	st, err := dnsstore.Open(dir, dnsstore.Options{Keys: keys, Create: true, StoreID: storeID})
+	st, err := dnsstore.Open(dir, dnsstore.Options{Keys: keys, Create: true, StoreID: storeID, DurableCommit: true})
 	if err != nil {
 		loglevel.Warnf("[CFGJOURNAL:ERROR] open %s: %v", dir, err)
 		return
