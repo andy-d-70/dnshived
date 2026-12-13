@@ -7,6 +7,9 @@ Wants=network-online.target
 # The out-of-memory killer takes the daemon, which restarts, before this.
 OOMScoreAdjust=-900
 Type=simple
+# During an upgrade the daemon still running may write these files with a mode this unit's user cannot read. Done as
+# their owner, so a link planted there changes nothing that user could not change itself.
+ExecStartPre=-+/usr/bin/setpriv --reuid=dnshived --regid=dnshived --clear-groups /usr/bin/chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin /var/lib/dnshived/dnstable.bin
 ExecStart=/usr/local/bin/dnshived-dnsrelay --config /etc/dnshived/dnsrelay.json
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
@@ -60,7 +63,7 @@ StateDirectory=dnshived-dnsrelay
 # listen_addr, log_file and max_packet_size, which need a restart (the running
 # value is kept and the journal says so).
 
-# Each upstream holds a pool of persistent sockets and every TCP query
+# Every upstream lookup holds a socket of its own and every TCP query
 # holds one fd; raised well above both configured ceilings.
 LimitNOFILE=65536
 
