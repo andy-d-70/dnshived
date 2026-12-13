@@ -57,6 +57,7 @@ const (
 	optMessageType  = 53
 	optServerID     = 54
 	optParamList    = 55
+	optVendorClass  = 60
 	optMessage      = 56
 	optMaxSize      = 57
 	optRenewalTime  = 58

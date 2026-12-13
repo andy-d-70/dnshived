@@ -34,7 +34,7 @@ var ErrConfig = errors.New("dhcp: invalid configuration")
 
 // serverOwned options are set by the server itself and cannot be configured as extra options.
 var serverOwned = map[uint8]bool{
-	optPad: true, optSubnetMask: true, optRequestedIP: true, optLeaseTime: true, optOverload: true,
+	optPad: true, optRequestedIP: true, optLeaseTime: true, optOverload: true,
 	optMessageType: true, optServerID: true, optParamList: true, optMessage: true, optMaxSize: true,
 	optRenewalTime: true, optRebindTime: true, optClientID: true, optRelayAgent: true, optEnd: true,
 }
@@ -83,6 +83,24 @@ type Reservation struct {
 type ExtraOption struct {
 	Code uint8  `json:"code"`
 	Hex  string `json:"hex"`
+	// VendorClass sends it only to clients whose vendor class contains this, Known ("yes" or "no") only to clients
+	// with or without a reservation. Suppress removes the option, the server's default included.
+	VendorClass string `json:"vendor_class,omitempty"`
+	Known       string `json:"known,omitempty"`
+	Suppress    bool   `json:"suppress,omitempty"`
+}
+
+func (o ExtraOption) conditional() bool { return o.VendorClass != "" || o.Known != "" || o.Suppress }
+
+func (o ExtraOption) conditions() int {
+	n := 0
+	if o.VendorClass != "" {
+		n++
+	}
+	if o.Known != "" {
+		n++
+	}
+	return n
 }
 
 // Duration reads "12h", "30m" and the like from JSON; "infinite" is InfiniteLease.
@@ -202,6 +220,9 @@ func (s *Scope) validate() error {
 		v, err := hex.DecodeString(o.Hex)
 		if err != nil || len(v) > maxExtraValue {
 			return fmt.Errorf("option %d: value must be hex, at most %d bytes", o.Code, maxExtraValue)
+		}
+		if o.Known != "" && o.Known != "yes" && o.Known != "no" {
+			return fmt.Errorf("option %d: known must be yes or no", o.Code)
 		}
 	}
 	return nil
