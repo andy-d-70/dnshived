@@ -236,7 +236,7 @@ func main() {
 
 	if *upgradeNote {
 		config.LocalName = ifname.Resolve
-		if cfg, err := config.Load(*cfgPath); err == nil {
+		if cfg, err := datastore.Load(*cfgPath); err == nil {
 			fmt.Print(upgradeNoteFor(cfg))
 		}
 		os.Exit(0)
