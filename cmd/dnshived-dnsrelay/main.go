@@ -2603,8 +2603,8 @@ func main() {
 		os.Exit(0)
 	}
 
-	guardCheckDaemonUser("dnshived")
-	guardHold("/run/dnshived/dnsrelay.lock")
+	guardCheckDaemonUser("dnshived-dnsrelay")
+	guardHold("/run/dnshived-dnsrelay/dnsrelay.lock")
 	// Signals are caught from the start: a reload sent while the relay still starts must not end it.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2)

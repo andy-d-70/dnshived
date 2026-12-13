@@ -16,6 +16,14 @@ if ! getent passwd dnshived-relay >/dev/null; then
             --ingroup dnshived-relay dnshived-relay
 fi
 usermod -aG dnshived-relay dnshived
+if ! getent group dnshived-dnsrelay >/dev/null; then
+    addgroup --system dnshived-dnsrelay
+fi
+if ! getent passwd dnshived-dnsrelay >/dev/null; then
+    adduser --system --no-create-home --home /nonexistent --shell /usr/sbin/nologin \
+            --ingroup dnshived-dnsrelay dnshived-dnsrelay
+fi
+usermod -aG dnshived-dnsrelay dnshived
 
 mkdir -p /etc/dnshived
 mkdir -p /var/lib/dnshived
@@ -118,6 +126,14 @@ fi
 if [ "$1" = "configure" ]; then
     rm -f /run/dnshived-relay/*.track
     deb-systemd-invoke try-restart dnshived-relay.service >/dev/null 2>&1 || true
+fi
+
+# The DNS relay has a user of its own from this version on.
+if [ "$1" = "configure" ]; then
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || true
+    chown -R dnshived-dnsrelay:dnshived-dnsrelay /var/lib/dnshived-dnsrelay 2>/dev/null || true
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    deb-systemd-invoke try-restart dnshived-dnsrelay.service >/dev/null 2>&1 || true
 fi
 
 if [ "$1" = "configure" ] && [ -n "$2" ]; then

@@ -122,6 +122,11 @@ getent passwd dnshived-relay >/dev/null || \
     useradd -r -g dnshived-relay -d /nonexistent -M -s /sbin/nologin \
             -c "dnshived relay" dnshived-relay
 usermod -aG dnshived-relay dnshived
+getent group dnshived-dnsrelay >/dev/null || groupadd -r dnshived-dnsrelay
+getent passwd dnshived-dnsrelay >/dev/null || \
+    useradd -r -g dnshived-dnsrelay -d /nonexistent -M -s /sbin/nologin \
+            -c "dnshived DNS relay" dnshived-dnsrelay
+usermod -aG dnshived-dnsrelay dnshived
 exit 0
 
 %post
@@ -224,6 +229,11 @@ elif [ "$1" -ge 2 ]; then
     # are owned by dnshived, and systemd cannot re-own them on SELinux hosts.
     rm -f /run/dnshived-relay/*.track
     systemctl try-restart dnshived-relay.service >/dev/null 2>&1 || :
+    # The DNS relay has a user of its own from this version on.
+    chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || :
+    chown -R dnshived-dnsrelay:dnshived-dnsrelay /var/lib/dnshived-dnsrelay 2>/dev/null || :
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    systemctl try-restart dnshived-dnsrelay.service >/dev/null 2>&1 || :
     # Restart only what is running: a plain restart also starts the
     # probe pair on core nodes, and left a running web UI on the old
     # binary.
