@@ -106,7 +106,7 @@ func (a *Agent) retireDnsmasq(name string, hash *string) error {
 		return errNoHelper
 	}
 	defer a.unitsChanged()
-	if err := a.helperClient.StopDnsmasq(name); err != nil {
+	if err := a.helperClient.StopDnsmasqUnscoped(name); err != nil {
 		return fmt.Errorf("stop dnshived-dnsmasq@%s: %w", name, err)
 	}
 	loglevel.Infof("[AGENT:DNSMASQ_RETIRED] dnshived-dnsmasq@%s stopped: the relays serve without it", name)
