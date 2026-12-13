@@ -104,11 +104,11 @@ func TestPacket_maxReply(t *testing.T) {
 		opt  []byte
 		want int
 	}{
-		{name: "absent", want: minMaxSize},
-		{name: "below 576", opt: []byte{0x01, 0x00}, want: minMaxSize},
-		{name: "1000", opt: []byte{0x03, 0xe8}, want: 1000},
-		{name: "above 1500", opt: []byte{0xff, 0xff}, want: maxReplyLen},
-		{name: "malformed", opt: []byte{1}, want: minMaxSize},
+		{name: "absent", want: minMaxSize - ipUDPLen},
+		{name: "below 576", opt: []byte{0x01, 0x00}, want: minMaxSize - ipUDPLen},
+		{name: "1000", opt: []byte{0x03, 0xe8}, want: 1000 - ipUDPLen},
+		{name: "above 1500", opt: []byte{0xff, 0xff}, want: maxReplyLen - ipUDPLen},
+		{name: "malformed", opt: []byte{1}, want: minMaxSize - ipUDPLen},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

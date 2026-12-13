@@ -65,8 +65,10 @@ type Config struct {
 	InterfaceRateLimit int `json:"interface_rate_limit"`
 	InterfaceRateBurst int `json:"interface_rate_burst"`
 	// ForwardRateLimit limits, per client address, the queries sent on to the resolver. Negative turns it off.
-	ForwardRateLimit       int `json:"forward_rate_limit"`
-	ForwardRateBurst       int `json:"forward_rate_burst"`
+	ForwardRateLimit int `json:"forward_rate_limit"`
+	ForwardRateBurst int `json:"forward_rate_burst"`
+	// FailureCacheSeconds is how long a lookup that failed is first answered from memory (RFC 9520), at least 1.
+	FailureCacheSeconds    int `json:"failure_cache_seconds"`
 	UpstreamSocketPoolSize int `json:"upstream_socket_pool_size"` // default 16
 	CacheSize              int `json:"cache_size"`
 	// CacheMaxBytes is an OPTIONAL second ceiling on top of CacheSize's own
@@ -726,6 +728,7 @@ func cacheFlushAll() int {
 		shard.mu.Unlock()
 	}
 	cacheBytesUsed.Store(0)
+	flushFailures()
 	return cleared
 }
 
@@ -2255,6 +2258,9 @@ func udpReadLoopForSocket(sock *addrSocket) {
 func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl *resolvedACL) {
 	if !validateDNSQuery(packet) {
 		droppedTotal.Add(1)
+		if resp := queryProblem(packet); resp != nil {
+			sendUDPReply(conn, client, withOPT(resp, packet))
+		}
 		return
 	}
 	qname, qtype, qclass, _ := parseQuestion(packet)
@@ -2345,6 +2351,10 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			return
 		}
 		cacheMisses.Add(1)
+	}
+	if rcode, ok := cachedFailure(cacheKey, time.Now()); ok && !opts.noCache && questionIsRecursive(packet) {
+		sendUDPReply(conn, client, errorReply(packet, rcode))
+		return
 	}
 
 	if !forwardAllowed(client.IP) {
@@ -2456,6 +2466,7 @@ func (f udpForward) run() {
 		binary.BigEndian.PutUint16(resp[0:2], originalID)
 
 		if !readQuery(packet).noCache {
+			noteOutcome(cacheKey, packet, resp)
 			if stored, ttl, ok := cacheForm(resp, qtype); ok {
 				cacheSet(cacheKey, stored, ttl)
 			}
@@ -2481,6 +2492,9 @@ func (f udpForward) run() {
 
 	if lastErr != nil {
 		logThrottled("upstreams_failed", "[ERROR] All upstreams failed for %q: %v", qname, lastErr)
+		if !readQuery(packet).noCache {
+			noteOutcome(cacheKey, packet, nil)
+		}
 	}
 	servfail := makeServFail(packet)
 	sendUDPReply(conn, client, servfail)
@@ -2575,7 +2589,8 @@ func tcpAcceptLoopForSocket(sock *addrSocket) {
 
 func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 	defer conn.Close()
-	deadline := time.Now().Add(30 * time.Second)
+	opened := time.Now()
+	deadline := tcpDeadline(opened, opened)
 	conn.SetDeadline(deadline)
 	var srcIP net.IP
 	if a, ok := conn.RemoteAddr().(*net.TCPAddr); ok {
@@ -2596,6 +2611,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			return
 		}
 
+		deadline = tcpDeadline(opened, time.Now())
+		conn.SetDeadline(deadline)
+
 		if !paceQuery(srcIP, acl, deadline) {
 			return
 		}
@@ -2603,11 +2621,13 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 
 		if !validateDNSQuery(query) {
 			droppedTotal.Add(1)
+			if resp := queryProblem(query); resp != nil {
+				writeTCPResponse(conn, withOPT(resp, query))
+			}
 			continue
 		}
 		qname, qtype, qclass, _ := parseQuestion(query)
 		rawQName, _ := parseRawQName(query)
-		queriesTotal.Add(1)
 		if acl != nil && acl.counters != nil {
 			acl.counters.queries.Add(1)
 		}
@@ -2711,6 +2731,10 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			}
 			cacheMisses.Add(1)
 		}
+		if rcode, ok := cachedFailure(cacheKey, time.Now()); ok && !opts.noCache && questionIsRecursive(query) {
+			writeTCPResponse(conn, errorReply(query, rcode))
+			continue
+		}
 
 		if !paceForward(srcIP, deadline) {
 			return
@@ -2732,6 +2756,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		}
 
 		if resp == nil {
+			if !opts.noCache {
+				noteOutcome(cacheKey, query, nil)
+			}
 			servfail := makeServFail(query)
 			writeTCPResponse(conn, servfail)
 			releaseOutstanding()
@@ -2740,6 +2767,9 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 
 		if !validateDNSResponse(resp, binary.BigEndian.Uint16(query[0:2]), forwardQName, qtype, qclass) {
 			droppedTotal.Add(1)
+			if !opts.noCache {
+				noteOutcome(cacheKey, query, nil)
+			}
 			servfail := makeServFail(query)
 			writeTCPResponse(conn, servfail)
 			releaseOutstanding()
@@ -2750,7 +2780,8 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		flags &^= 0x0020
 		binary.BigEndian.PutUint16(resp[2:4], flags)
 
-		if !readQuery(query).noCache {
+		if !opts.noCache {
+			noteOutcome(cacheKey, query, resp)
 			if stored, ttl, ok := cacheForm(resp, qtype); ok {
 				cacheSet(cacheKey, stored, ttl)
 			}

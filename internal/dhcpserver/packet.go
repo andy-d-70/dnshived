@@ -23,6 +23,7 @@ const (
 	bootpMinLen = 300
 	minMaxSize  = 576
 	maxReplyLen = 1500
+	ipUDPLen    = 28 // IP and UDP headers, which option 57 and the 576 of RFC 2131 2 count
 
 	flagBroadcast = 0x8000
 )
@@ -208,14 +209,15 @@ func (p *Packet) addrOption(code uint8) (netip.Addr, bool) {
 
 func (p *Packet) setOption(code uint8, v []byte) { p.Options[code] = v }
 
-// maxReply is the largest reply the client accepts (option 57), bounded to [576, 1500].
+// maxReply is the largest message the client accepts: option 57 is the size of the IP datagram (RFC 2132 9.10),
+// bounded to [576, 1500], less the headers.
 func (p *Packet) maxReply() int {
 	v := p.Options[optMaxSize]
 	if len(v) != 2 {
-		return minMaxSize
+		return minMaxSize - ipUDPLen
 	}
 	n := int(binary.BigEndian.Uint16(v))
-	return min(max(n, minMaxSize), maxReplyLen)
+	return min(max(n, minMaxSize), maxReplyLen) - ipUDPLen
 }
 
 // Encode writes p with option 53 first and option 82 last; values over 255 bytes are split (RFC 3396).

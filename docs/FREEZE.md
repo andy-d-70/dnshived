@@ -212,7 +212,7 @@ keys and answers 404 on the new routes). Daemon API: `GET /api/v1/dhcp/cutover/{
 journal and lease propose routes. Config keys: `parked_note` (parked scopes), `dhcp_local_server`
 (scope), `lease_time` (reservation), `disabled` (domain record), `reach_targets` and
 `scope_start_batch` (cluster). `dnsrelay.json` gains `interface_rate_limit`/`_burst`,
-`forward_rate_limit`/`_burst`, `table_file` and `feed_socket`; its `stats.json` gains `queries`,
+`forward_rate_limit`/`_burst`, `table_file`, `feed_socket` and (0.9.8.12) `failure_cache_seconds`; its `stats.json` gains `queries`,
 `dropped`, `rate_limited` and `forward_limited`. The relay's gate status gains
 `clock_maxerror_us` and `clock_unsynced_since`; the clock state no longer closes any scope.
 
