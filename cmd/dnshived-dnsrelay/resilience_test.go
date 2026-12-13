@@ -26,7 +26,7 @@ func listenLocal(t *testing.T, ip string) *net.UDPConn {
 
 func usePool(t *testing.T, addr *net.UDPAddr) *upstreamPool {
 	t.Helper()
-	p, err := newUpstreamPool(addr, "", 4, context.Background())
+	p, err := newUpstreamPool(addr, "", context.Background())
 	if err != nil {
 		t.Fatalf("newUpstreamPool: %v", err)
 	}
@@ -72,9 +72,6 @@ func TestTimeoutsDoNotSwitchForwardingOff(t *testing.T) {
 			t.Fatal("expected a timeout")
 		}
 	}
-	if !p.isHealthy() {
-		t.Error("timeouts must not mark the sockets dead")
-	}
 	if got := orderedPools(time.Now(), pools()); len(got) != 1 {
 		t.Errorf("the only resolver must still be tried, got %d", len(got))
 	}
@@ -112,11 +109,6 @@ func TestSocketSurvivesRefusedResolver(t *testing.T) {
 
 func TestSilentResolverIsTriedAfterTheAnsweringOne(t *testing.T) {
 	a, b := &upstreamPool{}, &upstreamPool{}
-	for _, p := range []*upstreamPool{a, b} {
-		c := &upstreamClient{}
-		c.healthy.Store(true)
-		p.clients = []*upstreamClient{c}
-	}
 	a.silent.Store(silentAfter)
 	old := upstreamPools.Load()
 	upstreamPools.Store(&[]*upstreamPool{a, b})

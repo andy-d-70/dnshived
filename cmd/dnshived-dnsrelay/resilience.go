@@ -89,7 +89,7 @@ func orderedPools(now time.Time, servers []*upstreamPool) []*upstreamPool {
 	list := slices.Clone(servers)
 	rank := make(map[*upstreamPool]int, len(list))
 	for _, p := range list {
-		if p.silent.Load() < silentAfter && p.isHealthy() {
+		if p.silent.Load() < silentAfter {
 			continue
 		}
 		last := p.lastProbe.Load()

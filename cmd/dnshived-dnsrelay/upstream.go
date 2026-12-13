@@ -135,7 +135,7 @@ func upstreamsFor(qname string) []*upstreamPool {
 	return r.match(strings.TrimSuffix(qname, "."))
 }
 
-// applyUpstreams makes the pools match the configuration: a pool whose server and size are unchanged is kept, new
+// applyUpstreams makes the pools match the configuration: a pool whose server is unchanged is kept, new
 // ones are opened first, the lists are swapped in one step and the pools that are no longer wanted are closed.
 func applyUpstreams(parent context.Context, c *Config) error {
 	want, err := parseUpstreams(c.Upstreams)
@@ -158,10 +158,10 @@ func applyUpstreams(parent context.Context, c *Config) error {
 			switch {
 			case used[key] != nil:
 				pool = used[key]
-			case have[key] != nil && have[key].size == c.UpstreamSocketPoolSize:
+			case have[key] != nil:
 				pool = have[key]
 			default:
-				pool, err = newUpstreamPool(spec.addr, spec.source, c.UpstreamSocketPoolSize, parent)
+				pool, err = newUpstreamPool(spec.addr, spec.source, parent)
 				if err != nil {
 					for _, n := range created {
 						n.close()
