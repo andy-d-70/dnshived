@@ -31,6 +31,10 @@ const OutageRulesVersion = "0.9.8.9~dev-3"
 // own DHCP server. It is the first lab build that has it; the release is higher.
 const OwnDHCPVersion = "0.9.8.11~dev-9"
 
+// DatabaseImportVersion is the version every core member must run before an upgrade moves the configuration into the
+// database by itself.
+const DatabaseImportVersion = "0.9.8.12~dev-17"
+
 // OwnServersVersion is the version every core member must run before dnsmasq may be switched off.
 const OwnServersVersion = "0.9.8.12~dev-14"
 

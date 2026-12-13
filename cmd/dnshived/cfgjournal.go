@@ -152,7 +152,7 @@ func cfgJournalIdentity(psk string) (keys dnsstore.Keys, id dnsstore.ID, token s
 // startConfigJournal switches the configuration change journal on when its switch file exists: every change of the
 // cluster-wide configuration is ordered by the core that leads the journal, replicated to every core and applied to
 // each core's cluster.json. Without the file nothing changes.
-func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, engine *desired.Engine, authMw *auth.Middleware, observer *cluster.Observer, trusted []string) {
+func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, engine *desired.Engine, authMw *auth.Middleware, observer *cluster.Observer, trusted []string, ready func(*cfgJournalRuntime)) {
 	cfg := currentConfig.Load()
 	isSource := dataSourceIsDatabase(dataDir(cfg))
 	if !cfgJournalEnabled() && !isSource {
@@ -225,11 +225,14 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
 	mux.HandleFunc("POST "+cfgJournalRebasePath, j.handleRebase(authMw, observer))
 	j.dataRoutes(mux, allow, authMw)
+	if ready != nil {
+		ready(j)
+	}
 	cfgJournal.Store(j)
 	watchReplica("config journal", drv)
 	drv.Start()
 	go j.applyLoop()
-	persistStoppers = append(persistStoppers, drv.Stop)
+	addPersistStopper(drv.Stop)
 	j.poke()
 	loglevel.Infof("[CFGJOURNAL:START] configuration journal open at revision %d (voters %v)", st.View().Rev(), ids)
 }

@@ -1635,12 +1635,9 @@ func main() {
 
 	startDNSStore(mux, authMw, ag, machine, observer, trustedHostsWithFallback)
 	startFileTable(ag.LeaseNames)
-	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback)
-	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
-	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
 	checker := migrationChecker{path: *cfgPath, machine: machine, observer: observer}
-	checker.routes(mux, authMw.RequireAdmin)
-	if j := cfgJournal.Load(); j != nil {
+	// guard gives a journal the checks a move into the database needs, before anything can reach it.
+	guard := func(j *cfgJournalRuntime) {
 		j.precheck = func() error { return checker.beforeMigration() }
 		j.takeBackup = func(actor string) error {
 			cfg := currentConfig.Load()
@@ -1657,6 +1654,26 @@ func main() {
 			return err
 		}
 	}
+	startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback, guard)
+	importer := &dataImport{
+		config:  currentConfig.Load,
+		journal: cfgJournal.Load,
+		now:     time.Now,
+		blocker: func() string { return importBlocker(observer) },
+		start: func() {
+			if err := config.ReplaceFile(cfgJournalEnableFile, nil, 0o644); err != nil {
+				loglevel.Warnf("[DATADB] switch the configuration journal on: %v", err)
+				return
+			}
+			startConfigJournal(mux, *cfgPath, ag, engine, authMw, observer, trustedHostsWithFallback, guard)
+		},
+	}
+	dataImporter.Store(importer)
+	importer.routes(mux, authMw)
+	go importer.loop(context.Background())
+	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
+	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
+	checker.routes(mux, authMw.RequireAdmin)
 
 	// Wrap all routes with auth middleware (no-op when api_tokens is empty).
 	handler := authMw.Wrap(mux)
