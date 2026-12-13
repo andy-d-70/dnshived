@@ -84,7 +84,11 @@ type leaseProposeAnswer struct {
 	Error     string        `json:"error,omitempty"`
 }
 
+// leaseStoreEnabled: the own DHCP server keeps its leases there, so a cluster serving without dnsmasq needs it.
 func leaseStoreEnabled() bool {
+	if c := currentConfig.Load(); c != nil && c.OwnServers {
+		return true
+	}
 	_, err := os.Stat(leaseStoreEnableFile)
 	return err == nil
 }
@@ -114,12 +118,47 @@ func leaseStoreStatus() map[string]any {
 	}
 }
 
-// startLeaseStore opens the replicated DHCP lease store when its switch file exists, and starts the loop that
-// syncs it with the local relay.
+// startLeaseStore opens the replicated DHCP lease store as soon as it is wanted: at once, or when own_servers is
+// switched on while the daemon runs.
 func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Observer, trusted []string) {
-	if !leaseStoreEnabled() {
+	ctx, cancel := context.WithCancel(context.Background())
+	var loops sync.WaitGroup
+	var mu sync.Mutex // held while the store opens, so that shutdown does not pass a half open one
+	persistStoppers = append(persistStoppers, func() {
+		cancel()
+		mu.Lock()
+		defer mu.Unlock()
+		waitAtMost(&loops, 5*time.Second)
+		if l := leaseStore.Load(); l != nil {
+			l.drv.Stop()
+		}
+	})
+	open := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if ctx.Err() == nil {
+			openLeaseStore(ctx, &loops, mux, ag, observer, trusted)
+		}
+	}
+	if leaseStoreEnabled() {
+		open()
 		return
 	}
+	go func() {
+		t := time.NewTicker(time.Second)
+		defer t.Stop()
+		for !leaseStoreEnabled() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+		open()
+	}()
+}
+
+func openLeaseStore(ctx context.Context, loops *sync.WaitGroup, mux *http.ServeMux, ag *agent.Agent, observer *cluster.Observer, trusted []string) {
 	cfg := currentConfig.Load()
 	if cfg.PSK == "" || !isCoreRole(cfg.Role) {
 		loglevel.Warnf("[LEASESTORE:ERROR] the lease store needs a cluster key and a core role; it stays off")
@@ -189,8 +228,6 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 	leaseStore.Store(l)
 	watchReplica("lease store", l.drv)
 	l.drv.Start()
-	ctx, cancel := context.WithCancel(context.Background())
-	var loops sync.WaitGroup
 	for _, loop := range []func(context.Context){l.syncLoop, l.importLoop, l.feedAgentLoop} {
 		loops.Add(1)
 		go func() {
@@ -198,11 +235,6 @@ func startLeaseStore(mux *http.ServeMux, ag *agent.Agent, observer *cluster.Obse
 			loop(ctx)
 		}()
 	}
-	persistStoppers = append(persistStoppers, func() {
-		cancel()
-		waitAtMost(&loops, 5*time.Second)
-		l.drv.Stop()
-	})
 	loglevel.Infof("[LEASESTORE:START] lease store open at revision %d (voters %v)", st.View().Rev(), ids)
 }
 
