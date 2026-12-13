@@ -286,7 +286,7 @@ func importBlocker(observer *cluster.Observer) string {
 		for _, b := range v.Blocking {
 			waiting = append(waiting, b.Name+" ("+b.Reason+")")
 		}
-		return "waiting for " + strings.Join(waiting, ", ")
+		return "not ready yet: " + strings.Join(waiting, ", ")
 	}
 	// Changes staged without the journal would no longer be shown once it runs.
 	if cfg := currentConfig.Load(); cfgJournal.Load() == nil {
