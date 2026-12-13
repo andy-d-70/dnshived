@@ -121,6 +121,11 @@ func (s *Store) AdvanceCommit(rev uint64) error {
 	if !ok {
 		return fmt.Errorf("%w: revision %d is out of the recent window", ErrCannotTruncate, rev)
 	}
+	if s.markCommit {
+		if err := s.writeCommitMark(rev); err != nil {
+			return fmt.Errorf("dnsstore: record the commit index: %w", err)
+		}
+	}
 	s.commit = rev
 	s.cur.Store(v)
 	s.releaseViewsLocked()

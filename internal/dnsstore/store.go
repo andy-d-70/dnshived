@@ -33,6 +33,9 @@ type Options struct {
 	StoreID       ID
 	SegmentSize   int64
 	SnapshotBytes int64
+	// DurableCommit records every advance of a replicated commit index on disk before readers see it, so that a
+	// store opened again without its peers shows what it showed before. It costs one synced write per advance.
+	DurableCommit bool
 }
 
 type segInfo struct {
@@ -63,24 +66,25 @@ type Store struct {
 
 	cur atomic.Pointer[View]
 
-	mu        sync.Mutex
-	head      *View
-	commit    uint64
-	ring      []ringEnt
-	base      *View
-	maxCommit uint64
-	hasher    *rowHasher
-	seg       *segment
-	segs      []segInfo
-	snaps     []snapInfo
-	logBytes  int64
-	snapMark  int64
-	snapBusy  bool
-	snapWG    sync.WaitGroup
-	snapErr   error
-	failed    error
-	closed    bool
-	recovered RecoveryInfo
+	mu         sync.Mutex
+	head       *View
+	commit     uint64
+	ring       []ringEnt
+	base       *View
+	maxCommit  uint64
+	markCommit bool
+	hasher     *rowHasher
+	seg        *segment
+	segs       []segInfo
+	snaps      []snapInfo
+	logBytes   int64
+	snapMark   int64
+	snapBusy   bool
+	snapWG     sync.WaitGroup
+	snapErr    error
+	failed     error
+	closed     bool
+	recovered  RecoveryInfo
 }
 
 // RecoveryInfo reports what Open had to repair.
@@ -136,7 +140,7 @@ func Open(dir string, o Options) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{fs: o.FS, dir: dir, keys: o.Keys, segSize: o.SegmentSize, snapBytes: o.SnapshotBytes, dirLock: lock}
+	s := &Store{fs: o.FS, dir: dir, keys: o.Keys, segSize: o.SegmentSize, snapBytes: o.SnapshotBytes, dirLock: lock, markCommit: o.DurableCommit}
 	if err := s.open(o); err != nil {
 		if s.seg != nil {
 			_ = s.seg.f.Close()
@@ -192,6 +196,11 @@ func (s *Store) open(o Options) error {
 	if s.base == nil {
 		s.base = v
 	}
+	mark, err := s.readCommitMark()
+	if err != nil {
+		return err
+	}
+	s.maxCommit = max(s.maxCommit, mark)
 	s.commit = min(max(s.maxCommit, s.base.rev), v.rev)
 	cv, ok := s.viewAtLocked(s.commit)
 	if !ok {
