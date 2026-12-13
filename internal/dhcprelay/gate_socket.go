@@ -4,6 +4,7 @@
 package dhcprelay
 
 import (
+	"dnshived/internal/dhcpserver"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -52,6 +53,8 @@ type gateReply struct {
 	Scopes     []scopeStatus           `json:"scopes,omitempty"`
 	Counters   *Metrics                `json:"counters,omitempty"`
 	VLANs      map[string]VLANSnapshot `json:"vlans,omitempty"`
+	// Server is the own DHCP server's totals, present while it runs.
+	Server *dhcpserver.Totals `json:"server,omitempty"`
 }
 
 // ConfigureGate sets the gate socket path, the track-file directory and the version status reports. Call before Start.
@@ -149,6 +152,10 @@ func (r *Relay) gateStatus(now time.Time) gateReply {
 		ClockLagMS:      time.Duration(r.gates.lagNow.Load()).Milliseconds(),
 		Counters:        &counters,
 		VLANs:           r.VLANSnapshots(),
+	}
+	if ls := r.local.Load(); ls != nil {
+		t := ls.run.srv.Totals()
+		reply.Server = &t
 	}
 	r.gates.mu.Lock()
 	defer r.gates.mu.Unlock()

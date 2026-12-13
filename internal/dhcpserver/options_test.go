@@ -73,3 +73,13 @@ func TestOfferHoldShortensUnderAFlood(t *testing.T) {
 		t.Fatalf("flooded: %v", got)
 	}
 }
+
+func TestScopeStats(t *testing.T) {
+	e, _ := newTestEngine(t, nil)
+	dora(t, e, macA, nil)
+	e.Handle(req(Discover, macB, nil), office)
+	st := e.ScopeStats()["office"]
+	if st.Discovers != 2 || st.Offers != 2 || st.Requests != 1 || st.Acks != 1 || st.Active != 1 || st.Offered != 1 || st.Pool <= 0 {
+		t.Fatalf("%+v", st)
+	}
+}

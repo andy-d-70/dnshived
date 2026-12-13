@@ -64,6 +64,7 @@ type Server struct {
 
 	exch    chan exchangeReq
 	reconf  chan reconfReq
+	stats   chan chan map[string]ScopeStats
 	outbox  map[dnsstore.ID]OutboxOp
 	held    map[dnsstore.ID]RemoteRow
 	haveRev uint64
@@ -164,7 +165,40 @@ func NewServer(eng *Engine, store *LeaseStore, listeners []Listener, now func() 
 	}
 	return &Server{eng: eng, store: store, listeners: listeners, now: now, in: make(chan inbound, inQueue),
 		events: make(chan probeEvent, maxProbes), probeSem: make(chan struct{}, maxProbes), Drain: defaultDrain,
-		exch: make(chan exchangeReq), reconf: make(chan reconfReq), outbox: map[dnsstore.ID]OutboxOp{}, held: map[dnsstore.ID]RemoteRow{}}
+		exch: make(chan exchangeReq), reconf: make(chan reconfReq), stats: make(chan chan map[string]ScopeStats), outbox: map[dnsstore.ID]OutboxOp{}, held: map[dnsstore.ID]RemoteRow{}}
+}
+
+// ScopeStats asks the running server for every scope's counters and pool use.
+func (s *Server) ScopeStats(ctx context.Context) (map[string]ScopeStats, error) {
+	reply := make(chan map[string]ScopeStats, 1)
+	select {
+	case s.stats <- reply:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	select {
+	case st := <-reply:
+		return st, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// Totals are the server's counters over all scopes.
+type Totals struct {
+	Received   uint64 `json:"received"`
+	Malformed  uint64 `json:"malformed"`
+	Replies    uint64 `json:"replies"`
+	SendErrors uint64 `json:"send_errors"`
+	Commits    uint64 `json:"commits"`
+	Overflow   uint64 `json:"overflow"`
+	Probes     uint64 `json:"probes"`
+	ProbeDrops uint64 `json:"probe_drops"`
+}
+
+func (s *Server) Totals() Totals {
+	return Totals{s.Stats.Received.Load(), s.Stats.Malformed.Load(), s.Stats.Replies.Load(), s.Stats.SendErrors.Load(),
+		s.Stats.Commits.Load(), s.Stats.Overflow.Load(), s.Stats.Probes.Load(), s.Stats.ProbeDrops.Load()}
 }
 
 // Reconfigure applies a new configuration inside the server loop (see Engine.Reconfigure); unchanged scopes keep
@@ -290,6 +324,8 @@ func (s *Server) loop(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case reply := <-s.stats:
+			reply <- s.eng.ScopeStats()
 		case req := <-s.reconf:
 			leases, err := s.store.Leases()
 			if err == nil {

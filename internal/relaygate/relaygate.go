@@ -126,6 +126,24 @@ func (c *Client) Version() (string, error) {
 	return resp.Version, nil
 }
 
+// Status returns the running relay's whole status reply.
+func (c *Client) Status() (json.RawMessage, error) {
+	conn, err := net.DialTimeout("unix", c.Path, callTimeout)
+	if err != nil {
+		return nil, fmt.Errorf("relay gate socket: %w", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(callTimeout))
+	if err := json.NewEncoder(conn).Encode(request{Command: "status"}); err != nil {
+		return nil, fmt.Errorf("relay gate socket: send: %w", err)
+	}
+	var raw json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(conn, maxStatusReply)).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("relay gate socket: reply: %w", err)
+	}
+	return raw, nil
+}
+
 // Shadows asks the relay for its status and returns the shadow comparison per client interface.
 func (c *Client) Shadows() (map[string]ShadowView, error) {
 	conn, err := net.DialTimeout("unix", c.Path, callTimeout)

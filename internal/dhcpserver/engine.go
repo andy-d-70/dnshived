@@ -53,6 +53,9 @@ type Result struct {
 	Ops    []dnsstore.Op
 	Probe  *ProbeRequest
 	Reason string
+	// Type is the reply's message type, 0 without one. Exhausted: no address was free.
+	Type      MessageType
+	Exhausted bool
 }
 
 type offer struct {
@@ -61,6 +64,7 @@ type offer struct {
 }
 
 type scope struct {
+	counters           scopeCounters
 	noOfferLogged      time.Time
 	cfg                Scope
 	network, bcast     uint32
@@ -162,6 +166,7 @@ func (e *Engine) Reconfigure(cfg *Config, stored []Lease) error {
 			return err
 		}
 		if old != nil {
+			sc.counters = old.counters
 			for ip, l := range old.leases {
 				if ip > sc.network && ip < sc.bcast {
 					sc.addLease(l)
@@ -262,6 +267,12 @@ func (e *Engine) Handle(p *Packet, in Inbound) Result {
 	if sc == nil {
 		return Result{Reason: "no scope for this network"}
 	}
+	res := e.decide(sc, p)
+	sc.counters.count(p.MessageType(), res)
+	return res
+}
+
+func (e *Engine) decide(sc *scope, p *Packet) Result {
 	now := e.now()
 	switch p.MessageType() {
 	case Discover:
@@ -308,7 +319,7 @@ func (e *Engine) discover(sc *scope, p *Packet, now time.Time) Result {
 			sc.noOfferLogged = now
 			e.warnf("[DHCPD:NO_OFFER] scope %s client %s: %s", sc.cfg.Name, hwString(p), why)
 		}
-		return Result{Reason: why}
+		return Result{Reason: why, Exhausted: true}
 	}
 	if req := sc.probeFor(p, key, ip, now.UnixMilli()); req != nil {
 		sc.probing[ip] = offer{key: key, until: now.Add(probePending).UnixMilli()}
@@ -544,7 +555,7 @@ func (e *Engine) nak(sc *scope, p *Packet, why string) Result {
 			return Result{Reason: "nak does not fit: " + why}
 		}
 	}
-	return Result{Reply: b, Dest: destFor(p, Nak), Reason: "nak: " + why}
+	return Result{Reply: b, Dest: destFor(p, Nak), Reason: "nak: " + why, Type: Nak}
 }
 
 // build assembles an OFFER or ACK. Options the client did not list in option 55 are left out, except
@@ -599,7 +610,7 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 	for {
 		b, err := Encode(r, limit)
 		if err == nil {
-			return Result{Reply: b, Dest: destFor(p, mt), Reason: why}
+			return Result{Reply: b, Dest: destFor(p, mt), Reason: why, Type: mt}
 		}
 		if !errors.Is(err, ErrReplySize) || len(order) == 0 {
 			return Result{Reason: "reply does not fit the client's size limit"}

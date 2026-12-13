@@ -1146,6 +1146,7 @@ func main() {
 
 	cutoverRelay := &relaygate.Client{Path: relaygate.DefaultPath}
 	mux.HandleFunc("GET /api/v1/dhcp/cutover/{scope}", cutoverHandler(ag, observer, cutoverRelay))
+	mux.HandleFunc("GET /api/v1/dhcp-stats", dhcpStatsHandler(cutoverRelay))
 	cutoverGuard = newCutoverGuard(ag, observer, cutoverRelay)
 	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
 	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }

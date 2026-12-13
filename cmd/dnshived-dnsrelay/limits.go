@@ -47,6 +47,7 @@ func scaleLimits(acl *resolvedACL, name string, subnet *net.IPNet) {
 	}
 	acl.forwardCap = int64(min(max(hosts, ifaceWaitingMin), max(c.MaxOutstanding/4, ifaceWaitingMin), c.MaxOutstanding))
 	acl.forwards = ifaceForwards(name)
+	acl.counters = countersFor(name)
 }
 
 // acquireIfaceForward takes one of the VLAN's slots for a query waiting at the resolver.

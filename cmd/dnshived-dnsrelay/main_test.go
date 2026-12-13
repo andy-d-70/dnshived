@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -937,7 +938,7 @@ func TestWriteCacheStatsSnapshot_RoundTripsRealJSON(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatalf("unmarshal written file: %v", err)
 	}
-	if got != snap {
+	if !reflect.DeepEqual(got, snap) {
 		t.Errorf("round-tripped snapshot = %+v, want %+v", got, snap)
 	}
 	// No leftover .tmp file after a successful write.
