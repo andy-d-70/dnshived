@@ -127,6 +127,8 @@ getent passwd dnshived-dnsrelay >/dev/null || \
     useradd -r -g dnshived-dnsrelay -d /nonexistent -M -s /sbin/nologin \
             -c "dnshived DNS relay" dnshived-dnsrelay
 usermod -aG dnshived-dnsrelay dnshived
+# The running daemon may start the new DNS relay unit while the upgrade is still under way.
+chmod 0644 /etc/dnshived/dnsrelay.json /var/lib/dnshived/dnstable-files.bin 2>/dev/null || :
 exit 0
 
 %post
