@@ -8,11 +8,13 @@ Ends after SECONDS or on SIGTERM/SIGINT. Sends DNS queries to the VIP and DHCPDI
 """
 import heapq
 import json
+import queue
 import selectors
 import signal
 import socket
 import struct
 import sys
+import threading
 import time
 
 FAST = (0.1, 0.5)
@@ -43,6 +45,15 @@ def dhcp_discover(mac, xid):
     return b"\xff" * 6 + mac + struct.pack(">H", ETH_P_IP) + ip + udp
 
 
+# closing or re-hooking a packet socket waits for the kernel; many at once would stall the send loop
+CLOSING = queue.SimpleQueue()
+
+
+def close_in_background():
+    while True:
+        CLOSING.get().close()
+
+
 class Target:
     def __init__(self, idx, cfg, sel):
         self.idx, self.cfg = idx, cfg
@@ -65,7 +76,7 @@ class Target:
         for sock in (self.udp, self.raw):
             if sock:
                 self.sel.unregister(sock)
-                sock.close()
+                CLOSING.put(sock)
         self.udp, self.raw, self.ifindex = None, None, 0
         if not index:
             return
@@ -75,7 +86,7 @@ class Target:
             self.udp.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, cfg["iface"].encode())
             self.udp.bind((cfg["src"], 0))
             self.udp.setblocking(False)
-            self.raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(ETH_P_IP))
+            self.raw = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, 0)  # bind() below hooks it once
             self.raw.bind((cfg["iface"], ETH_P_IP))
             self.raw.setblocking(False)
             sel.register(self.udp, selectors.EVENT_READ, (self, "dns"))
@@ -151,6 +162,7 @@ def main():
     targets_file, out_file, seconds = sys.argv[1], sys.argv[2], float(sys.argv[3])
     with open(targets_file) as f:
         cfgs = json.load(f)
+    threading.Thread(target=close_in_background, daemon=True).start()
     sel = selectors.DefaultSelector()
     targets = [Target(i, c, sel) for i, c in enumerate(cfgs)]
     stop = []
