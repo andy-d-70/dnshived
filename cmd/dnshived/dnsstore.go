@@ -127,6 +127,29 @@ func dnsStoreLeases(ag *agent.Agent) []dnsdata.LeaseName {
 	}
 	now := time.Now().Unix()
 	var out []dnsdata.LeaseName
+	scopeOf := func(ip netip.Addr) string {
+		for _, sp := range prefixes {
+			if sp.prefix.Contains(ip) {
+				return sp.name
+			}
+		}
+		return ""
+	}
+	// Without dnsmasq the bare and generated names it published have to come from the table too.
+	if published := ag.LeaseNames(); cfg.OwnServers && published != nil {
+		for _, r := range *published {
+			ip, err := netip.ParseAddr(r.Value)
+			if err != nil {
+				continue
+			}
+			if name, err := dnsanswer.CanonicalName(r.Name); err == nil {
+				out = append(out, dnsdata.LeaseName{Name: name, IP: ip, Scope: scopeOf(ip)})
+			}
+		}
+		if suffix == "" {
+			return out
+		}
+	}
 	for _, l := range ag.DHCPLeaseNames() {
 		if l.Hostname == "" || containsDot(l.Hostname) || (l.ExpiresAt != 0 && l.ExpiresAt < now) {
 			continue
@@ -139,14 +162,7 @@ func dnsStoreLeases(ag *agent.Agent) []dnsdata.LeaseName {
 		if err != nil {
 			continue
 		}
-		scope := ""
-		for _, sp := range prefixes {
-			if sp.prefix.Contains(ip) {
-				scope = sp.name
-				break
-			}
-		}
-		out = append(out, dnsdata.LeaseName{Name: name, IP: ip, MAC: l.MAC, Scope: scope, LeasedAt: l.LeasedAt})
+		out = append(out, dnsdata.LeaseName{Name: name, IP: ip, MAC: l.MAC, Scope: scopeOf(ip), LeasedAt: l.LeasedAt})
 	}
 	return out
 }

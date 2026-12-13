@@ -163,3 +163,31 @@ func TestFileTable_WithoutDnsmasq(t *testing.T) {
 		t.Fatalf("%d records left in a table nobody updates any more", got)
 	}
 }
+
+// With the DNS store on but not cut over, the records are still the configuration's.
+func TestFileTable_StoreBeforeCutover(t *testing.T) {
+	t.Cleanup(func() { dnsrelayrender.SetDirectUpstreams(nil); dnsrelayrender.SetTableFiles("") })
+	dir := t.TempDir()
+	authoritative := false
+	f := &fileTable{path: filepath.Join(dir, fileTableName), storePath: filepath.Join(dir, "dnstable.bin"),
+		chown: func(string) error { return nil }, cutover: func() (bool, bool) { return authoritative, true }}
+	cfg := &config.Cluster{OwnServers: true, GlobalDNSRecords: []config.DNSRecord{{Name: "a.lan.", Type: "A", Value: "192.0.2.1"}}}
+	f.update(cfg, nil)
+	if dnsrelayrender.TableFile() != f.path {
+		t.Fatalf("table %q", dnsrelayrender.TableFile())
+	}
+	if _, err := os.Stat(f.path); err != nil {
+		t.Fatal(err)
+	}
+	authoritative = true
+	f.update(cfg, nil)
+	if dnsrelayrender.TableFile() != f.storePath {
+		t.Fatalf("after the cutover the store's table: %q", dnsrelayrender.TableFile())
+	}
+	authoritative = false
+	without := &config.Cluster{}
+	f.update(without, nil)
+	if dnsrelayrender.TableFile() != f.storePath {
+		t.Fatalf("with dnsmasq behind it nothing changes: %q", dnsrelayrender.TableFile())
+	}
+}

@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 )
@@ -71,5 +72,32 @@ func TestAnswerHere(t *testing.T) {
 				t.Fatalf("negative TTL %d", ttl)
 			}
 		})
+	}
+}
+
+func TestLocalhostIsAnsweredHere(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		qtype uint16
+		data  []byte
+	}{
+		{"localhost", 1, []byte{127, 0, 0, 1}},
+		{"App.LOCALHOST", 28, append(make([]byte, 15), 1)},
+		{"localhost", 15, nil},
+		{localhostPTR, 12, []byte("\x09localhost\x00")},
+		{localhostPTR6, 12, []byte("\x09localhost\x00")},
+	} {
+		wire, err := encodeName(tc.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := append(append(testQuery(1, "")[:12], wire...), 0, byte(tc.qtype), 0, 1)
+		resp, ok := answerHere(q, tc.name, tc.qtype, false, nil)
+		if !ok || resp[3]&0x0F != 0 || resp[2]&0x04 == 0 || !bytes.HasSuffix(resp, tc.data) || (resp[7] == 1) != (tc.data != nil) {
+			t.Errorf("%s type %d: %x", tc.name, tc.qtype, resp)
+		}
+	}
+	if _, ok := localhostReply(testQuery(1, "notlocalhost"), "notlocalhost", 1); ok {
+		t.Error("only .localhost and localhost itself")
 	}
 }

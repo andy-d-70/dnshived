@@ -77,6 +77,9 @@ func localZoneOf(qname string, served []netip.Prefix) string {
 // hold (NXDOMAIN, or no data for a held name), or no server to forward to (REFUSED, like dnsmasq).
 func answerHere(query []byte, qname string, qtype uint16, held bool, served []netip.Prefix) ([]byte, bool) {
 	qname = strings.ToLower(strings.TrimSuffix(qname, "."))
+	if resp, ok := localhostReply(query, qname, qtype); ok {
+		return resp, true
+	}
 	zone := localZoneOf(qname, served)
 	rcode := byte(3)
 	switch {
@@ -119,5 +122,45 @@ func answerHere(query []byte, qname string, qtype uint16, held bool, served []ne
 	resp = binary.BigEndian.AppendUint16(resp, uint16(len(rdata)))
 	resp = append(resp, rdata...)
 	binary.BigEndian.PutUint16(resp[8:10], 1)
+	return resp, true
+}
+
+const localhostPTR = "1.0.0.127.in-addr.arpa"
+
+var localhostPTR6 = "1." + strings.Repeat("0.", 31) + "ip6.arpa"
+
+// localhostReply answers the loopback names here, never a resolver (RFC 6761 6.3).
+func localhostReply(query []byte, qname string, qtype uint16) ([]byte, bool) {
+	forward := qname == "localhost" || strings.HasSuffix(qname, ".localhost")
+	if !forward && qname != localhostPTR && qname != localhostPTR6 {
+		return nil, false
+	}
+	var rtype uint16
+	var rdata []byte
+	switch {
+	case forward && qtype == 1:
+		rtype, rdata = 1, []byte{127, 0, 0, 1}
+	case forward && qtype == 28:
+		rtype, rdata = 28, append(make([]byte, 15), 1)
+	case !forward && qtype == 12:
+		rtype = 12
+		rdata, _ = encodeName("localhost")
+	}
+	end, ok := questionEndOffset(query)
+	if !ok || end > len(query) {
+		return nil, false
+	}
+	resp := append(make([]byte, 0, end+40), query[:end]...)
+	resp[2] = resp[2]&0x01 | 0x80 | 0x04
+	resp[3] = 0x80
+	clear(resp[6:12])
+	if rtype != 0 {
+		resp[7] = 1
+		resp = append(resp, 0xC0, 12)
+		resp = binary.BigEndian.AppendUint16(resp, rtype)
+		resp = append(resp, 0, 1, 0, 0, 0, 0)
+		resp = binary.BigEndian.AppendUint16(resp, uint16(len(rdata)))
+		resp = append(resp, rdata...)
+	}
 	return resp, true
 }
