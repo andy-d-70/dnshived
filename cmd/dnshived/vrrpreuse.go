@@ -183,7 +183,7 @@ func checkNewDHCPOptions(live, next *config.Cluster) error {
 			if known[line] || strings.TrimSpace(line) == "" {
 				continue
 			}
-			if err := relayrender.CheckDHCPOption(line, scope); err != nil {
+			if err := relayrender.CheckNewDHCPOption(line, scope); err != nil {
 				return fmt.Errorf("DHCP option %q (%s): %w", line, where, err)
 			}
 		}

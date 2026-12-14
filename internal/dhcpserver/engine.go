@@ -582,6 +582,7 @@ func (e *Engine) nak(sc *scope, p *Packet, why string) Result {
 	b, err := Encode(r, p.maxReply())
 	if err != nil {
 		delete(r.Options, optMessage)
+		delete(r.Options, optRelayAgent)
 		if b, err = Encode(r, p.maxReply()); err != nil {
 			return Result{Reason: "nak does not fit: " + why}
 		}
@@ -637,11 +638,17 @@ func (e *Engine) build(sc *scope, p *Packet, mt MessageType, yiaddr, secs uint32
 	for _, c := range order {
 		r.setOption(c, optional[c])
 	}
+	r.order = order
 	limit := p.maxReply()
 	for {
 		b, err := Encode(r, limit)
 		if err == nil {
 			return Result{Reply: b, Dest: destFor(p, mt), Reason: why, Type: mt}
+		}
+		// Option 82 that does not fit is left out rather than the reply (RFC 3046 2.2).
+		if errors.Is(err, ErrReplySize) && len(order) == 0 && r.Options[optRelayAgent] != nil {
+			delete(r.Options, optRelayAgent)
+			continue
 		}
 		if !errors.Is(err, ErrReplySize) || len(order) == 0 {
 			return Result{Reason: "reply does not fit the client's size limit"}

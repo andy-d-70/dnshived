@@ -645,7 +645,7 @@ func TestHandleClientRequest_DropsWhenGIAddrAlreadySet(t *testing.T) {
 
 func TestHandleClientRequest_DropsAtHopLimit(t *testing.T) {
 	r, serverConn, ci := newTestRelay(t)
-	req := buildTestPacket(bootpOpRequest, 1, [6]byte{}, net.IPv4zero, net.IPv4zero, maxHops, true, true)
+	req := buildTestPacket(bootpOpRequest, 1, [6]byte{}, net.IPv4zero, net.IPv4zero, maxHops+1, true, true)
 
 	r.handleClientRequest(ci, req, &net.UDPAddr{})
 

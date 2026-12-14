@@ -98,6 +98,8 @@ type Packet struct {
 	SName   [64]byte
 	File    [128]byte
 	Options map[uint8][]byte
+	// order lists options to write in this order, after the others (RFC 2132 9.8).
+	order []uint8
 }
 
 // Decode parses b; it never panics on malformed input and copies everything it keeps.
@@ -235,7 +237,7 @@ func Encode(p *Packet, limit int) ([]byte, error) {
 	copy(b[44:108], p.SName[:])
 	copy(b[108:236], p.File[:])
 	copy(b[headerLen:], magicCookie[:])
-	for _, code := range optionOrder(p.Options) {
+	for _, code := range p.writeOrder() {
 		b = appendOption(b, code, p.Options[code])
 	}
 	b = append(b, optEnd)
@@ -263,6 +265,27 @@ func optionOrder(opts map[uint8][]byte) []uint8 {
 		codes = append(codes, optRelayAgent)
 	}
 	return codes
+}
+
+// writeOrder is optionOrder with the options of p.order moved behind the others, in that order. The subnet mask
+// stays in front of them, so that it precedes the router option (RFC 2132 3.3).
+func (p *Packet) writeOrder() []uint8 {
+	codes := optionOrder(p.Options)
+	if len(p.order) == 0 {
+		return codes
+	}
+	var asked []uint8
+	for _, c := range p.order {
+		if _, ok := p.Options[c]; ok && c != optSubnetMask && c != optRelayAgent && c != optMessageType {
+			asked = append(asked, c)
+		}
+	}
+	codes = slices.DeleteFunc(codes, func(c uint8) bool { return slices.Contains(asked, c) })
+	at := len(codes)
+	if at > 0 && codes[at-1] == optRelayAgent {
+		at--
+	}
+	return slices.Insert(codes, at, asked...)
 }
 
 func appendOption(b []byte, code uint8, v []byte) []byte {
