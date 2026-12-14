@@ -100,6 +100,8 @@ var backupTmpl = template.Must(template.New("backup").Parse(`<!doctype html>
 <a href="/config/export?mode=scopes">Export scopes only</a> (no PSK/tokens) —
 <a href="/config/export?mode=data">Export data</a> (everything replicated, no keys, tokens or node identity; the file to copy a configuration into another cluster)
 </p>
+<h2>Support file</h2>
+<p><a href="/support-file">Download support file (.zip)</a> — the latest service logs and the state of every core, for someone who helps you. Passwords and keys are removed; scope names, addresses and host names are replaced by placeholders. Look through it before you send it.</p>
 <h2>Import</h2>
 <p>Take scopes, domains, DNS records, DHCP defaults, the access list and settings from an export file, chosen per group. Keys, tokens, certificates and node identity in the file are never used; scopes arrive parked. <a href="/config/import">Import a file&hellip;</a></p>
 </section>

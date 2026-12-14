@@ -1,3 +1,9 @@
+dnshived (0.9.8.12~dev-25) unstable; urgency=medium
+
+  * Development build: a support file can be downloaded under Maintenance.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 20:00:00 +0000
+
 dnshived (0.9.8.12~dev-24) unstable; urgency=medium
 
   * Development build: dnsmasq stops where there is no scope to serve; the
