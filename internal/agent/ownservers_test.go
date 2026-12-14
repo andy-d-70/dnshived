@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"dnshived/internal/config"
 	"dnshived/internal/daemonstatus"
 	"dnshived/internal/helper"
 	"fmt"
@@ -84,7 +85,7 @@ func TestRetireDnsmasqStopsACentralInstance(t *testing.T) {
 func TestOwnServersWithoutDnsmasqNeverStartsIt(t *testing.T) {
 	old := dnsmasqMissing
 	t.Cleanup(func() { dnsmasqMissing = old })
-	a := newTestAgent("psk", nil)
+	a := newTestAgent("psk", map[string]config.ScopeConfig{"lan": {VLANID: 10}})
 	a.unitsOnce.Do(func() {})
 	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status { return nil })
 
@@ -101,5 +102,26 @@ func TestOwnServersWithoutDnsmasqNeverStartsIt(t *testing.T) {
 	a.SetOwnServers(true)
 	if a.dnsmasqDNSUnneeded() || a.dnsmasqDHCPUnneeded() {
 		t.Fatal("an installed dnsmasq serves until the relays have taken over")
+	}
+}
+
+// Without a scope no relay is started, so waiting for one would keep dnsmasq for good.
+func TestOwnServersWithNoScopeRetiresDnsmasq(t *testing.T) {
+	old := dnsmasqMissing
+	t.Cleanup(func() { dnsmasqMissing = old })
+	dnsmasqMissing = func() bool { return false }
+	for name, scopes := range map[string]map[string]config.ScopeConfig{
+		"no scope":            nil,
+		"only a disabled one": {"lan": {VLANID: 10, DNSMasqDisabled: true}},
+	} {
+		a := newTestAgent("psk", scopes)
+		a.SetOwnServers(true)
+		if !a.dnsmasqDNSUnneeded() || !a.dnsmasqDHCPUnneeded() {
+			t.Errorf("%s: dnsmasq serves nothing and must stop", name)
+		}
+		a.SetOwnServers(false)
+		if a.dnsmasqDNSUnneeded() || a.dnsmasqDHCPUnneeded() {
+			t.Errorf("%s: a cluster that uses dnsmasq keeps it", name)
+		}
 	}
 }

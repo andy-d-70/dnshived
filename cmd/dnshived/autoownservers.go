@@ -112,7 +112,7 @@ func peerLeasesReady(client *http.Client, url, token string) (ready bool, err er
 
 type autoOwnServers struct {
 	versions func() activation.Result
-	leader   func() bool
+	leader   func() (bool, string) // whether this core commits, or why no core can yet
 	commit   func() error
 	event    func(string)
 	last     string
@@ -127,8 +127,11 @@ func (s *autoOwnServers) step(cfg *config.Cluster) string {
 		return versionBlockers(res)
 	}
 	leasePrepare.Store(true)
-	if cfg.KeepDnsmasq || !s.leader() {
+	if cfg.KeepDnsmasq {
 		return ""
+	}
+	if leads, why := s.leader(); !leads {
+		return why
 	}
 	if err := s.commit(); err != nil {
 		return err.Error()
@@ -204,9 +207,15 @@ func startAutoOwnServers(ctx context.Context, cfgPath string, ag *agent.Agent, o
 	}
 	s := &autoOwnServers{
 		versions: func() activation.Result { return evaluateActivation(observer, activation.OwnServersAutoVersion) },
-		leader: func() bool {
+		leader: func() (bool, string) {
 			l := leaseStore.Load()
-			return l != nil && l.node.Role() == dnsrepl.Leader
+			switch {
+			case l == nil:
+				return false, "the lease store is not open yet"
+			case !l.healthy.Load():
+				return false, "the lease store has no leader yet"
+			}
+			return l.node.Role() == dnsrepl.Leader, ""
 		},
 		commit: func() error { return commitOwnServers(cfgPath, ag, engine, authMw) },
 		event:  event,
