@@ -23,6 +23,19 @@ func CheckDHCPOption(line, scope string) error {
 	return err
 }
 
+// CheckNewDHCPOption is CheckDHCPOption with the rules an added line has to meet on top: options 21 and 33 take
+// pairs of addresses (RFC 2132 4.3, 5.8). A stored line is sent as written.
+func CheckNewDHCPOption(line, scope string) error {
+	if err := CheckDHCPOption(line, scope); err != nil {
+		return err
+	}
+	o, err := parseDnsmasqOption(line, optEnv{scope: scope})
+	if err == nil && !o.sub && !o.suppress && !o.skip && (o.code == 21 || o.code == 33) && len(o.val)%8 != 0 {
+		return fmt.Errorf("option %d takes pairs of addresses", o.code)
+	}
+	return nil
+}
+
 // SkippedOptions names every option line of the cluster's scopes that is left out with SkipBadOptions.
 func SkippedOptions(cluster config.Cluster) []string {
 	var out []string

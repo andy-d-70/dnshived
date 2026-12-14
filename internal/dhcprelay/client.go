@@ -120,7 +120,7 @@ func (r *Relay) handleClientRequest(ci *clientInterface, packet []byte, from *ne
 	shadowed := r.shadowDecode(ci, packet)
 
 	hops := packet[bootpHopsOffset]
-	if hops >= maxHops {
+	if hops > maxHops {
 		r.metrics.requestsDropped.Add(1)
 		ci.stats.drop(dropHopLimit)
 		r.logThrottled(throttleKey{"hop_limit", ci.name}, "dropping request from %s on %s: hop limit reached", from, ci.name)

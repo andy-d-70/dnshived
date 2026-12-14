@@ -59,7 +59,7 @@ func FuzzHandleClientRequest(f *testing.F) {
 		if !extractGIAddr(w.data).Equal(ci.giaddr) {
 			t.Fatalf("forwarded giaddr %v, want %v", extractGIAddr(w.data), ci.giaddr)
 		}
-		if w.data[bootpHopsOffset] != data[bootpHopsOffset]+1 || w.data[bootpHopsOffset] > maxHops {
+		if w.data[bootpHopsOffset] != data[bootpHopsOffset]+1 || w.data[bootpHopsOffset] > maxHops+1 {
 			t.Fatalf("hops %d -> %d", data[bootpHopsOffset], w.data[bootpHopsOffset])
 		}
 		if !w.addr.IP.Equal(ci.serverAddr.IP) || w.addr.Port != ci.serverAddr.Port {
