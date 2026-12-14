@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# Install or update dnshived from this git clone on Debian, Ubuntu or a RHEL-family host.
+# Ends with running, checked services, or with an error. Safe to run again: configuration
+# and data are kept, and an update starts with a copy of them.
+#   sudo ./install.sh [options]
+#   --non-interactive    ask nothing
+#   --setup proxy        ask for the outbound HTTP proxy again
+#   --version TAG        switch to this release (not older than the installed one), then install it
+#   --uninstall          remove the package; asks before deleting anything else
+#   --uninstall --purge  remove package, configuration, data and the clone; encrypted backups stay
+set -euo pipefail
+umask 022
+
+APP_DIR=/opt/dnshived
+ETC_DIR=/etc/dnshived
+STATE_DIR=/var/lib/dnshived
+BUILD_DIR=/var/cache/dnshived-build
+BACKUP_DIR=/var/backups/dnshived
+PROXY_ENV=/etc/dnshived-install.env
+INSTALL_LOG=/var/log/dnshived-install.log
+CODE_FILE=/run/dnshived-bootstrap/otp
+KEEP_COPIES=5
+
+# The toolchain releases are built with; distributions ship older ones.
+GO_VERSION=1.26.12
+GO_SHA256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
+GO_SHA256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
+
+usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG] | --uninstall [--purge]"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+step() { echo; echo "==> $*"; }
+yes_no() {   # default yes; without a terminal yes
+    local answer
+    ((interactive)) || return 0
+    read -r -p "$1 [Y/n]: " answer || die "no input"
+    [[ -z $answer || $answer == [Yy]* ]]
+}
+no_yes() {   # default no; without a terminal no
+    local answer
+    ((interactive)) || return 1
+    read -r -p "$1 [y/N]: " answer || die "no input"
+    [[ $answer == [Yy]* ]]
+}
+
+# a split configuration is a directory, without cluster.json
+is_core() { [[ -f $ETC_DIR/cluster.json || -d $ETC_DIR/cluster.json.d ]]; }
+configured() { is_core || [[ -f $ETC_DIR/probe.json ]]; }
+
+family() {
+    if command -v apt-get >/dev/null; then
+        echo deb
+    elif command -v dnf >/dev/null; then
+        echo rpm
+    else
+        die "neither apt-get nor dnf found (Debian, Ubuntu or RHEL family only)"
+    fi
+}
+
+installed_version() {
+    local v=
+    if [[ $(family) == deb ]]; then
+        v=$(dpkg-query -W -f='${db:Status-Status} ${Version}' dnshived 2>/dev/null) || return 0
+        [[ $v == "installed "* ]] || return 0
+        v=${v#installed }
+    else
+        v=$(rpm -q --qf '%{VERSION}' dnshived 2>/dev/null) || return 0
+    fi
+    echo "${v%%+*}"
+}
+
+# --- outbound proxy ----------------------------------------------------------
+load_proxy() {
+    local key value
+    [[ -r $PROXY_ENV ]] || return 0
+    while IFS='=' read -r key value; do
+        case $key in
+            http_proxy | https_proxy | no_proxy) export "$key=$value" "${key^^}=$value" ;;
+        esac
+    done <"$PROXY_ENV"
+}
+
+setup_proxy() {
+    local url=
+    if [[ $setup != proxy ]]; then
+        [[ ! -e $PROXY_ENV && -z ${https_proxy-} && -z $(installed_version) ]] || return 0
+        no_yes "Does this server reach the internet through an HTTP proxy?" || return 0
+    fi
+    while true; do
+        read -r -p "Proxy, e.g. http://proxy.example.org:3128 (none = no proxy): " url || die "no input"
+        [[ $url == none || $url =~ ^http://[^[:space:]]+:[0-9]{1,5}/?$ ]] && break
+        echo "as http://host:port or http://user:password@host:port"
+    done
+    if [[ $url == none ]]; then
+        rm -f -- "$PROXY_ENV"
+        unset http_proxy https_proxy no_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY
+        return 0
+    fi
+    (umask 077
+     printf 'http_proxy=%s\nhttps_proxy=%s\nno_proxy=localhost,127.0.0.1,::1\n' "$url" "$url" >"$PROXY_ENV")
+    chmod 600 "$PROXY_ENV"
+    echo "written: $PROXY_ENV"
+}
+
+# --- releases ----------------------------------------------------------------
+repo() { GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" "$@"; }
+
+version_gt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]; }
+
+# release tags that carry this installer, oldest first
+release_tags() {
+    local tag
+    repo tag --list 'v[0-9]*' | { grep -E '^v[0-9]+(\.[0-9]+){2,3}$' || true; } | sed 's/^v//' | sort -V \
+        | while read -r tag; do
+            if repo cat-file -e "v$tag:install.sh" 2>/dev/null; then echo "v$tag"; fi
+        done
+}
+
+# choose_release INSTALLED: sets chosen to a tag, or leaves it empty to stay
+choose_release() {
+    local have=$1 tags=() newer=() tag n choice
+    chosen= stay=0
+    mapfile -t tags < <(release_tags)
+    if [[ -n $want_version ]]; then
+        [[ " ${tags[*]-} " == *" $want_version "* ]] || die "$want_version: no such release with an installer"
+        [[ -z $have ]] || ! version_gt "$have" "${want_version#v}" \
+            || die "$want_version is older than the installed $have"
+        chosen=$want_version
+        return 0
+    fi
+    for tag in ${tags[@]+"${tags[@]}"}; do
+        if [[ -z $have ]] || version_gt "${tag#v}" "$have"; then newer=("$tag" "${newer[@]}"); fi
+    done
+    if ((!${#newer[@]})); then
+        [[ -z $have ]] || echo "installed: $have - there is no newer release"
+        return 0
+    fi
+    if [[ -z $have ]]; then
+        chosen=${newer[0]}
+        return 0
+    fi
+    if ((!interactive)); then
+        echo "installed: $have, newest release: ${newer[0]} (use --version ${newer[0]})"
+        stay=1
+        return 0
+    fi
+    echo "installed: $have"
+    echo "newer releases (notes: on the project's GitHub page):"
+    for n in "${!newer[@]}"; do echo "  $((n + 1))) ${newer[n]}"; done
+    echo "  0) stay on the installed one"
+    while true; do
+        read -r -p "Install which one [1]: " choice || die "no input"
+        choice=${choice:-1}
+        [[ $choice =~ ^(0|[1-9][0-9]?)$ ]] && ((choice <= ${#newer[@]})) && break
+    done
+    if ((choice)); then chosen=${newer[choice - 1]}; else stay=1; fi
+}
+
+switch_release() {
+    local have=$1
+    step "Releases"
+    if ! command -v git >/dev/null || ! repo rev-parse --verify --quiet HEAD >/dev/null; then
+        die "cannot read $APP_DIR with git"
+    fi
+    if ! repo fetch --quiet --tags origin; then
+        [[ -z $want_version ]] || die "cannot get the release list"
+        echo "cannot get the release list; continuing with the code in $APP_DIR"
+        return 0
+    fi
+    choose_release "$have"
+    if [[ -z $chosen ]]; then
+        [[ -n $have ]] || echo "no release with an installer yet; installing the code in $APP_DIR"
+        return 0
+    fi
+    [[ $(repo rev-parse HEAD) != "$(repo rev-parse "$chosen^{commit}")" ]] || return 0
+    [[ -z $(repo status --porcelain --untracked-files=no) ]] \
+        || die "files in $APP_DIR were changed by hand (see: git -C $APP_DIR status)"
+    repo checkout --quiet --detach "$chosen"
+    echo "switched to $chosen; starting its installer"
+    DNSHIVED_SWITCHED=1 exec bash "$APP_DIR/install.sh" ${args[@]+"${args[@]}"}
+}
+
+# the version the code in APP_DIR builds
+tree_version() { sed -n '1s/^dnshived (\([^)]*\)).*/\1/p' "$APP_DIR/debian/changelog"; }
+
+# install only what is new: never the same version again, never an older one
+needs_install() {
+    local have=$1
+    ((!stay)) && { [[ -z $have ]] || version_gt "$(tree_version)" "$have"; }
+}
+
+# --- copy before an update ---------------------------------------------------
+pre_update_copy() {
+    local file rc=0 paths=() p
+    for p in "$ETC_DIR" "$STATE_DIR" /var/lib/dnshived-relay /var/lib/dnshived-probe; do
+        [[ ! -e $p ]] || paths+=("${p#/}")
+    done
+    ((${#paths[@]})) || return 0
+    step "Copy of configuration and data before the update"
+    install -d -m 700 "$BACKUP_DIR"
+    file=$BACKUP_DIR/pre-update-$(date +%Y%m%d-%H%M%S).tar.gz
+    # tar ends with 1 when a running service writes while it reads
+    (umask 077; tar -C / --exclude="${STATE_DIR#/}/backups" -czf "$file" "${paths[@]}") || rc=$?
+    ((rc <= 1)) || die "NOT CHANGED: the copy failed"
+    echo "written: $file (readable by root only; it holds the node's keys)"
+    find "$BACKUP_DIR" -maxdepth 1 -name 'pre-update-*.tar.gz' | sort | head -n -"$KEEP_COPIES" | xargs -r rm -f --
+}
+
+# --- software ----------------------------------------------------------------
+build_requirements() {
+    step "System packages"
+    if [[ $(family) == deb ]]; then
+        apt-get update -q
+        apt-get install -y -q git curl ca-certificates make debhelper dpkg-dev
+    else
+        dnf install -y git curl ca-certificates make golang rpm-build
+    fi
+}
+
+time_service() {
+    local u
+    for u in chrony chronyd ntp ntpsec ntpd; do
+        systemctl is-active --quiet "$u" 2>/dev/null && return 0
+    done
+    step "Time service"
+    echo "Every core and probe host needs chrony or ntpd/ntpsec."
+    if yes_no "Install chrony now?"; then
+        if [[ $(family) == deb ]]; then
+            apt-get install -y -q chrony
+        else
+            dnf install -y chrony
+            systemctl enable --now chronyd
+        fi
+    else
+        echo "WARNING: no time service is running"
+    fi
+}
+
+go_toolchain() {
+    local arch sum tar_file
+    case $(uname -m) in
+        x86_64) arch=amd64 ;;
+        aarch64) arch=arm64 ;;
+        *) die "no Go toolchain for $(uname -m)" ;;
+    esac
+    sum=GO_SHA256_$arch
+    if [[ ! -x $BUILD_DIR/go$GO_VERSION/bin/go ]]; then
+        step "Go $GO_VERSION"
+        tar_file=$BUILD_DIR/go$GO_VERSION.linux-$arch.tar.gz
+        curl -fsSL --proto '=https' -o "$tar_file" "https://go.dev/dl/go$GO_VERSION.linux-$arch.tar.gz"
+        echo "${!sum}  $tar_file" | sha256sum --check --quiet || die "the Go download does not match its checksum"
+        rm -rf -- "$BUILD_DIR/go$GO_VERSION" "$BUILD_DIR/go"
+        tar -C "$BUILD_DIR" -xzf "$tar_file"
+        mv "$BUILD_DIR/go" "$BUILD_DIR/go$GO_VERSION"
+        rm -f -- "$tar_file"
+    fi
+    export PATH=$BUILD_DIR/go$GO_VERSION/bin:$PATH GOTOOLCHAIN=local GOPATH=$BUILD_DIR/gopath GOCACHE=$BUILD_DIR/gocache
+}
+
+# sets package to the built file
+build_package() {
+    local src=$BUILD_DIR/src files=()
+    install -d -m 755 "$BUILD_DIR"
+    go_toolchain
+    step "Build"
+    rm -rf -- "$src" "$BUILD_DIR"/dnshived_*
+    git clone --quiet "$APP_DIR" "$src"
+    git -C "$src" checkout --quiet --detach "$(repo rev-parse HEAD)"
+    if [[ $(family) == deb ]]; then
+        # -d: the Go toolchain above stands in for the golang-go build dependency
+        (cd "$src" && dpkg-buildpackage -us -uc -b -d >"$BUILD_DIR/build.log" 2>&1) \
+            || { tail -n 30 "$BUILD_DIR/build.log" >&2; die "NOT CHANGED: the build failed ($BUILD_DIR/build.log)"; }
+        files=("$BUILD_DIR"/dnshived_*.deb)
+    else
+        (make -C "$src" rpm >"$BUILD_DIR/build.log" 2>&1) \
+            || { tail -n 30 "$BUILD_DIR/build.log" >&2; die "NOT CHANGED: the build failed ($BUILD_DIR/build.log)"; }
+        files=("$src"/rpmbuild/RPMS/*/dnshived-*.rpm)
+    fi
+    [[ -f ${files[0]} ]] || die "NOT CHANGED: the build made no package"
+    package=${files[0]}
+}
+
+install_package() {
+    local cmd=(apt-get install -y -q)
+    [[ $(family) == deb ]] || cmd=(dnf install -y)
+    step "Install $(basename -- "$package")"
+    "${cmd[@]}" "$package" || die "NOT RUNNING: the package did not install (see above)"
+}
+
+# --- check -------------------------------------------------------------------
+expected_units() {
+    if is_core; then
+        echo dnshived-helper dnshived
+    elif [[ -f $ETC_DIR/probe.json ]]; then
+        echo dnshived-probe-helper dnshived-probe
+    else
+        echo dnshived-helper dnshived dnshived-probe-helper dnshived-probe
+    fi
+}
+
+check_running() {
+    local u down i
+    step "Check"
+    for ((i = 0; i < 30; i++)); do
+        down=
+        for u in $(expected_units); do
+            systemctl is-active --quiet "$u" || down+=" $u"
+        done
+        [[ -z $down ]] && { configured || [[ -s $CODE_FILE ]]; } && return 0
+        sleep 1
+    done
+    [[ -n $down ]] || die "NOT RUNNING: no code for the first login; see: journalctl -u dnshived"
+    die "NOT RUNNING:$down; see: journalctl -u ${down##* }"
+}
+
+# Printed outside the logged part: the code must not end up in the log.
+show_code() {
+    local ip
+    ! configured && [[ -r $CODE_FILE ]] || return 0
+    ip=$(hostname -I 2>/dev/null | awk '{print $1}') || ip=
+    echo
+    echo "First login: open https://${ip:-<this host>}/ and enter this code:"
+    echo
+    echo "    $(tr -d '[:space:]' <"$CODE_FILE")"
+    echo
+    echo "A core is set up there; a probe host is adopted from the cluster with the same code."
+}
+
+# --- uninstall ---------------------------------------------------------------
+confirm_delete() {   # --purge means yes, without a terminal means no
+    ((purge)) && return 0
+    ((interactive)) || return 1
+    no_yes "$1"
+}
+
+only_a_clone() {
+    local changes unpushed
+    changes=$(repo status --porcelain --ignored 2>/dev/null) || return 1
+    unpushed=$(repo log --branches --not --remotes --oneline 2>/dev/null) || return 1
+    [[ -z $changes && -z $unpushed ]]
+}
+
+delete_data() {
+    if [[ $(family) == deb ]]; then
+        apt-get purge -y -q dnshived || true
+    fi
+    rm -f -- /etc/systemd/system/*.wants/dnshived* /etc/systemd/system/*.requires/dnshived*
+    rm -rf -- "$ETC_DIR" /var/log/dnshived /var/lib/dnshived-relay /var/lib/dnshived-dnsrelay \
+        /var/lib/dnshived-probe /var/lib/dnshived-helper "$BACKUP_DIR" "$PROXY_ENV"
+    if [[ -d $STATE_DIR ]]; then
+        find "$STATE_DIR" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} +
+        rmdir "$STATE_DIR/backups" "$STATE_DIR" 2>/dev/null || true
+        [[ ! -d $STATE_DIR/backups ]] || echo "encrypted backups kept in $STATE_DIR/backups"
+    fi
+}
+
+uninstall_all() {
+    if configured && ((interactive)); then
+        echo "If this core belongs to a running cluster, its scopes move to the other cores."
+        no_yes "Remove dnshived from this host?" || die "nothing removed"
+    fi
+    step "Stop and remove"
+    # releases before 0.9.8.11.1 leave services running on removal
+    systemctl stop 'dnshived*.service' || die "could not stop the services; nothing removed"
+    if [[ -n $(installed_version) ]]; then
+        if [[ $(family) == deb ]]; then
+            apt-get remove -y -q dnshived
+        else
+            dnf remove -y dnshived
+        fi
+    fi
+    if confirm_delete "Delete configuration, data, keys, leases and logs (encrypted backups stay)?"; then
+        delete_data
+        rm -f -- "$INSTALL_LOG"
+        echo "deleted"
+    else
+        echo "kept: $ETC_DIR, $STATE_DIR and the logs"
+    fi
+    rm -rf -- "$BUILD_DIR"
+    systemctl daemon-reload || true
+
+    local app_gone=0
+    if confirm_delete "Delete the app folder $APP_DIR?"; then
+        if only_a_clone; then
+            cd /
+            rm -rf -- "$APP_DIR"
+            app_gone=1
+            echo "deleted"
+        else
+            echo "kept: $APP_DIR has local changes or files that are not on the git server"
+        fi
+    fi
+    echo
+    echo "UNINSTALLED. Not touched: installed packages, service users, host network settings."
+    ((app_gone)) || echo "The app folder is still there: $APP_DIR"
+}
+
+# --- run ---------------------------------------------------------------------
+parse_args() {
+    uninstall=0 purge=0 interactive=1 setup= want_version=
+    [[ -t 0 ]] || interactive=0
+    while (($#)); do
+        case $1 in
+            --non-interactive) interactive=0 ;;
+            --setup) [[ ${2-} == proxy ]] || die "$usage"; setup=$2; shift ;;
+            --version) [[ ${2-} =~ ^v[0-9][0-9.]*$ ]] || die "$usage"; want_version=$2; shift ;;
+            --uninstall) uninstall=1 ;;
+            --purge) purge=1 ;;
+            *) die "$usage" ;;
+        esac
+        shift
+    done
+    ((uninstall || !purge)) || die "$usage"
+}
+
+install_or_update() {
+    local have
+    stay=0
+    [[ -z $setup ]] || ((interactive)) || die "--setup needs a terminal"
+    if [[ -n ${DNSHIVED_SWITCHED-} ]]; then
+        load_proxy
+        have=$(installed_version)
+    else
+        setup_proxy
+        load_proxy
+        build_requirements
+        have=$(installed_version)
+        switch_release "$have"
+    fi
+    time_service
+    if needs_install "$have"; then
+        build_package
+        if [[ -n $have ]]; then
+            if configured && ((interactive)); then
+                echo
+                echo "In a cluster, update one node at a time and wait until the cluster is stable again."
+                yes_no "Update this node now?" || die "NOT CHANGED"
+            fi
+            pre_update_copy
+        fi
+        install_package
+    fi
+    check_running
+    echo
+    echo "RUNNING: dnshived $(installed_version)"
+}
+
+main() {
+    args=("$@")
+    parse_args "$@"
+    [[ $EUID -eq 0 ]] || die "run with sudo: sudo ./install.sh"
+    local src
+    src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+    [[ $src == "$APP_DIR" ]] || die "the repo must be cloned to $APP_DIR (found: $src)"
+    family >/dev/null
+    cd "$APP_DIR"
+
+    # everything shown is also kept, readable by root only
+    if [[ -z ${DNSHIVED_LOGGING-} ]]; then
+        local rc
+        (umask 077; : >>"$INSTALL_LOG") && chmod 600 "$INSTALL_LOG" || die "cannot write $INSTALL_LOG"
+        echo "--- $(date '+%F %T') install.sh $*" >>"$INSTALL_LOG"
+        set +e
+        DNSHIVED_LOGGING=1 bash "$APP_DIR/install.sh" "$@" 2>&1 | tee -ia "$INSTALL_LOG"
+        rc=${PIPESTATUS[0]}
+        set -e
+        ((rc == 0 && !uninstall)) && show_code
+        return "$rc"
+    fi
+
+    if ((uninstall)); then
+        load_proxy
+        uninstall_all
+    else
+        install_or_update
+    fi
+}
+
+# one compound command: bash has read it all before a release switch replaces this file
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+    exit
+fi

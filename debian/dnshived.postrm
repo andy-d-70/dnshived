@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "purge" ]; then
+    rm -rf "$DPKG_ROOT/etc/dnshived" "$DPKG_ROOT/var/log/dnshived" \
+        "$DPKG_ROOT/var/lib/dnshived-relay" "$DPKG_ROOT/var/lib/dnshived-dnsrelay" \
+        "$DPKG_ROOT/var/lib/dnshived-probe" "$DPKG_ROOT/var/lib/dnshived-helper" \
+        "$DPKG_ROOT/run/dnshived" "$DPKG_ROOT/run/dnshived-relay" "$DPKG_ROOT/run/dnshived-bootstrap" || :
+
+    # The encrypted backups stay: they may be the last copy of the configuration.
+    data="$DPKG_ROOT/var/lib/dnshived"
+    if [ -d "$data" ]; then
+        find "$data" -mindepth 1 -maxdepth 1 ! -name backups -exec rm -rf {} + || :
+        rmdir "$data/backups" "$data" 2>/dev/null || :
+        [ ! -d "$data/backups" ] || echo "dnshived: encrypted backups kept in /var/lib/dnshived/backups"
+    fi
+
+    # Units enabled by hand or by the daemon.
+    rm -f "$DPKG_ROOT"/etc/systemd/system/*.wants/dnshived* "$DPKG_ROOT"/etc/systemd/system/*.requires/dnshived*
+fi
+
+#DEBHELPER#
+
+exit 0

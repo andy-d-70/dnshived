@@ -14,6 +14,12 @@ if [ "$1" = "upgrade" ] && [ -d /run/systemd/system ] && dpkg --compare-versions
     systemctl mask --runtime dnshived-dhcp-relay.service >/dev/null 2>&1 || :
 fi
 
+# The generated code stops only the units that are started at install; the daemon is down here, so it cannot
+# start the others again.
+if [ "$1" = "remove" ] && [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
+    systemctl stop 'dnshived*.service' >/dev/null 2>&1 || :
+fi
+
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then
     if [ -d /run/systemd/system ]; then
         # Stop per-scope dnshived-keepalived@*.service units left by old
