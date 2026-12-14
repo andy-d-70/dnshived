@@ -1,3 +1,10 @@
+dnshived (0.9.8.12~dev-24) unstable; urgency=medium
+
+  * Development build: dnsmasq stops where there is no scope to serve; the
+    web interface shows the network card behind a trunk name.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 19:00:00 +0000
+
 dnshived (0.9.8.12~dev-23) unstable; urgency=medium
 
   * Development build: dnsmasq is no longer installed, and an upgraded cluster
