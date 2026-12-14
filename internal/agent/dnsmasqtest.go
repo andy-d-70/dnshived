@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -66,6 +67,7 @@ func (a *Agent) writeTestedConfig(what, path, text string) (why string, err erro
 		loglevel.Warnf("[AGENT:WARN] %s: the new configuration is used untested: %v", what, terr)
 	}
 	if why != "" {
+		why = quoteRefusedLine(why, candidate, text)
 		loglevel.Warnf("[AGENT:ERROR] %s: dnsmasq refuses the new configuration, the previous one stays: %s", what, why)
 		a.mu.Lock()
 		if a.refusedConfigs == nil {
@@ -83,6 +85,18 @@ func (a *Agent) writeTestedConfig(what, path, text string) (why string, err erro
 	delete(a.refusedConfigs, path)
 	a.mu.Unlock()
 	return "", nil
+}
+
+// quoteRefusedLine adds the line dnsmasq points at: the tested file is gone once the message is read.
+func quoteRefusedLine(why, path, text string) string {
+	_, rest, ok := strings.Cut(why, " at line ")
+	num, file, ok2 := strings.Cut(rest, " of ")
+	n, err := strconv.Atoi(num)
+	lines := strings.Split(text, "\n")
+	if !ok || !ok2 || err != nil || !strings.HasPrefix(file, path) || n < 1 || n > len(lines) {
+		return why
+	}
+	return fmt.Sprintf("%s: %q", why, lines[n-1])
 }
 
 // keepPreviousConfig is what an apply does after a refusal: a running service is left alone, a stopped one is

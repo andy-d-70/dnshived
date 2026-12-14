@@ -1351,6 +1351,12 @@ func (a *Agent) ScopeBeaconSnapshot() []topobeacon.ScopeStatus {
 
 // SetOwnServers tells the agent that the cluster serves without dnsmasq.
 func (a *Agent) SetOwnServers(on bool) {
+	if on {
+		// Without dnsmasq nothing it once refused is waiting to be applied.
+		a.mu.Lock()
+		a.refusedConfigs = nil
+		a.mu.Unlock()
+	}
 	a.ownServers.Store(on)
 	a.dnsRenderVer.Add(1)
 }

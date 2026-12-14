@@ -8,6 +8,7 @@
 - A CNAME record that points outside the cluster's own names is followed: the DNS relay looks up the target and answers with the addresses.
 - A CNAME to a missing name in an own zone is answered "no such name", and "no data" answers carry the zone's SOA record.
 - DHCP options are sent in the order the client asks for them. A newly added option 21 or 33 must list address pairs.
+- A configuration that dnsmasq refused is no longer reported once the cluster serves without dnsmasq, and the report quotes the refused line.
 
 **New**
 
