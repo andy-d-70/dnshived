@@ -1105,9 +1105,9 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.ClientDNSTemplatePicker = wizardTemplateReplaceButtonsHTML("edit_client_dns_server", buildTemplateRows(store.ByKind(TemplateKindClientDNS)))
 
 			var suffixes map[string]string
+			data.VIPSuffix = scopeVIPSuffix(c)
 			if c.ScopeDefaults != nil {
 				suffixes = c.ScopeDefaults.NodeIPSuffixes
-				data.VIPSuffix = c.ScopeDefaults.VIPSuffix
 				data.GatewaySuffix = c.ScopeDefaults.GatewaySuffix
 				data.DHCPStartSuffix = c.ScopeDefaults.DHCPStartSuffix
 				data.DHCPEndSuffix = c.ScopeDefaults.DHCPEndSuffix

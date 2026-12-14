@@ -6,6 +6,7 @@ package main
 import (
 	"html/template"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -37,9 +38,9 @@ pre-fills; you can always type a different address per scope. Checked
 for valid syntax (a real 0-255 octet) on save — YOU are responsible
 for making sure the resulting address is actually free and usable on
 each scope's own VLAN, the same as any other address you type by
-hand.</p>
+hand.{{if .MgmtVIPSuffix}} Left empty, the management VIP's last number is used: <code>{{.MgmtVIPSuffix}}</code>.{{end}}</p>
 <table border="1" cellpadding="4">
-<tr><td>vip suffix</td><td><input type="number" min="0" max="255" name="scope_defaults_vip_suffix" value="{{.ScopeDefaultsVIPSuffix}}" size="10"></td></tr>
+<tr><td>vip suffix</td><td><input type="number" min="0" max="255" name="scope_defaults_vip_suffix" value="{{.ScopeDefaultsVIPSuffix}}" placeholder="{{.MgmtVIPSuffix}}" size="10"></td></tr>
 </table>
 
 <h2>New-scope defaults</h2>
@@ -65,6 +66,25 @@ typed one yourself)</small></td><td><input name="scope_defaults_gateway_suffix" 
 <p><input type="submit" value="Stage as pending change"></p>
 </form>
 `))
+
+// scopeVIPSuffix is the last octet offered for a new scope's VIP: the set one, else the management VIP's.
+func scopeVIPSuffix(c config.Cluster) string {
+	if c.ScopeDefaults != nil && c.ScopeDefaults.VIPSuffix != "" {
+		return c.ScopeDefaults.VIPSuffix
+	}
+	return mgmtVIPSuffix(c)
+}
+
+func mgmtVIPSuffix(c config.Cluster) string {
+	if c.MgmtVIP == nil {
+		return ""
+	}
+	p, err := netip.ParsePrefix(c.MgmtVIP.VIP)
+	if err != nil || !p.Addr().Is4() {
+		return ""
+	}
+	return strconv.Itoa(int(p.Addr().As4()[3]))
+}
 
 func handleScopeDefaultsGet(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

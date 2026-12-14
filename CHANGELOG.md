@@ -14,6 +14,7 @@
 - Renaming a core node takes effect (the node's own name was read from a stale local copy), and the save returns to the page you came from.
 - The default DHCP options page names the scopes its lines do not reach, and the option texts no longer speak of dnsmasq.
 - "add option" explains the chosen DHCP option and how its value is written.
+- New scopes take the last number of the management VIP for their own VIP, unless a vip suffix is set.
 - Maintenance offers a support file: a .zip with the latest service logs and the state of every core, with passwords and keys removed and scope names, addresses and host names replaced by placeholders.
 - Far fewer disk writes while idle: scope grants and trust scores are written only when they change, and the DNS relay's statistics are kept in memory.
 - Where an interface is picked, the web interface shows the network card behind a name such as trunk1.

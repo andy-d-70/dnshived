@@ -1734,6 +1734,7 @@ type clusterFormData struct {
 	TokenRowCount                int
 	ScopeDefaultsGatewaySuffix   string
 	ScopeDefaultsVIPSuffix       string
+	MgmtVIPSuffix                string
 	ScopeDefaultsNodeIPSuffixes  []nodeIPSuffixRow
 	ScopeDefaultsDHCPStartSuffix string
 	ScopeDefaultsDHCPEndSuffix   string
@@ -1903,6 +1904,7 @@ func buildClusterFormData(c config.Cluster, node NodeConfig, allNodes []NodeConf
 		TokenRowCount: numTokenRows,
 		UsedVRRPIDs:   usedVRRPIDsCSV(c),
 	}
+	data.MgmtVIPSuffix = mgmtVIPSuffix(c)
 	var nodeIPSuffixes map[string]string
 	if c.ScopeDefaults != nil {
 		data.ScopeDefaultsGatewaySuffix = c.ScopeDefaults.GatewaySuffix
@@ -2037,10 +2039,10 @@ func buildScopesFormData(c config.Cluster, node NodeConfig) scopesFormData {
 		GatewayPattern:         ipGatewayPattern,
 		UsedVRRPIDs:            usedVRRPIDsCSV(c),
 		PreferredWorkerDefault: lessLoadedWorker(rows),
+		VIPSuffix:              scopeVIPSuffix(c),
 	}
 	if c.ScopeDefaults != nil {
 		data.GatewaySuffix = c.ScopeDefaults.GatewaySuffix
-		data.VIPSuffix = c.ScopeDefaults.VIPSuffix
 		data.AdvertIntMS = c.ScopeDefaults.AdvertIntMS
 		data.VRRPVersion = c.ScopeDefaults.VRRPVersion
 	}

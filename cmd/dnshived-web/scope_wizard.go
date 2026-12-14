@@ -199,7 +199,7 @@ var wizardTmpl = template.Must(template.New("wizard").Funcs(template.FuncMap{
 <tr><td>vrrp_id<br><small class="dim">VRRP router ID — must be unique among every scope sharing this VLAN's broadcast domain. Type to search.</small></td><td><select name="vrrp_id" class="js-combo">
 {{$curv := .VRRPID}}{{range .VRRPIDOptions}}<option value="{{.}}" {{if eq . $curv}}selected{{end}}>{{.}}</option>{{end}}
 </select></td></tr>
-<tr><td>vip<br><small class="dim">the floating IP DHCP clients are told is their gateway/DNS server — moves between workers on failover. Auto-filled from the subnet field above when a VIP suffix is set under Scope Options; otherwise type the address here. A subnet already used by another scope is flagged live, and blocked at commit.</small></td><td><input id="w_vip" name="vip" value="{{.VIP}}" pattern="{{.IPCIDRPattern}}" title="IPv4 with prefix, e.g. 192.168.105.2/24" data-vip-suffix="{{.VIPSuffix}}" data-other-subnets="{{.OtherSubnetsAttr}}" data-msg-id="w_vip_msg" oninput="autoVIPFromNetwork(this);checkVIPSubnetOverlap(this)" required> <span id="w_vip_msg" class="crit"></span></td></tr>
+<tr><td>vip<br><small class="dim">the floating IP DHCP clients are told is their gateway/DNS server — moves between workers on failover. Filled from the subnet field above with the vip suffix under Defaults for new scopes, or else the management VIP's last number. A subnet already used by another scope is flagged live, and blocked at commit.</small></td><td><input id="w_vip" name="vip" value="{{.VIP}}" pattern="{{.IPCIDRPattern}}" title="IPv4 with prefix, e.g. 192.168.105.2/24" data-vip-suffix="{{.VIPSuffix}}" data-other-subnets="{{.OtherSubnetsAttr}}" data-msg-id="w_vip_msg" oninput="autoVIPFromNetwork(this);checkVIPSubnetOverlap(this)" required> <span id="w_vip_msg" class="crit"></span></td></tr>
 <tr><td>node_ip<br><small class="dim">Each worker's own fixed address on this VLAN (e.g. core-1=.22, core-2=.23) — required for VRRP to actually work; auto-filled per worker when you submit if left blank here, but a scope with neither will never serve DHCP</small></td><td><input id="w_node_ip" name="node_ip" value="{{.NodeIP}}" pattern="{{.IPCIDRPattern}}" title="blank = auto-derived per node on submit"></td></tr>
 <tr><td>preferred core<br><small class="dim">which core node normally serves this scope — another takes over automatically if it goes down</small></td><td><select name="preferred_worker">
 <option value="auto" {{if eq .PreferredWorker "auto"}}selected{{end}}>auto (currently: {{.PreferredWorkerAutoLabel}})</option>
@@ -473,8 +473,8 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			if c.ScopeDefaults.DHCPEndSuffix != "" {
 				data.DHCPEndSuffix = c.ScopeDefaults.DHCPEndSuffix
 			}
-			data.VIPSuffix = c.ScopeDefaults.VIPSuffix
 		}
+		data.VIPSuffix = scopeVIPSuffix(c)
 
 		if r.Method != http.MethodPost {
 			if len(data.VLANIDOptions) > 0 {
