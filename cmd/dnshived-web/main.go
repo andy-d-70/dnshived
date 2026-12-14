@@ -249,6 +249,7 @@ func main() {
 	mux.HandleFunc("POST /config/probe-parallel", requirePermission(store, webauth.PermEditConfig, handleProbeParallelPost(ref)))
 	mux.HandleFunc("/config/export", requirePermissionOrToken(store, webauth.PermEditConfig, ref, handleConfigExport(ref)))
 	mux.HandleFunc("/backup", requirePermission(store, webauth.PermViewStatus, handleBackup(ref)))
+	mux.HandleFunc("GET /support-file", requirePermission(store, webauth.PermEditConfig, handleSupportFile(ref, store)))
 	mux.HandleFunc("POST /backup/settings", requirePermission(store, webauth.PermEditConfig, handleBackupSettingsPost(ref, store)))
 	mux.HandleFunc("POST /backup/create", requirePermission(store, webauth.PermEditConfig, handleBackupCreatePost(ref, store)))
 	mux.HandleFunc("GET /backup/download/{node}/{name}", requirePermissionOrToken(store, webauth.PermEditConfig, ref, handleBackupDownload(ref)))
