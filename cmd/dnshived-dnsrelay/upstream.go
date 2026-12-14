@@ -207,6 +207,10 @@ func applyUpstreams(parent context.Context, c *Config) error {
 	if prev := appliedUpstreams.Swap(&list); prev != nil && !slices.Equal(*prev, list) {
 		logger.Printf("[CACHE] the DNS servers changed: flushed %d entries", cacheFlushAll())
 	}
+	rebind := fmt.Sprint(c.RebindProtection, c.RebindAllow)
+	if prev := appliedRebind.Swap(&rebind); prev != nil && *prev != rebind {
+		logger.Printf("[CACHE] the rebinding protection changed: flushed %d entries", cacheFlushAll())
+	}
 	for _, p := range old {
 		if used[p.key()] != p {
 			p.close()
@@ -216,6 +220,8 @@ func applyUpstreams(parent context.Context, c *Config) error {
 }
 
 var everyPool atomic.Pointer[[]*upstreamPool]
+
+var appliedRebind atomic.Pointer[string]
 
 // appliedUpstreams is the configured list the pools were last built from; the daemon reads it from the stats file.
 var appliedUpstreams atomic.Pointer[[]string]

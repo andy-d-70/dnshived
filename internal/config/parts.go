@@ -128,6 +128,7 @@ func (c *Cluster) v2Extra() documentV2Extra {
 		BackupPassword: c.BackupPassword, BackupReplicateToPeers: c.BackupReplicateToPeers,
 		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes), ReachTargets: c.ReachTargets,
 		ScopeStartBatch: c.ScopeStartBatch, OwnServers: c.OwnServers, KeepDnsmasq: c.KeepDnsmasq,
+		DNSRebindProtection: c.DNSRebindProtection, DNSRebindAllow: c.DNSRebindAllow,
 	}
 }
 

@@ -416,6 +416,9 @@ type Agent struct {
 	// coreDNSQueryLogging mirrors config.Cluster.CoreDNSQueryLogging.
 	coreDNSQueryLogging bool
 
+	// dnsRebind holds the allowed domains while rebinding protection is on, nil while it is off.
+	dnsRebind atomic.Pointer[[]string]
+
 	// dnsRelayCacheSize/dnsRelayCacheMaxBytes mirror config.Cluster.
 	dnsRelayCacheSize     int
 	dnsRelayCacheMaxBytes int
@@ -1357,6 +1360,18 @@ func (a *Agent) SetCoreDNSQueryLogging(enabled bool) {
 	a.dnsRenderVer.Add(1)
 }
 
+// SetDNSRebind switches the DNS relay's rebinding protection; allow lists domains that may answer with private
+// addresses.
+func (a *Agent) SetDNSRebind(on bool, allow []string) {
+	var p *[]string
+	if on {
+		c := slices.Clone(allow)
+		p = &c
+	}
+	a.dnsRebind.Store(p)
+	a.dnsRenderVer.Add(1)
+}
+
 // agentAccess is the access list as the agent hands it to the relay renderers.
 type agentAccess struct {
 	cfg    *access.Config
@@ -1724,6 +1739,9 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 		OwnServers:            a.ownServers.Load(),
 		DNSRelayCacheSize:     a.dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: a.dnsRelayCacheMaxBytes,
+	}
+	if allow := a.dnsRebind.Load(); allow != nil {
+		cluster.DNSRebindProtection, cluster.DNSRebindAllow = true, *allow
 	}
 	cluster = a.withAccess(cluster)
 	rendered, err := dnsrelayrender.RenderRelayConfig(cluster)

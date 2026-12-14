@@ -66,6 +66,8 @@ type configPushPayload struct {
 	CoreDNSAddress        string                `json:"core_dns_address"`
 	CoreDHCPAddress       string                `json:"core_dhcp_address"`
 	CoreDNSQueryLogging   bool                  `json:"core_dns_query_logging"`
+	DNSRebindProtection   bool                  `json:"dns_rebind_protection"`
+	DNSRebindAllow        []string              `json:"dns_rebind_allow"`
 	OwnServers            bool                  `json:"own_servers"`
 	DNSRelayCacheSize     int                   `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                   `json:"dnsrelay_cache_max_bytes"`
@@ -1219,6 +1221,8 @@ func parseClusterConfigForm(r *http.Request, nodes []NodeConfig) (configPushPayl
 		CoreDNSAddress:        strings.TrimSpace(f.Get("core_dns_address")),
 		CoreDHCPAddress:       strings.TrimSpace(f.Get("core_dhcp_address")),
 		CoreDNSQueryLogging:   f.Get("core_dns_query_logging") != "",
+		DNSRebindProtection:   f.Get("dns_rebind_protection") != "",
+		DNSRebindAllow:        strings.Fields(strings.ReplaceAll(f.Get("dns_rebind_allow"), ",", " ")),
 		OwnServers:            f.Get("own_servers") != "",
 		DNSRelayCacheSize:     dnsRelayCacheSize,
 		DNSRelayCacheMaxBytes: dnsRelayCacheMaxBytes,
@@ -1382,6 +1386,8 @@ func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 		ScopeDefaults: c.ScopeDefaults, DefaultDHCPOptions: c.DefaultDHCPOptions,
 		CoreDNSAddress: c.CoreDNSAddress, CoreDHCPAddress: c.CoreDHCPAddress,
 		CoreDNSQueryLogging:   c.CoreDNSQueryLogging,
+		DNSRebindProtection:   c.DNSRebindProtection,
+		DNSRebindAllow:        c.DNSRebindAllow,
 		OwnServers:            c.OwnServers,
 		DNSRelayCacheSize:     c.DNSRelayCacheSize,
 		DNSRelayCacheMaxBytes: c.DNSRelayCacheMaxBytes,

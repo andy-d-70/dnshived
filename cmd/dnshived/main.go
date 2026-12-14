@@ -434,6 +434,7 @@ func main() {
 	ag.SetCoreDNSAddress(cfg.CoreDNSAddress)
 	ag.SetCoreDHCPAddress(cfg.CoreDHCPAddress)
 	ag.SetCoreDNSQueryLogging(cfg.CoreDNSQueryLogging)
+	ag.SetDNSRebind(cfg.DNSRebindProtection, cfg.DNSRebindAllow)
 	ag.SetOwnServers(cfg.OwnServers)
 	ag.SetDNSRelayCacheSize(cfg.DNSRelayCacheSize)
 	ag.SetDNSRelayCacheMaxBytes(cfg.DNSRelayCacheMaxBytes)
@@ -1162,6 +1163,7 @@ func main() {
 	vrrpReuseGuard = func() activation.Result { return evaluateActivation(observer, activation.VLANVRRPVersion) }
 	dnsDisableGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSDisableVersion) }
 	ownServersGuard = func() activation.Result { return evaluateActivation(observer, activation.OwnServersVersion) }
+	dnsRebindGuard = func() activation.Result { return evaluateActivation(observer, activation.DNSRebindVersion) }
 	pskChangeGuard = func() activation.Result { return evaluateActivation(observer, activation.DatabaseKeyVersion) }
 	cutoverEvent = func(msg string) { events.Add("WARN", "CUTOVER", msg) }
 
@@ -2357,6 +2359,8 @@ type configUpdate struct {
 	CoreDNSAddress        string                        `json:"core_dns_address"`
 	CoreDHCPAddress       string                        `json:"core_dhcp_address"`
 	CoreDNSQueryLogging   bool                          `json:"core_dns_query_logging"`
+	DNSRebindProtection   bool                          `json:"dns_rebind_protection"`
+	DNSRebindAllow        []string                      `json:"dns_rebind_allow"`
 	DNSRelayCacheSize     int                           `json:"dnsrelay_cache_size"`
 	DNSRelayCacheMaxBytes int                           `json:"dnsrelay_cache_max_bytes"`
 	// OwnOnly: another core stages the shared part of this change; save only this core's own fields.
@@ -2432,6 +2436,8 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 	c.CoreDNSAddress = u.CoreDNSAddress
 	c.CoreDHCPAddress = u.CoreDHCPAddress
 	c.CoreDNSQueryLogging = u.CoreDNSQueryLogging
+	c.DNSRebindProtection = u.DNSRebindProtection
+	c.DNSRebindAllow = u.DNSRebindAllow
 	c.DNSRelayCacheSize = u.DNSRelayCacheSize
 	c.DNSRelayCacheMaxBytes = u.DNSRelayCacheMaxBytes
 	if u.ScopeStartBatch != nil {
@@ -2543,6 +2549,7 @@ func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Age
 		ag.SetCoreDNSAddress(current.CoreDNSAddress)
 		ag.SetCoreDHCPAddress(current.CoreDHCPAddress)
 		ag.SetCoreDNSQueryLogging(current.CoreDNSQueryLogging)
+		ag.SetDNSRebind(current.DNSRebindProtection, current.DNSRebindAllow)
 		ag.SetOwnServers(current.OwnServers)
 		ag.SetDNSRelayCacheSize(current.DNSRelayCacheSize)
 		ag.SetDNSRelayCacheMaxBytes(current.DNSRelayCacheMaxBytes)
