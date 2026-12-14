@@ -5,7 +5,9 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strconv"
@@ -39,9 +41,18 @@ func dnsRelayUpstreams() []string {
 	return append([]string{}, *st.Upstreams...)
 }
 
+// dnsmasqMissing: the packages no longer bring dnsmasq, and there is nothing to start where it is not installed.
+var dnsmasqMissing = func() bool {
+	_, err := os.Stat(dnsmasqBinary)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // The central dnsmasq units stop only once the running relay that replaces each one has taken its work over, so that
 // switching own_servers on leaves no gap. A relay process from before an upgrade never qualifies.
 func (a *Agent) dnsmasqDNSUnneeded() bool {
+	if a.ownServers.Load() && dnsmasqMissing() {
+		return true
+	}
 	if !a.ownServers.Load() || !a.unitActive("dnshived-dnsrelay.service") {
 		return false
 	}
@@ -52,6 +63,9 @@ func (a *Agent) dnsmasqDNSUnneeded() bool {
 }
 
 func (a *Agent) dnsmasqDHCPUnneeded() bool {
+	if a.ownServers.Load() && dnsmasqMissing() {
+		return true
+	}
 	if !a.ownServers.Load() || !a.dhcpAllOwn.Load() || !a.unitActive("dnshived-dhcp-relay.service") || a.relayGate == nil {
 		return false
 	}
