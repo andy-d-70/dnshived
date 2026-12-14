@@ -1475,11 +1475,23 @@ func validateDNSResponse(resp []byte, expectedID uint16, qname string, qtype, qc
 			}
 		}
 		owner, ok := extractName(resp, offset)
-		if !ok || !strings.EqualFold(owner, qname) {
+		if !ok {
+			return false
+		}
+		if !strings.EqualFold(owner, qname) && !dnameAbove(resp, offset, owner, qname) {
 			return false
 		}
 	}
 	return true
+}
+
+// dnameAbove reports whether the record at offset is a DNAME that covers qname (RFC 6672).
+func dnameAbove(resp []byte, offset int, owner, qname string) bool {
+	at, ok := skipRRName(resp, offset)
+	if !ok || at+10 > len(resp) || binary.BigEndian.Uint16(resp[at:]) != typeDNAME {
+		return false
+	}
+	return owner != "" && len(qname) > len(owner)+1 && strings.EqualFold(qname[len(qname)-len(owner)-1:], "."+owner)
 }
 
 func decrementTTLs(resp []byte, seconds uint32) {
@@ -1844,9 +1856,13 @@ func forwardTCP(upstream *net.UDPAddr, source string, query []byte, timeout time
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
 
-	if len(query) > 65535 {
-		return nil, fmt.Errorf("DNS query too large")
+	if len(query) < 12 || len(query) > 65535 {
+		return nil, fmt.Errorf("DNS query of %d bytes", len(query))
 	}
+	// An ID of its own, not the client's (RFC 5452 9.2).
+	own, id := binary.BigEndian.Uint16(query), randomUint16()
+	query = bytes.Clone(query)
+	binary.BigEndian.PutUint16(query, id)
 	var lenBuf [2]byte
 	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(query)))
 	if _, err := conn.Write(lenBuf[:]); err != nil {
@@ -1866,6 +1882,10 @@ func forwardTCP(upstream *net.UDPAddr, source string, query []byte, timeout time
 	if _, err := io.ReadFull(conn, resp); err != nil {
 		return nil, err
 	}
+	if binary.BigEndian.Uint16(resp) != id {
+		return nil, fmt.Errorf("TCP reply with another query's ID")
+	}
+	binary.BigEndian.PutUint16(resp, own)
 	return resp, nil
 }
 
@@ -2052,6 +2072,11 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 			sendUDPReply(conn, client, resp)
 			return
 		}
+		if st == dnsanswer.Alias {
+			localAnsweredTotal.Add(1)
+			serveAliasUDP(conn, resp, packet, client, acl)
+			return
+		}
 		held = st == dnsanswer.ForwardHeld || isHeldAbove(strings.ToLower(qname))
 	}
 
@@ -2109,28 +2134,10 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		return
 	}
 
-	if !forwardAllowed(client.IP) {
-		droppedTotal.Add(1)
-		forwardLimitedTotal.Add(1)
-		logThrottled("forward_rate", "[RATELIMIT] dropped query from %s: more than %d queries/s for the resolver (burst %d)",
-			client.IP, conf().ForwardRateLimit, conf().ForwardRateBurst)
-		return
-	}
-	releaseIface, ok := acquireIfaceForward(acl)
+	release, ok := admitForward(client.IP, acl)
 	if !ok {
-		droppedTotal.Add(1)
-		ifaceWaitingTotal.Add(1)
-		acl.counters.waitingLimited.Add(1)
-		logThrottled("iface_waiting:"+client.IP.Mask(net.CIDRMask(24, 32)).String(), "[RATELIMIT] dropped query from %s: its VLAN already has %d queries waiting at the resolver", client.IP, acl.forwardCap)
 		return
 	}
-	releaseClient, ok := acquireForward(client.IP)
-	if !ok {
-		releaseIface()
-		droppedTotal.Add(1)
-		return
-	}
-	release := func() { releaseClient(); releaseIface() }
 	// The wait for the resolver must not hold a worker: local and cached answers would queue behind it.
 	f := udpForward{conn: conn, packet: bytes.Clone(packet), client: client, decision: decision, key: cacheKey,
 		qname: qname, forwardQName: forwardQName, forwardQNameLower: forwardQNameLower, qtype: qtype, qclass: qclass, held: held}
@@ -2141,6 +2148,33 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 		defer recoverQuery()
 		f.run()
 	}()
+}
+
+// admitForward takes what a query waiting at the resolver needs; false when the client, its VLAN or the relay is
+// at a limit.
+func admitForward(ip net.IP, acl *resolvedACL) (release func(), ok bool) {
+	if !forwardAllowed(ip) {
+		droppedTotal.Add(1)
+		forwardLimitedTotal.Add(1)
+		logThrottled("forward_rate", "[RATELIMIT] dropped query from %s: more than %d queries/s for the resolver (burst %d)",
+			ip, conf().ForwardRateLimit, conf().ForwardRateBurst)
+		return nil, false
+	}
+	releaseIface, ok := acquireIfaceForward(acl)
+	if !ok {
+		droppedTotal.Add(1)
+		ifaceWaitingTotal.Add(1)
+		acl.counters.waitingLimited.Add(1)
+		logThrottled("iface_waiting:"+ip.Mask(net.CIDRMask(24, 32)).String(), "[RATELIMIT] dropped query from %s: its VLAN already has %d queries waiting at the resolver", ip, acl.forwardCap)
+		return nil, false
+	}
+	releaseClient, ok := acquireForward(ip)
+	if !ok {
+		releaseIface()
+		droppedTotal.Add(1)
+		return nil, false
+	}
+	return func() { releaseClient(); releaseIface() }, true
 }
 
 type udpForward struct {
@@ -2427,6 +2461,15 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 			resp, st := t.Respond(query, nil, true)
 			if st == dnsanswer.Answered {
 				localAnsweredTotal.Add(1)
+				writeTCPResponse(conn, resp)
+				continue
+			}
+			if st == dnsanswer.Alias {
+				localAnsweredTotal.Add(1)
+				resp, ok := aliasTCP(resp, query, srcIP, acl, deadline)
+				if !ok {
+					return
+				}
 				writeTCPResponse(conn, resp)
 				continue
 			}

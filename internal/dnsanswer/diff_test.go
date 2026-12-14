@@ -132,7 +132,7 @@ ptr-record=7.0.0.10.in-addr.arpa,host1.example.lan
 			q := mkQuery(c.name, c.qtype, false, 0)
 			want := parseResp(t, udpAsk(t, addr, q))
 			out, st := tb.Respond(q, nil, false)
-			if st != Answered {
+			if st != Answered && st != Alias {
 				t.Fatalf("not answered")
 			}
 			got := parseResp(t, out)

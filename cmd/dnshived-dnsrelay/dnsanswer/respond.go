@@ -13,6 +13,8 @@ const (
 	// ForwardHeld: the name is held outside any served zone but not the asked type, so the upstream is asked, and
 	// its "no such name" must be passed on as "no data".
 	ForwardHeld
+	// Alias: the answer ends in a CNAME to a name the table does not speak for; see AliasTarget.
+	Alias
 )
 
 const (
@@ -22,7 +24,7 @@ const (
 	TypeAXFR  = 252
 	TypeANY   = 255
 	MaxUDP    = 1232
-	maxChain  = 8
+	maxChain  = 16
 )
 
 const (
@@ -31,7 +33,10 @@ const (
 	rNoData
 	rNXDomain
 	rRefuse
+	rAnswered // the answer is already written
 )
+
+const typeSOA = 6
 
 var be = binary.BigEndian
 
@@ -225,8 +230,16 @@ func emit(out []byte, t *Table, name []byte, r rrEnt) []byte {
 	return append(out, t.arena[r.rdOff:r.rdOff+uint32(r.rdLen)]...)
 }
 
+// chainEnd says how the CNAME chain of an answer ended: complete (rAnswer), no data, no such name, or at a name
+// the table does not speak for (rForward).
+type chainEnd struct {
+	kind uint8
+	apex gref
+}
+
 // writeAnswer appends the records for qtype at g (following CNAMEs inside the table) and counts them.
-func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) []byte {
+func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) ([]byte, chainEnd) {
+	done := chainEnd{kind: rAnswer}
 	rrs := g.rrs()
 	if qtype == TypeANY && len(rrs) > 0 {
 		first := rrs[0].typ
@@ -236,7 +249,7 @@ func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) []byte {
 				*an++
 			}
 		}
-		return out
+		return out, done
 	}
 	start := *an
 	for _, r := range rrs {
@@ -246,7 +259,7 @@ func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) []byte {
 		}
 	}
 	if *an > start || qtype == TypeCNAME {
-		return out
+		return out, done
 	}
 	var cn *rrEnt
 	for i := range rrs {
@@ -256,22 +269,22 @@ func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) []byte {
 		}
 	}
 	if cn == nil {
-		return out
+		return out, done
 	}
 	out = emit(out, g.t, nil, *cn)
 	*an++
 	src := g.t
 	for hop := 0; hop < maxChain; hop++ {
 		target := src.arena[cn.rdOff : cn.rdOff+uint32(cn.rdLen)]
-		tg := t.find(target)
-		if !tg.ok() {
-			break
+		res := t.resolve(target)
+		if res.kind != rAnswer {
+			return out, chainEnd{res.kind, res.apex}
 		}
-		trrs := tg.rrs()
+		trrs := res.g.rrs()
 		found := false
 		for _, r := range trrs {
 			if r.typ == qtype || qtype == TypeANY && r.typ == trrs[0].typ {
-				out = emit(out, tg.t, tg.name(), r)
+				out = emit(out, res.g.t, target, r)
 				*an++
 				found = true
 			}
@@ -287,13 +300,17 @@ func (t *Table) writeAnswer(out []byte, g gref, qtype uint16, an *int) []byte {
 			}
 		}
 		if cn == nil {
-			break
+			apex := res.apex
+			if !apex.ok() {
+				apex = t.zoneApex(target)
+			}
+			return out, chainEnd{rNoData, apex}
 		}
-		out = emit(out, tg.t, tg.name(), *cn)
+		out = emit(out, res.g.t, target, *cn)
 		*an++
-		src = tg.t
+		src = res.g.t
 	}
-	return out
+	return out, done
 }
 
 func (t *Table) writeSOA(out []byte, apex gref) []byte {
@@ -357,10 +374,20 @@ func (t *Table) Respond(q []byte, dst []byte, tcp bool) ([]byte, Status) {
 	out = append(out, 0, 1, 0, 0, 0, 0, 0, 0)
 	out = append(out, q[12:p.qEnd]...)
 	var an, ns int
+	status := Answered
+	// The apex has a SOA although no such record is stored.
+	if p.qtype == typeSOA && (res.kind == rNoData || res.kind == rAnswer) {
+		if apex := t.zoneApex(qw); apex.ok() && eqFold(apex.name(), qw) {
+			out = t.writeSOA(out, apex)
+			an, res.kind = 1, rAnswered
+		}
+	}
 	switch res.kind {
 	case rAnswer:
-		out = t.writeAnswer(out, res.g, p.qtype, &an)
-		if an == 0 {
+		var end chainEnd
+		out, end = t.writeAnswer(out, res.g, p.qtype, &an)
+		switch {
+		case an == 0:
 			if !res.apex.ok() {
 				res.apex = t.zoneApex(qw)
 			}
@@ -369,6 +396,16 @@ func (t *Table) Respond(q []byte, dst []byte, tcp bool) ([]byte, Status) {
 			}
 			out = t.writeSOA(out, res.apex)
 			ns = 1
+		case end.kind == rForward:
+			status = Alias
+		case end.kind == rNoData || end.kind == rNXDomain:
+			if end.kind == rNXDomain {
+				be.PutUint16(out[hdr:], flags|3)
+			}
+			if end.apex.ok() {
+				out = t.writeSOA(out, end.apex)
+				ns = 1
+			}
 		}
 	case rNoData, rNXDomain:
 		if res.kind == rNXDomain {
@@ -404,6 +441,31 @@ func (t *Table) Respond(q []byte, dst []byte, tcp bool) ([]byte, Status) {
 			out = appendOPT(out)
 			be.PutUint16(out[hdr+8:], 1)
 		}
+		status = Answered
 	}
-	return out, Answered
+	return out, status
+}
+
+// AliasTarget is the wire name the last CNAME of an Alias answer points to, nil when it has none.
+func AliasTarget(resp []byte) []byte {
+	off, ok := skipRRName(resp, 12)
+	if !ok || off+4 > len(resp) {
+		return nil
+	}
+	off += 4
+	var target []byte
+	for range int(be.Uint16(resp[6:])) {
+		at, ok := skipRRName(resp, off)
+		if !ok || at+10 > len(resp) {
+			return nil
+		}
+		off = at + 10 + int(be.Uint16(resp[at+8:]))
+		if off > len(resp) {
+			return nil
+		}
+		if be.Uint16(resp[at:]) == TypeCNAME {
+			target = resp[at+10 : off]
+		}
+	}
+	return target
 }
