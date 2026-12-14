@@ -99,3 +99,31 @@ func TestInstallNeedsInstall(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallExpectedUnits(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const core, probe = "dnshived-helper dnshived", "dnshived-probe-helper dnshived-probe"
+	for _, tt := range []struct{ name, config, units string }{
+		{"new node", "", core + " " + probe},
+		{"core", "cluster.json", core},
+		{"core with a split configuration", "cluster.json.d/scopes.json", core},
+		{"probe host", "probe.json", probe},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			etc := t.TempDir()
+			if tt.config != "" {
+				write(t, filepath.Join(etc, tt.config), 0o600)
+			}
+			out, err := exec.Command("bash", "-c", `source "$1"; ETC_DIR=$2; expected_units`, "bash", script, etc).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(out)); got != tt.units {
+				t.Errorf("units = %q, want %q", got, tt.units)
+			}
+		})
+	}
+}

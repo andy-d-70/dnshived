@@ -43,7 +43,9 @@ no_yes() {   # default no; without a terminal no
     [[ $answer == [Yy]* ]]
 }
 
-configured() { [[ -f $ETC_DIR/cluster.json || -f $ETC_DIR/probe.json ]]; }
+# a split configuration is a directory, without cluster.json
+is_core() { [[ -f $ETC_DIR/cluster.json || -d $ETC_DIR/cluster.json.d ]]; }
+configured() { is_core || [[ -f $ETC_DIR/probe.json ]]; }
 
 family() {
     if command -v apt-get >/dev/null; then
@@ -287,7 +289,7 @@ install_package() {
 
 # --- check -------------------------------------------------------------------
 expected_units() {
-    if [[ -f $ETC_DIR/cluster.json ]]; then
+    if is_core; then
         echo dnshived-helper dnshived
     elif [[ -f $ETC_DIR/probe.json ]]; then
         echo dnshived-probe-helper dnshived-probe
