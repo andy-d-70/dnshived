@@ -153,6 +153,8 @@ func Decode(b []byte) (*Packet, error) {
 			}
 			p.SName = [64]byte{}
 		}
+		// Overload named again inside those fields is not followed, and not kept.
+		delete(p.Options, optOverload)
 	}
 	return p, nil
 }
