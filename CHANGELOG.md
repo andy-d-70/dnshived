@@ -48,6 +48,18 @@
 - Web login: a password check that ran while the users changed could keep the old password accepted for up to 12 hours, and so could a change that was applied but could not be saved. Such a result is no longer remembered. The login form now checks the password every time (the cache remains only for scripts that use HTTP Basic authentication), so resubmitting a wrong password counts toward the lockout each time, and the lockout applies to the right password too.
 - Web password change: wrong entries of the current password now count toward the login lockout.
 
+## 0.9.8.11.1 — released
+
+**New**
+
+- `install.sh`: installs dnshived from a git clone in `/opt/dnshived` on Debian, Ubuntu and RHEL-family hosts, updates to newer releases, shows the code for the first login and uninstalls.
+
+**Fixed**
+
+- Debian package: removing or purging it left services running (web UI, keepalived, dnsmasq, the DHCP and DNS relays). Removal now stops every dnshived service.
+- Debian package: purge left the configuration and data behind. It now deletes them, including keys and leases. Encrypted backups in `/var/lib/dnshived/backups` and the service users stay.
+- Installation documentation: installing the release packages and uninstalling are described.
+
 ## 0.9.8.11 — released
 
 **Fixed**
