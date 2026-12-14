@@ -753,7 +753,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
   <select name="parent">
     {{$cur := .EditScope.Parent}}
     {{range .PlatformWorkers}}
-    <option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>
+    {{$t := index $.Trunks .}}<option value="{{.}}" title="{{$t.Title}}" {{if eq . $cur}}selected{{end}}>{{.}}{{$t.Suffix}}</option>
     {{end}}
   </select>
 </td></tr>
@@ -808,7 +808,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 <button type="submit" class="{{if .EditScope.DNSMasqDisabled}}btn-success{{else}}btn-warn{{end}}">{{if .EditScope.DNSMasqDisabled}}Enable this scope{{else}}Disable this scope (DHCP + DNS + probing off, VIP released){{end}}</button>
 </form>
 <form method="post" action="/scopes/{{.Scope}}/move" style="display:inline" onsubmit="return confirm('Stage a move of scope {{.Scope}} to the parent and VLAN chosen here? The VIP, node IPs and DHCP pool stay the same. On commit every node rebuilds its VLAN sub-interface, so this scope is interrupted briefly.')">
-<select name="parent" class="js-combo" title="the trunk interface the scope's VLAN sub-interface is created on">{{$curp := .EditScope.Parent}}{{range .PlatformWorkers}}<option value="{{.}}" {{if eq . $curp}}selected{{end}}>{{.}}</option>{{end}}</select>
+<select name="parent" class="js-combo" title="the trunk interface the scope's VLAN sub-interface is created on">{{$curp := .EditScope.Parent}}{{range .PlatformWorkers}}{{$t := index $.Trunks .}}<option value="{{.}}" title="{{$t.Title}}" {{if eq . $curp}}selected{{end}}>{{.}}{{$t.Suffix}}</option>{{end}}</select>
 <input type="number" name="vlan_id" min="0" max="4094" value="{{.EditScope.VLANID}}" required title="VLAN ID on the chosen parent (0 = untagged)">
 <button type="submit">Move scope to this parent and VLAN</button>
 </form>
@@ -913,6 +913,7 @@ type scopeDetailData struct {
 
 	EditScope       config.ScopeConfig
 	PlatformWorkers []string
+	Trunks          map[string]trunkHint
 	// VLANIDOptions is every VLAN ID not already claimed by ANOTHER scope
 	// (this scope's own current ID always stays selectable).
 	VLANIDOptions                                            []string
@@ -1096,6 +1097,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.VLANIDOptions = freeVLANIDsForEdit(c.Scopes, scope)
 			data.OtherSubnetsAttr = otherScopeSubnetsAttr(c.Scopes, scope)
 			data.PlatformWorkers = parentChoices(c)
+			data.Trunks = trunkHints(c.Platform)
 			data.RenderedConfig = renderScopePreview(scope, sc, c.DefaultDHCPOptions)
 			data.DHCPTemplatePicker = wizardTemplateButtonsHTML(TemplateKindDHCP, "scope_dhcp_options", buildTemplateRows(store.ByKind(TemplateKindDHCP)))
 			data.DNSTemplatePicker = wizardTemplateButtonsHTML(TemplateKindDNS, "scope_dns_records", buildTemplateRows(store.ByKind(TemplateKindDNS)))

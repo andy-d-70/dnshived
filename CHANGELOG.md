@@ -4,6 +4,7 @@
 
 **New**
 
+- Where an interface is picked, the web interface shows the network card behind a name such as trunk1.
 - The packages no longer install dnsmasq. A new cluster serves DHCP and DNS itself (own_servers is on). An upgraded cluster switches own_servers on by itself: once every core runs this version, each copies the leases while dnsmasq still serves, then the setting is committed and dnsmasq stops. Switching it off again is remembered. A host without dnsmasq cannot join a cluster that still uses it, and cannot switch such a cluster back to it.
 - A cluster setting, own_servers, serves DHCP and DNS without dnsmasq. It can be switched on once every core is up to date and every scope can be answered by the own server, and off again; no daemon is restarted for it.
 - A DHCP client or reservation without a name is published as dhcp- followed by its address, so every address in use has a reverse record. A missing name is remembered for 5 seconds instead of 60.

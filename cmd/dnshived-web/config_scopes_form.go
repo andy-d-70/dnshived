@@ -182,7 +182,7 @@ to <select id="dns-copy-to" class="js-combo">{{range .ScopeNamesForCopy}}<option
 <td><input class="narrow" type="number" min="0" max="4094" required name="scope_vlan_id_{{.Name}}" value="{{.VLANID}}" title="0 = untagged (bind directly to the parent interface, no VLAN sub-interface)"></td>
 <td><select name="scope_parent_{{.Name}}" id="parent_{{.Name}}">
   {{$cur := .Parent}}
-  {{range $workers}}<option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>{{end}}
+  {{range $workers}}{{$t := index $.Trunks .}}<option value="{{.}}" title="{{$t.Title}}" {{if eq . $cur}}selected{{end}}>{{.}}{{$t.Suffix}}</option>{{end}}
 </select></td>
 <td><input name="scope_vip_{{.Name}}" id="vip_{{.Name}}" value="{{.VIP}}" required
   pattern="{{$.IPCIDRPattern}}" title="IPv4 address with prefix, e.g. 192.168.100.1/24"

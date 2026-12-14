@@ -62,7 +62,7 @@ moved to <a href="/probes">probes &rarr;</a>.</p>
 <table border="1" cellpadding="4">
 <tr><td>mgmt interface</td><td><input name="platform_mgmt" value="{{if .Cluster.Platform}}{{.Cluster.Platform.Mgmt}}{{end}}"></td></tr>
 <tr><td>worker interfaces (one per line)</td><td><textarea name="platform_workers" rows="3" cols="30">{{if .Cluster.Platform}}{{range .Cluster.Platform.Workers}}{{.}}
-{{end}}{{end}}</textarea></td></tr>
+{{end}}{{end}}</textarea>{{with .Cluster.Platform}}{{$p := .}}{{range $p.Workers}}{{$per := $p.PerCore .}}{{if $per}}<br><small class="dim" title="the network card each core uses for this name">{{.}} = {{$per}}</small>{{end}}{{end}}{{end}}</td></tr>
 <tr><td>worker interface display names<br><small>(optional, cosmetic only — one per line, format <code>iface=Display Name</code>; blank = show the raw interface name)</small></td><td><textarea name="platform_worker_labels" rows="3" cols="30">{{if .Cluster.Platform}}{{range .Cluster.Platform.Workers}}{{$label := index $.Cluster.Platform.InterfaceLabels .}}{{if $label}}{{.}}={{$label}}
 {{end}}{{end}}{{end}}</textarea></td></tr>
 <tr><td>use for serving<br><small>(untick to keep scopes off an interface; the management interface only serves untagged scopes and its address is never touched)</small></td><td>
