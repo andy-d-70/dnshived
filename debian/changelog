@@ -1,3 +1,11 @@
+dnshived (0.9.8.11.1) unstable; urgency=medium
+
+  * Removing the package stops every service; purge deletes configuration
+    and data and keeps the encrypted backups.
+  * install.sh installs, updates and uninstalls from a git clone.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 12:27:26 +0000
+
 dnshived (0.9.8.11) unstable; urgency=medium
 
   * A clock error no longer stops serving; DHCP stays open while a majority of

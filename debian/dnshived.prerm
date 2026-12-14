@@ -5,6 +5,12 @@ set -e
 # does not know unit names from older package versions.
 #DEBHELPER#
 
+# The generated code stops only the units that are started at install; the daemon is down here, so it cannot
+# start the others again.
+if [ "$1" = "remove" ] && [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
+    systemctl stop 'dnshived*.service' >/dev/null 2>&1 || :
+fi
+
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then
     if [ -d /run/systemd/system ]; then
         # Stop per-scope dnshived-keepalived@*.service units left by old

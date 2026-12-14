@@ -89,12 +89,24 @@ dnshived-dhcp-probe  CLI DHCP dual-active detector
 
 ## Quick start
 
-See [INSTALL.md](docs/INSTALL.md) for the full walkthrough.
+See [INSTALL.md](docs/INSTALL.md) for the full walkthrough, including updates and uninstalling.
+
+The install script clones, builds, installs and shows the code for the first login:
+
+```sh
+sudo apt install -y git      # or: sudo dnf install -y git
+sudo git clone https://github.com/andy-d-70/dnshived.git /opt/dnshived
+sudo /opt/dnshived/install.sh
+```
+
+Each [release](https://github.com/andy-d-70/dnshived/releases) has a `.deb` and an `.rpm`
+attached (`sudo apt install ./dnshived_*.deb` or `sudo dnf install ./dnshived-*.rpm`). To build
+them yourself:
 
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.11   # latest release
+git checkout v0.9.8.11.1   # latest release
 
 # Debian/Ubuntu
 sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived*.deb
