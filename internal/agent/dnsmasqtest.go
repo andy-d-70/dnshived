@@ -132,6 +132,7 @@ func (a *Agent) RefusedConfigs() []string {
 	for scope, why := range a.ownDHCPUnused {
 		out = append(out, fmt.Sprintf("scope %s: own_dhcp_unused %s", scope, why))
 	}
+	out = append(out, a.skippedOptions...)
 	slices.Sort(out)
 	return out
 }

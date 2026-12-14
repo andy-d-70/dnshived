@@ -100,12 +100,12 @@ func desiredWithWatch(cfg *ProbeConfig, byNodeID map[string]probeConfigResponse)
 		isTrunk[t] = true
 	}
 	for _, m := range cfg.manualProbeList() {
-		if m.VLANID == 0 || !isTrunk[m.Interface] {
+		if m.VLANID == 0 || !isTrunk[m.dev()] {
 			continue
 		}
-		k := vlanKey(m.Interface, m.VLANID)
+		k := vlanKey(m.dev(), m.VLANID)
 		if _, taken := desired[k]; !taken {
-			desired[k] = knownVLAN{Parent: m.Interface, VLANID: m.VLANID, Watch: true}
+			desired[k] = knownVLAN{Parent: m.dev(), VLANID: m.VLANID, Watch: true}
 		}
 	}
 	return desired

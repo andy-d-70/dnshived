@@ -28,6 +28,9 @@ type Options struct {
 	LeaseSync bool
 	// Parts > 1: the store is on but has no leader, so this core hands out only part Part of every pool.
 	Part, Parts int
+	// SkipBadOptions: an option line the server cannot send is left out instead of leaving the whole scope
+	// unanswered. Set where nothing else answers the scope; checks before a switch or a change stay strict.
+	SkipBadOptions bool
 }
 
 func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Config, error) {

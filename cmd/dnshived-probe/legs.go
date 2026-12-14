@@ -86,6 +86,32 @@ func (t scopeProbeTarget) base() (ScopeProbeResult, bool) {
 type dhcpHint struct {
 	latency time.Duration
 	silent  bool
+	ran     bool
+	fullAt  time.Time // last full-window listen
+	foreign bool      // that listen found a second or unknown server
+}
+
+// A server that answers after the first one is only seen by listening the whole window, which is done now and
+// then for each scope, spaced out per parent because probes on one parent run one at a time.
+const (
+	dhcpFullEvery = 5 * time.Minute
+	dhcpFullGap   = 30 * time.Second
+	dhcpFullWait  = 5 * time.Second
+)
+
+var fullListen = struct {
+	sync.Mutex
+	last map[string]time.Time
+}{last: map[string]time.Time{}}
+
+func claimFullListen(parent string, now time.Time) bool {
+	fullListen.Lock()
+	defer fullListen.Unlock()
+	if t, ok := fullListen.last[parent]; ok && now.Sub(t) < dhcpFullGap {
+		return false
+	}
+	fullListen.last[parent] = now
+	return true
 }
 
 func dhcpWaitFor(cfg *ProbeConfig, prev time.Duration) time.Duration {
@@ -122,26 +148,42 @@ func firstOfferOptions(cfg *ProbeConfig, t scopeProbeTarget) dhcpprobe.Options {
 // a rogue server is listed with every other server that answers.
 func runDHCPLeg(cfg *ProbeConfig, t scopeProbeTarget, byNodeID map[string]probeConfigResponse, tokens map[string]tokenInfo, hint dhcpHint) (ScopeProbeResult, dhcpHint) {
 	r := ScopeProbeResult{Scope: t.name, Reachable: true, Enabled: true, DNSPending: true}
-	dr, err := dhcpProbeFn(t.iface, dhcpWaitFor(cfg, hint.latency), firstOfferOptions(cfg, t))
+	// the first probe stays short, so a result is there at once
+	full := hint.foreign || (hint.ran && !hint.silent && time.Since(hint.fullAt) >= dhcpFullEvery &&
+		claimFullListen(t.parent, time.Now()))
+	var dr dhcpprobe.Result
+	var err error
+	if full {
+		dr, err = dhcpProbeFn(t.iface, dhcpFullWait, dhcpOptions(cfg, t))
+		r.Flags = append(r.Flags, "full_window")
+	} else {
+		dr, err = dhcpProbeFn(t.iface, dhcpWaitFor(cfg, hint.latency), firstOfferOptions(cfg, t))
+	}
 	if err == nil && len(dr.Offers) == 0 && !hint.silent && cfg.DHCPWaitMS <= 0 {
 		dr, err = dhcpProbeFn(t.iface, dhcpRetryWait, firstOfferOptions(cfg, t))
 		r.Flags = append(r.Flags, "retried")
 	}
-	var next dhcpHint
+	next := dhcpHint{ran: true, fullAt: hint.fullAt, foreign: hint.foreign}
+	if full {
+		next.fullAt = time.Now()
+	}
 	if err != nil {
 		r.DHCP.Error = err.Error()
 	} else {
 		valid, reason := validateDHCPAnswer(t.name, dr, byNodeID, tokens)
 		suspect := dr.Verdict == dhcpprobe.VerdictDualActive ||
 			len(unrecognizedServers(dr.Servers, legitimateScopeServers(t.name, byNodeID))) > 0
-		if len(dr.Offers) > 0 && suspect {
-			full, ferr := dhcpProbeFn(t.iface, dhcpSuspectWait, dhcpOptions(cfg, t))
+		if len(dr.Offers) > 0 && suspect && !full {
+			again, ferr := dhcpProbeFn(t.iface, dhcpSuspectWait, dhcpOptions(cfg, t))
 			r.Flags = append(r.Flags, "full_window")
-			if ferr == nil && len(full.Offers) >= len(dr.Offers) {
-				dr = full
+			if ferr == nil && len(again.Offers) >= len(dr.Offers) {
+				dr = again
 				valid, reason = validateDHCPAnswer(t.name, dr, byNodeID, tokens)
+				next.fullAt = time.Now()
 			}
 		}
+		next.foreign = dr.Verdict == dhcpprobe.VerdictDualActive ||
+			len(unrecognizedServers(dr.Servers, legitimateScopeServers(t.name, byNodeID))) > 0
 		r.DHCP.Verdict = string(dr.Verdict)
 		r.DHCP.Servers = dr.Servers
 		r.DHCP.Valid, r.DHCP.Reason = valid, reason

@@ -81,6 +81,9 @@ func checkFeatureGates(live, next *config.Cluster) error {
 	if err := checkVRRPReuse(live, next); err != nil {
 		return err
 	}
+	if err := checkNewDHCPOptions(live, next); err != nil {
+		return err
+	}
 	if err := checkOwnServers(live, next); err != nil {
 		return err
 	}
@@ -138,6 +141,45 @@ func checkOwnServers(live, next *config.Cluster) error {
 	}
 	if _, why := directServers(next); why != "" {
 		return fmt.Errorf("own_servers: %s", why)
+	}
+	return nil
+}
+
+// checkNewDHCPOptions refuses an added option line the DHCP server cannot send. Lines already stored are not
+// looked at, so that an old one does not block every other change.
+func checkNewDHCPOptions(live, next *config.Cluster) error {
+	if next == nil {
+		return nil
+	}
+	known := map[string]bool{}
+	if live != nil {
+		for _, line := range live.DefaultDHCPOptions {
+			known[line] = true
+		}
+		for _, sc := range live.Scopes {
+			for _, line := range sc.DHCPOptions {
+				known[line] = true
+			}
+		}
+	}
+	check := func(where, scope string, lines []string) error {
+		for _, line := range lines {
+			if known[line] || strings.TrimSpace(line) == "" {
+				continue
+			}
+			if err := relayrender.CheckDHCPOption(line, scope); err != nil {
+				return fmt.Errorf("DHCP option %q (%s): %w", line, where, err)
+			}
+		}
+		return nil
+	}
+	if err := check("default options", "", next.DefaultDHCPOptions); err != nil {
+		return err
+	}
+	for _, name := range slices.Sorted(maps.Keys(next.Scopes)) {
+		if err := check("scope "+name, name, next.Scopes[name].DHCPOptions); err != nil {
+			return err
+		}
 	}
 	return nil
 }

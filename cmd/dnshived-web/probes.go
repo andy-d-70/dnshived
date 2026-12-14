@@ -808,13 +808,12 @@ never accepts a second server.</p>
 <input type="hidden" name="addr" value="{{.Addr}}">
 <div class="fieldset">
 <label>Name<input type="text" name="name" size="14" pattern="[a-z0-9][a-z0-9_-]{0,31}" required title="lowercase letters, digits, - and _"></label>
-<label>Interface<input type="text" name="interface" list="manual-ifaces" size="10" required></label>
+<label>Interface{{if $.ManualIfaces}}<select name="interface" class="js-combo" required>{{range $.ManualIfaces}}<option value="{{.}}">{{.}}</option>{{end}}</select>{{else}}<input type="text" name="interface" size="10" required>{{end}}</label>
 <label>VLAN (0 = untagged)<input type="number" name="vlan_id" min="0" max="4094" value="0" class="narrow"></label>
 <button type="submit">Add manual probe</button>
 </div>
 </form>{{end}}
 {{end}}
-<datalist id="manual-ifaces">{{range .ManualIfaces}}<option value="{{.}}">{{end}}</datalist>
 
 </section>
 <section class="tab-pane" id="tab-history" data-tab="History" data-tab-order="4">

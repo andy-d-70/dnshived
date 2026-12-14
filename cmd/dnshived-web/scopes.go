@@ -790,6 +790,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 <td><textarea name="dns_records" id="scope_dns_records" rows="4" cols="40">{{.DNSRecordsText}}</textarea><textarea name="orig_dns_records" hidden>{{.DNSRecordsText}}</textarea></td></tr>
 <tr><td>dhcp_options<br><small>raw dnsmasq dhcp-option values, one per line — blank = use the cluster default</small><br>{{.DHCPTemplatePicker}}</td>
 <td><textarea name="dhcp_options" id="scope_dhcp_options" rows="3" cols="40">{{.DHCPOptionsText}}</textarea></td></tr>
+<tr><td>lease time<br><small>how long a client keeps its address</small></td><td><input name="dhcp_lease_time" value="{{.EditScope.DHCPLeaseTime}}" placeholder="12h" pattern="` + leaseTimeInputPattern + `" title="30m, 12h, 7d, seconds as a plain number, or infinite"> (blank = 12h, 24h with IoT defaults; clients take it over at their next renewal)</td></tr>
 <tr><td>color tag</td><td>
   <input type="color" name="color" id="color_{{.Scope}}" value="{{if .EditScope.Color}}{{.EditScope.Color}}{{else}}` + scopeColorUnset + `{{end}}">
   {{range .ColorPalette}}<span class="swatch" style="background:{{.}}" onclick="setColor('color_{{$.Scope}}','{{.}}')" title="{{.}}"></span>{{end}}
@@ -1510,6 +1511,12 @@ func handleScopeConfigPost(ref *configRef) http.HandlerFunc {
 			return
 		}
 		edited = keepUnshownScopeFields(edited, c.Scopes[scope])
+		if v, ok := r.PostForm["dhcp_lease_time"]; ok {
+			if edited.DHCPLeaseTime, err = leaseTimeFromForm(first(v)); err != nil {
+				http.Error(w, "bad input: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
 		if err := refuseNewWildcards(c.Scopes[scope].DNSRecords, edited.DNSRecords); err != nil {
 			http.Error(w, "bad input: "+err.Error(), http.StatusBadRequest)
 			return

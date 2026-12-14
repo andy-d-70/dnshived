@@ -108,6 +108,7 @@ func (r *Relay) VLANSnapshots() map[string]VLANSnapshot {
 		snap := ci.stats.snapshot()
 		if ci.watch != nil {
 			snap.Watch = ci.watch.snapshot()
+			snap.Watch.Scope = ci.scope
 		}
 		if ci.flood != nil {
 			snap.Flood = ci.flood.snapshot()

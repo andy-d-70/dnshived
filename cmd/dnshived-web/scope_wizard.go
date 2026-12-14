@@ -52,6 +52,7 @@ type wizardData struct {
 	// back in Step 1).
 	GatewaySuffix, DHCPStartSuffix, DHCPEndSuffix string
 	DHCPOptionsText                               string
+	LeaseTime                                     string
 	DHCPTemplates                                 []templateRow
 
 	// Step 3 — DNS options.
@@ -226,6 +227,7 @@ var wizardTmpl = template.Must(template.New("wizard").Funcs(template.FuncMap{
 <tr><td>gateway<br><small class="dim">the real router address handed to clients — often the same as vip, but doesn't have to be. A comma-separated list is accepted for multiple failover alternatives to the same route.</small></td><td><input name="gateway" value="{{.Gateway}}" pattern="{{.GatewayPattern}}"></td></tr>
 <tr><td>dhcp start<br><small class="dim">first address in the pool handed out to clients</small></td><td><input name="dhcp_start" value="{{.DHCPStart}}" pattern="{{.IPPattern}}" required></td></tr>
 <tr><td>dhcp end<br><small class="dim">last address in the pool handed out to clients</small></td><td><input name="dhcp_end" value="{{.DHCPEnd}}" pattern="{{.IPPattern}}" required></td></tr>
+<tr><td>lease time<br><small class="dim">how long a client keeps its address; blank = 12h</small></td><td><input name="dhcp_lease_time" value="{{.LeaseTime}}" placeholder="12h" pattern="` + leaseTimeInputPattern + `" title="30m, 12h, 7d, seconds as a plain number, or infinite"></td></tr>
 </table>
 <p class="dim">Pre-filled with the cluster's current default_dhcp_options —
 edit freely; whatever's here when you finish becomes this scope's OWN
@@ -248,7 +250,7 @@ dhcp_options, replacing (not adding to) the default.</p>
 <input type="hidden" name="gateway" value="{{.Gateway}}"><input type="hidden" name="dhcp_start" value="{{.DHCPStart}}">
 <input type="hidden" name="dhcp_end" value="{{.DHCPEnd}}">
 <input type="hidden" name="preferred_worker" value="{{.PreferredWorker}}">
-<input type="hidden" name="dhcp_options" value="{{.DHCPOptionsText}}">
+<input type="hidden" name="dhcp_options" value="{{.DHCPOptionsText}}"><input type="hidden" name="dhcp_lease_time" value="{{.LeaseTime}}">
 <button type="submit" name="action" value="step2">&larr; Back</button>
 <button type="submit" name="action" value="review">Next &rarr;</button>
 <h2>3. DNS options</h2>
@@ -285,7 +287,7 @@ edit under <a href="/config/dns">DNS</a>, not here):</p>
 <input type="hidden" name="gateway" value="{{.Gateway}}"><input type="hidden" name="dhcp_start" value="{{.DHCPStart}}">
 <input type="hidden" name="dhcp_end" value="{{.DHCPEnd}}">
 <input type="hidden" name="preferred_worker" value="{{.PreferredWorker}}">
-<input type="hidden" name="dhcp_options" value="{{.DHCPOptionsText}}">
+<input type="hidden" name="dhcp_options" value="{{.DHCPOptionsText}}"><input type="hidden" name="dhcp_lease_time" value="{{.LeaseTime}}">
 <input type="hidden" name="dns_records" value="{{.DNSRecordsText}}">
 <input type="hidden" name="client_dns_server" value="{{.ClientDNSServerText}}">
 <button type="submit" name="action" value="step3">&larr; Back</button>
@@ -297,6 +299,7 @@ edit under <a href="/config/dns">DNS</a>, not here):</p>
 <tr><td>vip / gateway / node_ip</td><td>{{.VIP}} / {{.Gateway}} / {{.NodeIP}}</td></tr>
 <tr><td>dhcp range</td><td>{{.DHCPStart}} &ndash; {{.DHCPEnd}}</td></tr>
 <tr><td>preferred core</td><td>{{if eq .PreferredWorker "auto"}}auto &rarr; {{.PreferredWorkerAutoLabel}}{{else}}{{.PreferredWorker}}{{end}}</td></tr>
+<tr><td>lease time</td><td>{{if .LeaseTime}}{{.LeaseTime}}{{else}}default (12h){{end}}</td></tr>
 <tr><td>dhcp_options</td><td><pre style="margin:0">{{.DHCPOptionsText}}</pre></td></tr>
 <tr><td>DNS server for clients (option 6)</td><td>{{if .ClientDNSServerText}}{{.ClientDNSServerText}}{{else}}dnshived (default){{end}}</td></tr>
 <tr><td>dns_records (this scope's own)</td><td><pre style="margin:0">{{.DNSRecordsText}}</pre></td></tr>
@@ -322,6 +325,7 @@ func wizardFieldsFromForm(f map[string][]string) wizardData {
 		DHCPStart: first(f["dhcp_start"]), DHCPEnd: first(f["dhcp_end"]),
 		PreferredWorker:     first(f["preferred_worker"]),
 		DHCPOptionsText:     first(f["dhcp_options"]),
+		LeaseTime:           first(f["dhcp_lease_time"]),
 		DNSRecordsText:      first(f["dns_records"]),
 		ClientDNSServerText: first(f["client_dns_server"]),
 	}
@@ -500,6 +504,7 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.PreferredWorker = posted.PreferredWorker
 		}
 		data.DHCPOptionsText, data.DNSRecordsText = posted.DHCPOptionsText, posted.DNSRecordsText
+		data.LeaseTime = posted.LeaseTime
 		if r.PostForm.Get("client_dns_choice") == "dnshived" {
 			data.ClientDNSServerText = ""
 		} else {
@@ -618,8 +623,13 @@ func wizardBuildScope(d wizardData) (config.ScopeConfig, []config.DNSRecord, err
 	}
 	vlanID, _ := strconv.Atoi(d.VLANID)
 	vrrpID, _ := strconv.Atoi(d.VRRPID)
+	lease, err := leaseTimeFromForm(d.LeaseTime)
+	if err != nil {
+		return config.ScopeConfig{}, nil, err
+	}
 	return config.ScopeConfig{
-		Parent: d.Parent, VLANID: vlanID, VIP: d.VIP, NodeIP: d.NodeIP,
+		DHCPLeaseTime: lease,
+		Parent:        d.Parent, VLANID: vlanID, VIP: d.VIP, NodeIP: d.NodeIP,
 		DHCPRange: [2]string{d.DHCPStart, d.DHCPEnd}, Gateway: d.Gateway,
 		VRRPID:          vrrpID,
 		PreferredWorker: d.PreferredWorker,

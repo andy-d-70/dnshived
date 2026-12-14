@@ -435,8 +435,9 @@ type Agent struct {
 	// refusedConfigs holds, per file, the configuration dnsmasq refused last. Guarded by mu.
 	refusedConfigs map[string]refusedConfig
 	// ownDHCPUnused: see noteOwnDHCPUnused. Guarded by mu.
-	ownDHCPUnused map[string]string
-	coreDHCPReady bool
+	skippedOptions []string
+	ownDHCPUnused  map[string]string
+	coreDHCPReady  bool
 
 	// dnsRelayReady is whether the node-wide dnshived-dnsrelay instance has
 	// been successfully started at least once.
@@ -744,6 +745,12 @@ func (a *Agent) SetLeaseSync(on bool) { a.leaseSync.Store(on) }
 func (a *Agent) SetLeaseStoreOn() { a.leaseStoreOn.Store(true) }
 
 func (a *Agent) relayOptions(cluster config.Cluster) relayrender.Options {
+	opts := a.leaseOptions(cluster)
+	opts.SkipBadOptions = cluster.OwnServers
+	return opts
+}
+
+func (a *Agent) leaseOptions(cluster config.Cluster) relayrender.Options {
 	if a.leaseSync.Load() {
 		return relayrender.Options{LeaseSync: true}
 	}

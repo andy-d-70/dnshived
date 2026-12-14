@@ -97,7 +97,7 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		out.Probe = dhcpserver.ProbeOff
 	}
 	out.Authoritative = sc.DHCPAuthoritative != nil && *sc.DHCPAuthoritative
-	if why := addOptions(out, ans.Options, optEnv{self: vip.Addr(), scope: name}); why != "" {
+	if why := addOptions(out, ans.Options, optEnv{self: vip.Addr(), scope: name}, opts.SkipBadOptions); why != "" {
 		return nil, why
 	}
 	for _, r := range sc.Reservations {
@@ -181,7 +181,7 @@ func ParseLeaseTime(s string) (time.Duration, error) {
 // addOptions puts the scope's dhcp-option lines into out the way dnsmasq applies them: a later line replaces an
 // earlier one for the same clients, sub-options of one option are sent together, and a line for every client
 // replaces the server's own router or DNS servers.
-func addOptions(out *dhcpserver.Scope, lines []string, env optEnv) string {
+func addOptions(out *dhcpserver.Scope, lines []string, env optEnv, skipBad bool) string {
 	type key struct {
 		code         uint8
 		class, known string
@@ -190,6 +190,9 @@ func addOptions(out *dhcpserver.Scope, lines []string, env optEnv) string {
 	var order []key
 	for _, line := range lines {
 		p, err := parseDnsmasqOption(line, env)
+		if err != nil && skipBad {
+			continue
+		}
 		if err != nil {
 			return fmt.Sprintf("DHCP option %q: %v", line, err)
 		}

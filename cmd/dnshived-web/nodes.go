@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/subtle"
 	"dnshived/internal/probepin"
 	"encoding/json"
@@ -182,6 +183,9 @@ func nodesIncludingSelf(cfg *WebConfig) []NodeConfig {
 	out := make([]NodeConfig, 0, len(cfg.Nodes)+1)
 	for _, n := range cfg.Nodes {
 		if n.Name == self.Name {
+			// the replicated list holds what was last set for this core
+			self.DisplayName = cmp.Or(n.DisplayName, self.DisplayName)
+			self.Color = cmp.Or(n.Color, self.Color)
 			continue
 		}
 		out = append(out, n)
@@ -1125,10 +1129,10 @@ func renameNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 
 		newCfg := *cfg
 		found := applyNodeAppearance(&newCfg, addr, displayName, color)
-		if !found {
+		if !found || isLocalAddr(addr) {
 			// Not in cfg.Nodes/cfg.ProbeHosts at all — check whether the target IS
 			// this instance itself before giving up.
-			if !isLocalAddr(addr) {
+			if !found && !isLocalAddr(addr) {
 				renderNodesError(w, cfg, "no node recorded at "+addr, back)
 				return
 			}
@@ -1153,11 +1157,13 @@ func renameNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			pushAudit(n, user.Name, "node.rename", fmt.Sprintf("set display name for %s to %q%s", addr, displayName, colorAuditText(color)))
 		}
 
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — node renamed</title><h1>Display name saved</h1>")
-		if len(fanoutErrs) > 0 {
-			fmt.Fprintf(w, "<p><strong>Warning:</strong> the other core node(s) may not show this rename yet — retry there directly: %s</p>", template.HTMLEscapeString(fmt.Sprint(fanoutErrs)))
+		if len(fanoutErrs) == 0 {
+			http.Redirect(w, r, back, http.StatusSeeOther)
+			return
 		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — node renamed</title>"+styleHTML+navHTML+"<h1>Display name saved</h1>")
+		fmt.Fprintf(w, "<p><strong>Warning:</strong> the other core node(s) may not show this rename yet — retry there directly: %s</p>", template.HTMLEscapeString(fmt.Sprint(fanoutErrs)))
 		fmt.Fprintf(w, `<p><a href="%s">back</a></p>`, back)
 	}
 }
@@ -1317,13 +1323,13 @@ func applyRenameHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			writeJSONWeb(w, http.StatusBadRequest, map[string]string{"error": "invalid request body"})
 			return
 		}
-		if isProbeHostAddr(cfg, entry.Addr) && probeHostsShared.pullFromSiblings() || isNodeAddr(cfg, entry.Addr) && nodesShared.pullFromSiblings() {
+		if !isLocalAddr(entry.Addr) && (isProbeHostAddr(cfg, entry.Addr) && probeHostsShared.pullFromSiblings() || isNodeAddr(cfg, entry.Addr) && nodesShared.pullFromSiblings()) {
 			writeJSONWeb(w, http.StatusOK, map[string]bool{"ok": true})
 			return
 		}
 		newCfg := *cfg
 		found := applyNodeAppearance(&newCfg, entry.Addr, entry.DisplayName, entry.Color)
-		if !found && isLocalAddr(entry.Addr) {
+		if isLocalAddr(entry.Addr) {
 			newCfg.SelfDisplayName = entry.DisplayName
 			if entry.Color != nil {
 				newCfg.SelfColor = *entry.Color
