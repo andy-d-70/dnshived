@@ -10,7 +10,8 @@ Vcs-Git: https://github.com/andy-d-70/dnshived.git
 Package: dnshived
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, systemd, adduser, iproute2
-Recommends: dnsmasq-base, keepalived, nftables
+Recommends: keepalived, nftables
+Suggests: dnsmasq-base
 Description: Clustered DNS/DHCP reliability appliance
  dnshived is a lightweight, deterministic HA DNS/DHCP platform
  for VLAN-heavy networks, AV/IoT environments, and SMB datacenters.
@@ -22,8 +23,9 @@ Description: Clustered DNS/DHCP reliability appliance
  every node, including probe hosts — real role is set purely by which
  config file ends up written (/etc/dnshived/cluster.json for a core
  role, /etc/dnshived/probe.json for a probe), never by which binaries
- happen to be present. dnsmasq/keepalived/nftables are Recommends, not
- hard Depends, since a probe-only node never needs them.
+ happen to be present. keepalived/nftables are Recommends, not
+ hard Depends, since a probe-only node never needs them. dnsmasq is only
+ needed by an upgraded cluster that has not switched own_servers on.
  .
  Includes the privileged helper (dnshived-helper), the standalone operator
  web UI (dnshived-web), the interactive console (dnshived-top), a

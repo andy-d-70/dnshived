@@ -28,11 +28,16 @@ gotchas).
 **To run** (installed automatically as package dependencies):
 - `systemd`, `iproute2` (`iproute` on RHEL-family), `adduser`
   (`shadow-utils` on RHEL-family): always required.
-- `dnsmasq-base` on Debian/Ubuntu (`dnsmasq` on RHEL-family),
-  `keepalived`: needed only on a core node, not on a probe-only host.
+- `keepalived`: needed only on a core node, not on a probe-only host.
   `nftables`: recommended on a core node. The DHCP gate no longer uses
   it; it is needed only to remove the table a 0.9.8.5 install left
-  behind when upgrading. Use `dnsmasq-base`, not `dnsmasq`: the full
+  behind when upgrading.
+- dnsmasq is not needed: dnshived answers DHCP and DNS itself (cluster
+  setting `own_servers`, on in a new cluster). A cluster upgraded from
+  0.9.8.11 or older keeps its dnsmasq until `own_servers` is switched on;
+  such a cluster needs `dnsmasq-base` (`dnsmasq` on RHEL-family) on every
+  core, including one that joins it, and on a host where you switch
+  `own_servers` off again. Use `dnsmasq-base`, not `dnsmasq`: the full
   package enables its own `dnsmasq.service`, which takes port 53.
 - Dependencies are only pulled in by `apt install ../dnshived*.deb` or
   `dnf install`. A plain `dpkg -i`/`rpm -i` skips them;
@@ -360,8 +365,8 @@ keys, leases and logs:
 sudo rm -rf /etc/dnshived /var/log/dnshived /var/lib/dnshived /var/lib/dnshived-*
 ```
 
-Both keep the service users, the dependencies (`dnsmasq`, `keepalived`,
-`nftables`) and the host settings you made yourself (see "Host network:
+Both keep the service users, the dependencies (`keepalived`, `nftables`
+and, where installed, `dnsmasq`) and the host settings you made yourself (see "Host network:
 trunk interfaces"). VLAN interfaces that were created stay until the
 next reboot.
 

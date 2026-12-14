@@ -15,5 +15,6 @@ func TestMain(m *testing.M) {
 	removeLegacyNFTFunc = func() error { return nil }
 	finishDecommissionFunc = func() error { return nil }
 	resetHelperStateFunc = func() error { return nil }
+	dnsmasqInstalled = func() bool { return true }
 	os.Exit(m.Run())
 }

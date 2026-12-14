@@ -590,7 +590,8 @@ func buildClusterConfig(secrets generatedSecrets, self clusterNode, allNodes []c
 			{Name: "bootstrap-probe-admin", Token: secrets.ProbeAdminToken, Role: "probe-admin"},
 			{Name: "monitoring", Token: secrets.ReadonlyToken, Role: "readonly"},
 		},
-		Scopes: map[string]config.ScopeConfig{},
+		Scopes:     map[string]config.ScopeConfig{},
+		OwnServers: true,
 	}
 	// Suggestions for a new /24 scope; every scope can override them.
 	cc.ScopeDefaults = &config.ScopeDefaults{

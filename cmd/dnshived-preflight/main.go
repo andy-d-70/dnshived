@@ -5,19 +5,24 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
 
 	"dnshived/internal/cliguard"
+	"dnshived/internal/config"
 )
 
 var version = "0.9.8-dev"
 
-var requiredBinaries = []string{"dnsmasq", "keepalived"}
+var requiredBinaries = []string{"keepalived"}
+
+const clusterConfigPath = "/etc/dnshived/cluster.json"
 
 type checkResult struct {
 	name      string
@@ -44,7 +49,7 @@ func main() {
 	}
 
 	results := []checkResult{
-		checkRequiredBinaries(execLookPath),
+		checkRequiredBinaries(execLookPath, needsDnsmasq(clusterConfigPath)),
 		checkStockDnsmasq(runCmd, listListeningPorts),
 	}
 
@@ -77,10 +82,26 @@ func runCmd(name string, args ...string) ([]byte, error) {
 	return exec.Command(name, args...).CombinedOutput()
 }
 
+// needsDnsmasq: only a host that already belongs to a cluster without own_servers still runs dnsmasq. A
+// configuration that cannot be read counts as one.
+func needsDnsmasq(path string) bool {
+	_, ferr := os.Stat(path)
+	_, derr := os.Stat(config.SplitDir(path))
+	if errors.Is(ferr, fs.ErrNotExist) && errors.Is(derr, fs.ErrNotExist) {
+		return false
+	}
+	c, err := config.Load(path)
+	return err != nil || !c.OwnServers
+}
+
 // Never attempts to install anything itself.
-func checkRequiredBinaries(lookPath func(string) error) checkResult {
+func checkRequiredBinaries(lookPath func(string) error, dnsmasq bool) checkResult {
+	bins := requiredBinaries
+	if dnsmasq {
+		bins = append([]string{"dnsmasq"}, bins...)
+	}
 	var missing []string
-	for _, bin := range requiredBinaries {
+	for _, bin := range bins {
 		if err := lookPath(bin); err != nil {
 			missing = append(missing, bin)
 		}
