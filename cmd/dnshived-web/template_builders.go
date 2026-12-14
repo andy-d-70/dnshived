@@ -48,24 +48,25 @@ type dhcpOption struct {
 	Name  string
 	Label string
 	Hint  string // placeholder text for the value input
+	Help  string // what it does and how the value is written
 }
 
 var dhcpOptionCatalog = []dhcpOption{
-	{6, "dns-server", "DNS server", "8.8.8.8 (comma-separate for more than one)"},
-	{15, "domain-name", "Domain name", "example.lan"},
-	{19, "19", "IP forwarding", "0 or 1"},
-	{26, "mtu", "MTU", "1500"},
-	{28, "broadcast", "Broadcast address", "192.168.1.255"},
-	{40, "nis-domain", "NIS domain", ""},
-	{41, "nis-server", "NIS server", ""},
-	{42, "ntp-server", "NTP server", "192.168.1.10"},
-	{44, "netbios-ns", "NetBIOS name server", ""},
-	{46, "netbios-nodetype", "NetBIOS node type", "8"},
-	{66, "tftp-server", "TFTP server", "192.168.1.20"},
-	{67, "bootfile-name", "Bootfile name (PXE)", "pxelinux.0"},
-	{119, "domain-search", "Domain search list", "example.lan"},
-	{121, "classless-static-route", "Classless static route", "192.168.2.0/24,192.168.1.1"},
-	{252, "252", "WPAD (proxy autoconfig) URL", "http://wpad.example.lan/wpad.dat"},
+	{6, "dns-server", "DNS server", "8.8.8.8 (comma-separate for more than one)", "The resolvers clients use, in place of the cluster's own DNS. IPv4 addresses, several separated by commas, preferred first."},
+	{15, "domain-name", "Domain name", "example.lan", "The one domain clients append to short names. For several, use option 119."},
+	{19, "19", "IP forwarding", "0 or 1", "1 lets a client forward packets between its interfaces, 0 forbids it. Rarely needed."},
+	{26, "mtu", "MTU", "1500", "Largest packet size clients should use. Set it only where the network needs it."},
+	{28, "broadcast", "Broadcast address", "192.168.1.255", "Broadcast address of the subnet. Clients normally work it out themselves."},
+	{40, "nis-domain", "NIS domain", "example.lan", "Domain of a NIS setup. Rarely used today."},
+	{41, "nis-server", "NIS server", "192.168.1.10", "NIS server addresses, several separated by commas."},
+	{42, "ntp-server", "NTP server", "192.168.1.10", "Time servers. IPv4 addresses, several separated by commas."},
+	{44, "netbios-ns", "NetBIOS name server", "192.168.1.10", "WINS servers for old Windows name lookup. IPv4 addresses, several separated by commas."},
+	{46, "netbios-nodetype", "NetBIOS node type", "8", "How Windows resolves NetBIOS names: 1 broadcast, 2 WINS only, 4 broadcast then WINS, 8 WINS then broadcast (usual)."},
+	{66, "tftp-server", "TFTP server", "192.168.1.20", "Where network-booting devices fetch their boot file: one name or address."},
+	{67, "bootfile-name", "Bootfile name (PXE)", "pxelinux.0", "The file a network-booting device loads from that server."},
+	{119, "domain-search", "Domain search list", "example.lan,lab.example.lan", "Domains searched for short names, in this order, several separated by commas. All in one line: a second line replaces the first. Windows often ignores it."},
+	{121, "classless-static-route", "Classless static route", "192.168.2.0/24,192.168.1.1", "Extra routes as destination/bits,gateway pairs, separated by commas. Clients that take it ignore the normal gateway, so add 0.0.0.0/0,<gateway> too."},
+	{252, "252", "WPAD (proxy autoconfig) URL", "http://wpad.example.lan/wpad.dat", "Address of the proxy auto-config file (WPAD): one URL."},
 }
 
 // dnsExistingRecord is one already-configured (name, type, value) tuple
@@ -209,18 +210,22 @@ func dhcpOptionBuilderHTML(textareaID string) template.HTML {
 	b.WriteString(`<div class="tpl-builder">`)
 	b.WriteString(`<select id="` + textareaID + `_opt" onchange="dhcpBuilderHint_` + textareaID + `(this)">`)
 	for _, o := range dhcpOptionCatalog {
-		b.WriteString(fmt.Sprintf(`<option value="%s" data-hint="%s">%d - %s</option>`,
-			template.HTMLEscapeString(o.Name), template.HTMLEscapeString(o.Hint), o.Code, template.HTMLEscapeString(o.Label)))
+		b.WriteString(fmt.Sprintf(`<option value="%s" data-hint="%s" data-help="%s">%d - %s</option>`,
+			template.HTMLEscapeString(o.Name), template.HTMLEscapeString(o.Hint), template.HTMLEscapeString(o.Help), o.Code, template.HTMLEscapeString(o.Label)))
 	}
 	b.WriteString(`</select> `)
 	b.WriteString(`<input id="` + textareaID + `_val" placeholder="value"> `)
 	b.WriteString(`<button type="button" onclick="dhcpBuilderAdd_` + textareaID + `()">+ add option</button>`)
+	// room for two lines, so that the page does not move when another option is picked
+	b.WriteString(`<div class="dim" id="` + textareaID + `_help" style="min-height:2.9em">` + template.HTMLEscapeString(dhcpOptionCatalog[0].Help) + `</div>`)
 	b.WriteString(`</div>`)
 	b.WriteString(`<script>
 function dhcpBuilderHint_` + textareaID + `(sel){
   var val = document.getElementById('` + textareaID + `_val');
   var opt = sel.options[sel.selectedIndex];
   if(val) val.placeholder = opt.getAttribute('data-hint') || 'value';
+  var help = document.getElementById('` + textareaID + `_help');
+  if(help) help.textContent = opt.getAttribute('data-help') || '';
 }
 function dhcpBuilderAdd_` + textareaID + `(){
   var sel = document.getElementById('` + textareaID + `_opt');
