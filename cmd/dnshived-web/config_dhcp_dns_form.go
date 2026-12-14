@@ -53,13 +53,14 @@ probing now live next to the probing RESULTS.</p>
 
 <h3>Default DHCP options</h3>
 <p class="dim">Applied to every scope with none of its own (a scope's own
-setting replaces this entirely, doesn't add to it). One raw
-<code>dhcp-option=</code> value per line, e.g.
+setting replaces this entirely, doesn't add to it). One option per
+line, e.g.
 <code>option:domain-search,corp.local</code>,
 <code>option:ntp-server,10.0.0.1</code>, or
-<code>252,http://wpad.corp.local/wpad.dat</code> (WPAD has no symbolic
-name in dnsmasq).</p>
-{{.DefaultDHCPBuilder}}
+<code>252,http://wpad.corp.local/wpad.dat</code> (WPAD has no name, use
+its number).</p>
+{{with .DHCP.OwnOptionScopes}}<p class="dim">Not reached now, because they have their own list: {{range $i, $n := .}}{{if $i}}, {{end}}<a href="/scopes/{{$n}}">{{$n}}</a>{{end}}.</p>
+{{end}}{{.DefaultDHCPBuilder}}
 <textarea name="default_dhcp_options" id="default_dhcp_options" rows="4" cols="60" data-line-list>{{.DHCP.DefaultDHCPOptionsText}}</textarea>
 
 <p><input type="submit" value="Stage DHCP default as pending change"></p>
