@@ -99,6 +99,11 @@ type Config struct {
 	LocalReverse []string `json:"local_reverse,omitempty"`
 	// QueryLog writes one line per query.
 	QueryLog bool `json:"query_log,omitempty"`
+
+	// RebindProtection drops a resolver's answers that point into a private network, except below RebindAllow and
+	// below domains with a server of their own.
+	RebindProtection bool     `json:"rebind_protection,omitempty"`
+	RebindAllow      []string `json:"rebind_allow,omitempty"`
 	// TableFile is the answer table the daemon publishes; names in it are answered here instead of being forwarded.
 	// Empty means the relay only forwards. A reload picks up a change.
 	TableFile string `json:"table_file,omitempty"`
@@ -815,6 +820,7 @@ type cacheStatsSnapshot struct {
 	ForwardLimit  uint64  `json:"forward_limited"`
 	IfaceWaiting  uint64  `json:"vlan_waiting_limited"`
 	LocalAnswered uint64  `json:"local_answered"`
+	RebindBlocked uint64  `json:"rebind_blocked,omitempty"`
 	Forwarded     uint64  `json:"forwarded"`
 	UpstreamFails uint64  `json:"upstream_errors"`
 	ACLDenied     uint64  `json:"acl_denied"`
@@ -848,6 +854,7 @@ func buildCacheStatsSnapshot() cacheStatsSnapshot {
 		ForwardLimit:  forwardLimitedTotal.Load(),
 		IfaceWaiting:  ifaceWaitingTotal.Load(),
 		LocalAnswered: localAnsweredTotal.Load(),
+		RebindBlocked: rebindBlockedTotal.Load(),
 		Forwarded:     forwardedTotal.Load(),
 		UpstreamFails: upstreamErrors.Load(),
 		ACLDenied:     aclDeniedTotal.Load(),
@@ -2211,6 +2218,11 @@ func (f udpForward) run() {
 
 		binary.BigEndian.PutUint16(resp[0:2], originalID)
 
+		if rebindBlocked(conf(), resp, forwardQNameLower) {
+			sendUDPReply(conn, client, errorReply(packet, 0))
+			return
+		}
+
 		if !readQuery(packet).noCache {
 			noteOutcome(cacheKey, packet, resp)
 			if stored, ttl, ok := cacheForm(resp, qtype); ok {
@@ -2530,6 +2542,12 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 		flags := binary.BigEndian.Uint16(resp[2:4])
 		flags &^= 0x0020
 		binary.BigEndian.PutUint16(resp[2:4], flags)
+
+		if rebindBlocked(conf(), resp, forwardQNameLower) {
+			writeTCPResponse(conn, errorReply(query, 0))
+			releaseOutstanding()
+			continue
+		}
 
 		if !opts.noCache {
 			noteOutcome(cacheKey, query, resp)

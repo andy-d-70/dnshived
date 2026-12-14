@@ -120,6 +120,12 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 	if live.OwnServers != candidate.OwnServers {
 		out = append(out, clusterDiffEntry{"own_servers", fmt.Sprintf("%v → %v", live.OwnServers, candidate.OwnServers)})
 	}
+	if live.DNSRebindProtection != candidate.DNSRebindProtection {
+		out = append(out, clusterDiffEntry{"dns_rebind_protection", fmt.Sprintf("%v → %v", live.DNSRebindProtection, candidate.DNSRebindProtection)})
+	}
+	if !slices.Equal(live.DNSRebindAllow, candidate.DNSRebindAllow) {
+		out = append(out, clusterDiffEntry{"dns_rebind_allow", fmt.Sprintf("%v → %v", live.DNSRebindAllow, candidate.DNSRebindAllow)})
+	}
 	if live.CoreDNSQueryLogging != candidate.CoreDNSQueryLogging {
 		out = append(out, clusterDiffEntry{"core_dns_query_logging", fmt.Sprintf("%v → %v", live.CoreDNSQueryLogging, candidate.CoreDNSQueryLogging)})
 	}

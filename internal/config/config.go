@@ -919,6 +919,11 @@ type Cluster struct {
 
 	CoreDNSQueryLogging bool `json:"core_dns_query_logging,omitempty"`
 
+	// DNSRebindProtection keeps a resolver's answers with private addresses from clients, except for names below
+	// DNSRebindAllow and below domains with a server of their own.
+	DNSRebindProtection bool     `json:"dns_rebind_protection,omitempty"`
+	DNSRebindAllow      []string `json:"dns_rebind_allow,omitempty"`
+
 	// DNSRelayCacheSize/DNSRelayCacheMaxBytes are cluster-managed overrides
 	// for the standalone dnshived-dnsrelay binary's own
 	// cache_size/cache_max_bytes fields.
@@ -1100,6 +1105,10 @@ type documentV2Extra struct {
 	// OwnServers and KeepDnsmasq are left out while off.
 	OwnServers  bool `json:"own_servers,omitempty"`
 	KeepDnsmasq bool `json:"keep_dnsmasq,omitempty"`
+
+	// The rebinding protection is left out while off and without domains.
+	DNSRebindProtection bool     `json:"dns_rebind_protection,omitempty"`
+	DNSRebindAllow      []string `json:"dns_rebind_allow,omitempty"`
 }
 
 // ConfigDocumentHash returns a stable, truncated SHA-256 digest over every
@@ -1759,6 +1768,12 @@ func (c *Cluster) ValidateExtended() ValidationResult {
 		}
 	}
 
+	for _, d := range c.DNSRebindAllow {
+		if !rebindDomainRe.MatchString(d) {
+			r.Errors = append(r.Errors, fmt.Sprintf("dns_rebind_allow %q is not a domain name (e.g. corp.example)", d))
+		}
+	}
+
 	if err := validateCoreAddress("core_dns_address", c.CoreDNSAddress); err != "" {
 		r.Errors = append(r.Errors, err)
 	}
@@ -2055,3 +2070,5 @@ func normalizedParked(parked map[string]ScopeConfig) map[string]ScopeConfig {
 
 // ValidDomainName reports whether name is acceptable as a local domain name.
 func ValidDomainName(name string) bool { return domainNamePattern.MatchString(name) }
+
+var rebindDomainRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*$`)

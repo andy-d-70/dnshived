@@ -24,6 +24,8 @@ var hotChanges = map[string]struct {
 }{
 	"local_reverse":             {`["10.0.0.0/24"]`, func(c *Config) any { return c.LocalReverse }, []string{"10.0.0.0/24"}},
 	"query_log":                 {`true`, func(c *Config) any { return c.QueryLog }, true},
+	"rebind_protection":         {`true`, func(c *Config) any { return c.RebindProtection }, true},
+	"rebind_allow":              {`["corp.example"]`, func(c *Config) any { return c.RebindAllow }, []string{"corp.example"}},
 	"upstreams":                 {`["127.0.0.2"]`, func(c *Config) any { return c.Upstreams }, []string{"127.0.0.2"}},
 	"allowed_interfaces":        {`["lo"]`, func(c *Config) any { return c.AllowedInterfaces }, []string{"lo"}},
 	"rate_limit":                {`7`, func(c *Config) any { return c.RateLimit }, 7},

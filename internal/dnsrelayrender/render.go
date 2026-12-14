@@ -37,6 +37,9 @@ type RelayConfig struct {
 	// LocalReverse and QueryLog are set while the relay forwards itself: dnsmasq did both until then.
 	LocalReverse []string `json:"local_reverse,omitempty"`
 	QueryLog     bool     `json:"query_log,omitempty"`
+	// RebindProtection is only written while the relay forwards itself: the answers of dnsmasq include local records.
+	RebindProtection bool     `json:"rebind_protection,omitempty"`
+	RebindAllow      []string `json:"rebind_allow,omitempty"`
 }
 
 // directUpstreams, while set, are written into the relay config in place of the central dnsmasq.
@@ -69,6 +72,9 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 	if direct := directUpstreams.Load(); direct != nil {
 		cfg.Upstreams = slices.Clone(*direct)
 		cfg.QueryLog = cluster.CoreDNSQueryLogging
+		if cluster.DNSRebindProtection {
+			cfg.RebindProtection, cfg.RebindAllow = true, cluster.DNSRebindAllow
+		}
 	}
 
 	if cluster.Access != nil && cluster.AccessListActive {

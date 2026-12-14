@@ -36,6 +36,9 @@ const OwnDHCPVersion = "0.9.8.11~dev-9"
 const DatabaseImportVersion = "0.9.8.12~dev-17"
 
 // OwnServersVersion is the version every core member must run before dnsmasq may be switched off.
+
+// DNSRebindVersion: a core below it drops the rebinding settings on its next save.
+const DNSRebindVersion = "0.9.8.12~dev-32"
 const OwnServersVersion = "0.9.8.12~dev-14"
 
 // OwnServersAutoVersion is the version every core member must run before a cluster switches dnsmasq off by itself.

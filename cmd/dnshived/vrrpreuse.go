@@ -87,6 +87,9 @@ func checkFeatureGates(live, next *config.Cluster) error {
 	if err := checkOwnServers(live, next); err != nil {
 		return err
 	}
+	if err := checkDNSRebind(live, next); err != nil {
+		return err
+	}
 	if err := checkStartBatch(live, next); err != nil {
 		return err
 	}
@@ -94,6 +97,19 @@ func checkFeatureGates(live, next *config.Cluster) error {
 		return err
 	}
 	return checkClusterKeyChange(live, next)
+}
+
+// dnsRebindGuard says whether every core knows the rebinding settings; installed by main.
+var dnsRebindGuard func() activation.Result
+
+func checkDNSRebind(live, next *config.Cluster) error {
+	if next == nil || !next.DNSRebindProtection || live != nil && live.DNSRebindProtection || dnsRebindGuard == nil {
+		return nil
+	}
+	if res := dnsRebindGuard(); !res.Active {
+		return fmt.Errorf("dns_rebind_protection: %s", versionBlockers(res))
+	}
+	return nil
 }
 
 // ownServersGuard says whether every core can serve without dnsmasq; installed by main.

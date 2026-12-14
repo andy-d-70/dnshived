@@ -1,3 +1,9 @@
+dnshived (0.9.8.12~dev-32) unstable; urgency=medium
+
+  * Development build: optional DNS rebinding protection.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Tue, 15 Dec 2026 00:30:00 +0000
+
 dnshived (0.9.8.12~dev-31) unstable; urgency=medium
 
   * Development build: a new scope's VIP follows the management VIP's last

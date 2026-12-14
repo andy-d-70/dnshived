@@ -135,7 +135,7 @@ func (s *Source) Counts() map[Group]int {
 
 func settingsPresent(c *config.Cluster) bool {
 	return c.LogLevel != "" || c.ProbeIntervalMS != 0 || c.DNSRelayCacheSize != 0 || c.DNSRelayCacheMaxBytes != 0 || c.ScopeStartBatch != 0 ||
-		c.CoreDNSQueryLogging || c.OwnServers || c.SanityCheckDisabled || c.BackupEnabled || c.BackupIntervalHours != 0 ||
+		c.CoreDNSQueryLogging || c.DNSRebindProtection || len(c.DNSRebindAllow) > 0 || c.OwnServers || c.SanityCheckDisabled || c.BackupEnabled || c.BackupIntervalHours != 0 ||
 		c.BackupRetentionCount != 0 || c.BackupReplicateToPeers || c.CoreDNSAddress != "" || c.CoreDHCPAddress != ""
 }
 
@@ -626,6 +626,8 @@ func applySettings(out *config.Cluster, src *config.Cluster, mode Mode, gr *Grou
 		{"dnsrelay_cache_max_bytes", out.DNSRelayCacheMaxBytes, src.DNSRelayCacheMaxBytes, func() { out.DNSRelayCacheMaxBytes = src.DNSRelayCacheMaxBytes }, src.DNSRelayCacheMaxBytes == 0},
 		{"own_servers", out.OwnServers, src.OwnServers, func() { out.OwnServers = src.OwnServers }, !src.OwnServers},
 		{"core_dns_query_logging", out.CoreDNSQueryLogging, src.CoreDNSQueryLogging, func() { out.CoreDNSQueryLogging = src.CoreDNSQueryLogging }, !src.CoreDNSQueryLogging},
+		{"dns_rebind_protection", out.DNSRebindProtection, src.DNSRebindProtection, func() { out.DNSRebindProtection = src.DNSRebindProtection }, !src.DNSRebindProtection},
+		{"dns_rebind_allow", out.DNSRebindAllow, src.DNSRebindAllow, func() { out.DNSRebindAllow = src.DNSRebindAllow }, len(src.DNSRebindAllow) == 0},
 		{"sanity_check_disabled", out.SanityCheckDisabled, src.SanityCheckDisabled, func() { out.SanityCheckDisabled = src.SanityCheckDisabled }, !src.SanityCheckDisabled},
 		{"core_dns_address", out.CoreDNSAddress, src.CoreDNSAddress, func() { out.CoreDNSAddress = src.CoreDNSAddress }, src.CoreDNSAddress == ""},
 		{"core_dhcp_address", out.CoreDHCPAddress, src.CoreDHCPAddress, func() { out.CoreDHCPAddress = src.CoreDHCPAddress }, src.CoreDHCPAddress == ""},

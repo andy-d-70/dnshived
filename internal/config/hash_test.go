@@ -41,6 +41,8 @@ func TestConfigDocumentHashV2_CoversTheSettingsItAdds(t *testing.T) {
 		"backup_replicate_to_peers": func(c *Cluster) { c.BackupReplicateToPeers = true },
 		"own_servers":               func(c *Cluster) { c.OwnServers = true },
 		"keep_dnsmasq":              func(c *Cluster) { c.KeepDnsmasq = true },
+		"dns_rebind_protection":     func(c *Cluster) { c.DNSRebindProtection = true },
+		"dns_rebind_allow":          func(c *Cluster) { c.DNSRebindAllow = []string{"corp.example"} },
 		"access":                    func(c *Cluster) { c.Access = &access.Config{Mode: access.ModeEnforce} },
 	}
 	for name, mutate := range mutations {
@@ -74,8 +76,8 @@ func TestConfigDocumentHashes_IgnoreNodeLocalAndMetadataFields(t *testing.T) {
 
 func TestHashedKeys(t *testing.T) {
 	v1, v2 := HashedKeys()
-	if len(v1) != 21 || len(v2) != 33 {
-		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 33", len(v1), len(v2))
+	if len(v1) != 21 || len(v2) != 35 {
+		t.Errorf("v1 has %d keys, v2 has %d, want 21 and 35", len(v1), len(v2))
 	}
 	set := map[string]bool{}
 	for _, k := range v2 {
