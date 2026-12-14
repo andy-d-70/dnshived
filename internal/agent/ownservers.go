@@ -153,7 +153,10 @@ func (a *Agent) retireDnsmasq(name string, hash *string) error {
 func (a *Agent) noteDHCPCoverage(cluster config.Cluster, opts relayrender.Options) {
 	all := a.ownServers.Load()
 	if all {
-		for _, why := range relayrender.LocalServeStatus(cluster, opts) {
+		status := relayrender.LocalServeStatus(cluster, opts)
+		// every scope must have been looked at: an empty answer is not "all of them"
+		all = len(status) == len(cluster.Scopes)
+		for _, why := range status {
 			if why != "" {
 				all = false
 				break

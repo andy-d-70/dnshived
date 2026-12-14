@@ -1,3 +1,10 @@
+dnshived (0.9.8.12~dev-27) unstable; urgency=medium
+
+  * Development build: with own_servers on, the DHCP relay answers the scopes
+    itself again instead of forwarding to a stopped dnsmasq.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 22:00:00 +0000
+
 dnshived (0.9.8.12~dev-26) unstable; urgency=medium
 
   * Development build: far fewer disk writes while idle.

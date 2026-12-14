@@ -772,6 +772,7 @@ func poolPart(role string, suffixes map[string]string, cores int) (part, parts i
 func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.Cluster {
 	c := config.Cluster{
 		Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID,
+		OwnServers:         a.ownServers.Load(),
 		DefaultDHCPOptions: a.defaultDHCPOptions,
 		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
 	}

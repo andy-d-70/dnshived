@@ -7,6 +7,7 @@ import (
 	"dnshived/internal/config"
 	"dnshived/internal/daemonstatus"
 	"dnshived/internal/helper"
+	"dnshived/internal/relayrender"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,5 +141,35 @@ func TestDNSRelayStatsFile(t *testing.T) {
 	}
 	if got := DNSRelayStatsFile(); got != dnsRelayStatsPath {
 		t.Errorf("with the new file: %s", got)
+	}
+}
+
+// With own_servers on, the relay's configuration must have the relay answer every scope itself: otherwise it
+// forwards to a dnsmasq that has been stopped and no client gets an address.
+func TestOwnServersRelayAnswersEveryScope(t *testing.T) {
+	scopes := map[string]config.ScopeConfig{"lan": {
+		Parent: "ens19", VLANID: 10, VIP: "192.0.2.254/24", NodeIP: "192.0.2.2/24", Gateway: "192.0.2.1",
+		DHCPRange: [2]string{"192.0.2.100", "192.0.2.200"},
+	}}
+	a := newTestAgent("psk", scopes)
+	a.SetOwnServers(true)
+	a.SetLeaseSync(true)
+	cluster := a.relayCluster(scopes)
+	opts := a.relayOptions(cluster)
+	cfg, err := relayrender.RenderRelayConfigWith(cluster, relayrender.DefaultServerAddr, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.ClientInterfaces) != 1 || cfg.ClientInterfaces[0].Serve == nil {
+		t.Fatalf("the relay does not answer the scope itself: %+v", cfg.ClientInterfaces)
+	}
+	a.noteDHCPCoverage(cluster, opts)
+	if !a.dhcpAllOwn.Load() {
+		t.Error("every scope is answered, dnsmasq is not needed")
+	}
+	cluster.OwnServers = false
+	a.noteDHCPCoverage(cluster, opts)
+	if a.dhcpAllOwn.Load() {
+		t.Error("a configuration that leaves a scope to dnsmasq must keep dnsmasq")
 	}
 }
