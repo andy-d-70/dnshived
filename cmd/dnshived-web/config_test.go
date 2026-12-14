@@ -541,7 +541,7 @@ func TestProbesTmpl_NoParallelProbingControlAndManualProbesSectionPresent(t *tes
 	if strings.Contains(out, "probe_parallel_enabled") || strings.Contains(out, "Enable parallel probing") {
 		t.Error("the parallel probing control must be gone: the per-interface runners are always on")
 	}
-	for _, want := range []string{`id="manual"`, `action="/probes/manual/add"`, `action="/probes/manual/remove"`, `action="/probes/manual/ack"`, `list="manual-ifaces"`, "ROGUE 10.0.0.99", `<option value="ens18">`} {
+	for _, want := range []string{`id="manual"`, `action="/probes/manual/add"`, `action="/probes/manual/remove"`, `action="/probes/manual/ack"`, `<select name="interface" class="js-combo"`, "ROGUE 10.0.0.99", `<option value="ens18">`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected %q in the rendered page", want)
 		}

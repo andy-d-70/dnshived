@@ -4,6 +4,14 @@
 
 **New**
 
+- A DHCP server outside the cluster that the relay hears is shown as a warning on the Overview, and the probe listens longer every few minutes so it also sees a server that answers late.
+- DHCP → Vendors lists the manufacturers of all devices seen on all VLANs, with a search, a scope filter and a CSV export.
+- The "add option" button under Default DHCP options works again, and its WPAD and IP forwarding entries write lines the DHCP server accepts.
+- A scope's lease time can be set on its page and in the new-scope wizard.
+- A DHCP option line the server cannot send is refused when added, naming the line. One already stored is left out and shown on the Overview, instead of leaving its scope without DHCP.
+- A manual probe can name an interface the way the web interface offers it (mgmt, trunk1); the probe host uses its own network card for it.
+- The interface of a manual probe is picked from a type-to-search list; the whole list is offered after a choice too.
+- Renaming a core node takes effect (the node's own name was read from a stale local copy), and the save returns to the page you came from.
 - Maintenance offers a support file: a .zip with the latest service logs and the state of every core, with passwords and keys removed and scope names, addresses and host names replaced by placeholders.
 - Far fewer disk writes while idle: scope grants and trust scores are written only when they change, and the DNS relay's statistics are kept in memory.
 - Where an interface is picked, the web interface shows the network card behind a name such as trunk1.

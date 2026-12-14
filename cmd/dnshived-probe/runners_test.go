@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -412,5 +413,46 @@ func TestRunners_ScopeOnTheManagementInterfaceGetsRunnersAndAStableDerivedMAC(t 
 		if len(m) != 6 || m[0]&0x02 == 0 || !bytes.Equal(m, stableMAC("scope|m")) {
 			t.Errorf("DHCP probe on the management interface used MAC %v, want the stable derived one (not the NIC's own)", m)
 		}
+	}
+}
+
+// A second server that answers later than the first is only seen by listening the whole window, so that is done
+// now and then, and kept up while the scope looks bad.
+func TestRunDHCPLeg_ListensFullyNowAndThen(t *testing.T) {
+	slow := false
+	var full []bool
+	stubDHCP(t, func(iface string, wait time.Duration, o dhcpprobe.Options) (dhcpprobe.Result, error) {
+		full = append(full, !o.StopOnFirstOffer)
+		res := dhcpprobe.Result{Verdict: dhcpprobe.VerdictOK, Servers: []string{"10.0.0.22"}, Offers: []dhcpprobe.Offer{offerAt("10.0.0.22", 40*time.Millisecond)}}
+		if slow && !o.StopOnFirstOffer {
+			res.Verdict = dhcpprobe.VerdictDualActive
+			res.Servers = append(res.Servers, "10.0.0.99")
+			res.Offers = append(res.Offers, offerAt("10.0.0.99", time.Second))
+		}
+		return res, nil
+	})
+	tgt := scopeProbeTarget{name: "s1", parent: "slow0", iface: "slow0.100", vlanID: 100}
+	tokens := map[string]tokenInfo{"s1": {Owner: "core-1"}}
+	leg := func(h dhcpHint) (ScopeProbeResult, dhcpHint) {
+		return runDHCPLeg(&ProbeConfig{}, tgt, legitByNodeID(), tokens, h)
+	}
+
+	_, h := leg(dhcpHint{})
+	slow = true
+	res, h := leg(h)
+	if res.DHCP.Valid || !strings.Contains(res.DHCP.Reason, "ROGUE") || !h.foreign {
+		t.Fatalf("the late server was not reported: %+v, hint %+v", res.DHCP, h)
+	}
+	if _, h = leg(h); !h.foreign {
+		t.Error("a bad scope must keep being listened to fully")
+	}
+	slow = false
+	_, h = leg(h)
+	res, _ = leg(h)
+	if !res.DHCP.Valid {
+		t.Errorf("after the server went away: %+v", res.DHCP)
+	}
+	if want := []bool{false, true, true, true, false}; !slices.Equal(full, want) {
+		t.Errorf("full-window probes %v, want %v", full, want)
 	}
 }

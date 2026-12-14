@@ -60,7 +60,7 @@ setting replaces this entirely, doesn't add to it). One raw
 <code>252,http://wpad.corp.local/wpad.dat</code> (WPAD has no symbolic
 name in dnsmasq).</p>
 {{.DefaultDHCPBuilder}}
-<textarea name="default_dhcp_options" rows="4" cols="60" data-line-list>{{.DHCP.DefaultDHCPOptionsText}}</textarea>
+<textarea name="default_dhcp_options" id="default_dhcp_options" rows="4" cols="60" data-line-list>{{.DHCP.DefaultDHCPOptionsText}}</textarea>
 
 <p><input type="submit" value="Stage DHCP default as pending change"></p>
 </form>

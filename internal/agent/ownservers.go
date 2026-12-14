@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"slices"
 	"strconv"
@@ -164,6 +165,24 @@ func (a *Agent) noteDHCPCoverage(cluster config.Cluster, opts relayrender.Option
 		}
 	}
 	a.dhcpAllOwn.Store(all)
+	a.noteSkippedOptions(cluster, opts)
+}
+
+// noteSkippedOptions keeps and logs the option lines the relay's server leaves out.
+func (a *Agent) noteSkippedOptions(cluster config.Cluster, opts relayrender.Options) {
+	var skipped []string
+	if opts.SkipBadOptions {
+		skipped = relayrender.SkippedOptions(cluster)
+	}
+	a.mu.Lock()
+	changed := !slices.Equal(a.skippedOptions, skipped)
+	a.skippedOptions = skipped
+	a.mu.Unlock()
+	if changed {
+		for _, line := range skipped {
+			log.Printf("[AGENT:DHCP_OPTION_SKIPPED] %s", line)
+		}
+	}
 }
 
 // exportStoreLeases puts the lease store's leases into dnsmasq's lease file before dnsmasq starts, so that it does

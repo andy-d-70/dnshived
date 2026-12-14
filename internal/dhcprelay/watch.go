@@ -58,6 +58,9 @@ type watcher struct {
 	answers map[watchKey]heardAnswer
 	streak  int
 	alarmed bool
+	// the last answer from a server outside the cluster
+	foreignID net.IP
+	foreignAt time.Time
 
 	listening atomic.Bool
 	tracked   atomic.Int64
@@ -82,6 +85,10 @@ type WatchSnapshot struct {
 	Overflow  int64 `json:"overflow"`
 	Alarms    int64 `json:"alarms"`
 	Alarm     bool  `json:"alarm"`
+	// ForeignServer is the server identifier of the last answer from outside the cluster.
+	ForeignServer  string `json:"foreign_server,omitempty"`
+	ForeignAgeSecs int64  `json:"foreign_age_secs,omitempty"`
+	Scope          string `json:"scope,omitempty"`
 }
 
 func newWatcher(grace time.Duration, misses int) *watcher {
@@ -144,6 +151,9 @@ func (w *watcher) reply(p *dhcpserver.Packet, from [4]byte, scopeID net.IP, now 
 	if sid := p.Options[54]; len(sid) == 4 && !net.IP(sid).Equal(scopeID) {
 		w.rogue.Add(1)
 		res.rogue, res.serverID = true, net.IP(append([]byte(nil), sid...))
+		w.mu.Lock()
+		w.foreignID, w.foreignAt = res.serverID, now
+		w.mu.Unlock()
 		return res
 	}
 	k := keyOf(p)
@@ -204,12 +214,17 @@ func (w *watcher) sweep(now time.Time) (alarm bool, streak int) {
 func (w *watcher) snapshot() *WatchSnapshot {
 	w.mu.Lock()
 	alarm := w.alarmed
+	id, at := w.foreignID, w.foreignAt
 	w.mu.Unlock()
-	return &WatchSnapshot{
+	snap := &WatchSnapshot{
 		Listening: w.listening.Load(), Tracked: w.tracked.Load(), Answered: w.answered.Load(),
 		Missed: w.missed.Load(), Late: w.late.Load(), Rogue: w.rogue.Load(), Dual: w.dual.Load(),
 		Overflow: w.overflow.Load(), Alarms: w.alarms.Load(), Alarm: alarm,
 	}
+	if id != nil {
+		snap.ForeignServer, snap.ForeignAgeSecs = id.String(), int64(time.Since(at)/time.Second)
+	}
+	return snap
 }
 
 // startHear opens the passive :68 listener of one VLAN. Without it the VLAN is not watched; DHCP itself is not

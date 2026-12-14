@@ -535,7 +535,7 @@ func handleHosts(ref *configRef) http.HandlerFunc {
 			Rows: list[start:end], Total: len(list), Q: q, Chips: chips,
 			FilterHidden: hiddenFields(keep, "per", "show", "sort", "dir"), PagerTop: top, PagerBottom: bottom,
 			Headers: hostSortHeaders(keep, sortKey, sortDesc), Scopes: scopeNames, Scope: scopeSel,
-			Tabs: template.HTML(tabLinksHTML([][2]string{{"/hosts", "Hosts"}, {"/config/dhcp", "Default options &amp; sets"}}, "/hosts")),
+			Tabs: dhcpTabs("/hosts"),
 		}, "hosts")
 	}
 }

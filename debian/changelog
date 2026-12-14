@@ -1,3 +1,11 @@
+dnshived (0.9.8.12~dev-28) unstable; urgency=medium
+
+  * Development build: vendor list, lease time field, DHCP option checks,
+    foreign DHCP server warning, fixes for "add option", manual probes and
+    node rename.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:00:00 +0000
+
 dnshived (0.9.8.12~dev-27) unstable; urgency=medium
 
   * Development build: with own_servers on, the DHCP relay answers the scopes

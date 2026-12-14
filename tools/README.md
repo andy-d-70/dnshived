@@ -67,6 +67,7 @@ profile length in seconds, default 30), and the packages are named
 them outside a development host. `make release-guard` (`tools/release-guard.sh`)
 scans packages and binaries for the tool and must pass before every release.
 
+- `gen-vendors.py`: regenerates the full manufacturer list of the vendor page (`tools/gen-vendors.py oui.csv mam.csv oui36.csv > cmd/dnshived-web/vendors.tsv`, files from Debian's `ieee-data`).
 - `gen-oui.py`: regenerates the manufacturer table behind the Hosts page icons from the public IEEE MA-L list (`tools/gen-oui.py oui.csv > cmd/dnshived-web/oui_table.go`).
 
 

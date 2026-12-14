@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sync/atomic"
 
 	"dnshived/internal/config"
@@ -104,10 +105,15 @@ func (c *ProbeConfig) plainHTTP() bool { return c.PlainHTTP == nil || *c.PlainHT
 // manualProbeList returns the manual probes now in force: the live list when
 // one was applied, else the loaded one.
 func (c *ProbeConfig) manualProbeList() []ManualProbe {
+	list := c.ManualProbes
 	if l := c.manualLive.Load(); l != nil {
-		return *l
+		list = *l
 	}
-	return c.ManualProbes
+	out := slices.Clone(list)
+	for i := range out {
+		out[i].local = c.manualParent(out[i].Interface)
+	}
+	return out
 }
 
 // SetManualProbes applies a new manual probe list to the running process.

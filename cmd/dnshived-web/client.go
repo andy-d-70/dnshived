@@ -108,7 +108,9 @@ type nodeStatus struct {
 	// DisabledScopes is the subset of ConfiguredScopes with dnsmasq_disabled set.
 	DisabledScopes []string `json:"disabled_scopes"`
 	PlaneWarnings  []string `json:"plane_warnings"`
-	StateSince     string   `json:"state_since"`
+	// ForeignDHCP is absent on a daemon that does not report it.
+	ForeignDHCP []nodeForeignDHCP `json:"foreign_dhcp,omitempty"`
+	StateSince  string            `json:"state_since"`
 	// MgmtVIPState / HoldsMgmtVIP: this node's own last-sampled VRRP
 	// state for the separate management-VIP keepalived instance.
 	MgmtVIPState string `json:"mgmt_vip_state,omitempty"`
@@ -130,6 +132,13 @@ type nodeStatus struct {
 	// ParallelProbing is only ever set by a probe host's own GET
 	// /api/v1/status (cmd/dnshived-probe).
 	ParallelProbing bool `json:"parallel_probing,omitempty"`
+}
+
+// nodeForeignDHCP is a DHCP server outside the cluster that a core heard answering on a scope.
+type nodeForeignDHCP struct {
+	Scope   string `json:"scope"`
+	Server  string `json:"server"`
+	AgeSecs int64  `json:"age_secs"`
 }
 
 // nodeOutageRules mirrors the "outage_rules" object of /api/v1/status.

@@ -658,6 +658,8 @@ func coherenceWarningTitle(w string) string {
 	switch {
 	case strings.HasPrefix(w, "MEMBERSHIP:"):
 		return "This core still has the address as a peer although it is no longer a member of the cluster: adding, replacing or removing a node did not finish on every core. The core keeps probing it and counts it for nothing else. Finish or repeat the node operation under Cluster settings, Nodes."
+	case strings.HasPrefix(w, "ROGUE DHCP:"):
+		return "A DHCP server that does not belong to the cluster answered clients on this scope's network within the last ten minutes, for example a router or firewall with its DHCP service on. Clients may take their address, gateway and DNS server from it. Switch that service off for this network."
 	case strings.HasPrefix(w, "DUAL-ACTIVE:"):
 		return "Two workers both believe they're serving this scope's DHCP at the same time — a real, active safety violation (the one thing this whole project's gate/witness design exists to prevent). Should never happen; investigate immediately, don't assume it will self-heal."
 	case strings.HasPrefix(w, "NO TOKEN:"):
@@ -831,6 +833,7 @@ func checkCoherence(rows []statusRow, tokens map[string]tokenInfo, observerName 
 	}
 
 	warnings = append(warnings, membershipWarnings(rows)...)
+	warnings = append(warnings, foreignDHCPWarnings(rows)...)
 	warnings = append(warnings, journalResyncWarnings(rows)...)
 	warnings = append(warnings, trunkPathWarnings(rows)...)
 	warnings = append(warnings, storeWarnings(rows)...)
@@ -2094,5 +2097,25 @@ func journalResyncWarnings(rows []statusRow) []string {
 			}
 		}
 	}
+	return out
+}
+
+// foreignDHCPWarnings names each foreign DHCP server once per scope, whichever cores heard it.
+func foreignDHCPWarnings(rows []statusRow) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, row := range rows {
+		if row.FetchError != "" {
+			continue
+		}
+		for _, f := range row.Status.ForeignDHCP {
+			w := fmt.Sprintf("ROGUE DHCP: server %s, not part of the cluster, answers on scope %s", f.Server, f.Scope)
+			if !seen[w] {
+				seen[w] = true
+				out = append(out, w)
+			}
+		}
+	}
+	sort.Strings(out)
 	return out
 }

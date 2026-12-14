@@ -106,7 +106,7 @@ func TestRenameNodeFormHandler_Colour(t *testing.T) {
 	cfgPath := filepath.Join(t.TempDir(), "web.json")
 	ref := newConfigRef(&WebConfig{ListenAddr: "127.0.0.1:0", Nodes: []NodeConfig{{Name: "core-1", Addr: "127.0.0.1:1"}}})
 
-	if rec := renamePost(t, ref, cfgPath, url.Values{"addr": {"127.0.0.1:1"}, "display_name": {"a"}, "color": {"#aabbcc"}}); rec.Code != http.StatusOK {
+	if rec := renamePost(t, ref, cfgPath, url.Values{"addr": {"127.0.0.1:1"}, "display_name": {"a"}, "color": {"#aabbcc"}}); rec.Code != http.StatusSeeOther {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
 	if got := ref.Load().Nodes[0].Color; got != "#aabbcc" {

@@ -4,10 +4,13 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"fmt"
 	"net"
 	"regexp"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,11 +34,32 @@ type ManualProbe struct {
 	Interface       string   `json:"interface"`
 	VLANID          int      `json:"vlan_id,omitempty"`
 	ExpectedServers []string `json:"expected_servers,omitempty"`
+	// local is this host's own name for Interface, filled in when the list is read.
+	local string
+}
+
+// dev is the NIC this host probes on.
+func (m ManualProbe) dev() string { return cmp.Or(m.local, m.Interface) }
+
+// manualParent is this host's NIC for an interface as entered, which may be one of the cluster's names for it.
+func (c *ProbeConfig) manualParent(name string) string {
+	local := c.localParent(name)
+	if local != name || slices.Contains(c.servingParents(), name) {
+		return local
+	}
+	// a host whose interface_map lacks the name: there is only one card it can mean
+	switch trunks := c.trunkParents(); {
+	case name == "mgmt" && c.MgmtInterface != "":
+		return c.MgmtInterface
+	case name == "trunk1" && len(trunks) == 1:
+		return trunks[0]
+	}
+	return local
 }
 
 func (m ManualProbe) key() string { return watchPrefix + m.Name }
 
-func (m ManualProbe) iface() string { return realIfaceName(m.Interface, m.VLANID) }
+func (m ManualProbe) iface() string { return realIfaceName(m.dev(), m.VLANID) }
 
 // validateManualProbes checks a full replacement list against the interfaces
 // this host may serve.
@@ -57,16 +81,17 @@ func validateManualProbes(cfg *ProbeConfig, list []ManualProbe) error {
 			return fmt.Errorf("manual probe name %q is used twice", m.Name)
 		}
 		names[m.Name] = true
-		if !allowed[m.Interface] {
-			return fmt.Errorf("manual probe %q: interface %q is not one this probe host serves", m.Name, m.Interface)
+		dev := cfg.manualParent(m.Interface)
+		if !allowed[dev] {
+			return fmt.Errorf("manual probe %q: interface %q is not one this probe host serves (it serves %s)", m.Name, m.Interface, strings.Join(cfg.servingParents(), ", "))
 		}
 		if m.VLANID != 0 && (m.VLANID < 2 || m.VLANID > 4094) {
 			return fmt.Errorf("manual probe %q: vlan_id %d out of range (2-4094, or 0 for untagged)", m.Name, m.VLANID)
 		}
-		if m.VLANID != 0 && m.Interface == cfg.MgmtInterface {
+		if m.VLANID != 0 && dev == cfg.MgmtInterface {
 			return fmt.Errorf("manual probe %q: the management interface is never tagged", m.Name)
 		}
-		where := fmt.Sprintf("%s|%d", m.Interface, m.VLANID)
+		where := fmt.Sprintf("%s|%d", dev, m.VLANID)
 		if other, dup := places[where]; dup {
 			return fmt.Errorf("manual probes %q and %q watch the same interface and VLAN", other, m.Name)
 		}

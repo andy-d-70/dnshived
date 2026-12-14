@@ -98,7 +98,7 @@ func buildProbePlan(cfg *ProbeConfig, byNodeID map[string]probeConfigResponse, d
 	}
 	for _, m := range cfg.manualProbeList() {
 		p.manual[m.key()] = m
-		p.dhcpNames[m.Interface] = append(p.dhcpNames[m.Interface], m.key())
+		p.dhcpNames[m.dev()] = append(p.dhcpNames[m.dev()], m.key())
 	}
 	return p
 }
@@ -248,7 +248,7 @@ func (r *probeRunners) loop(ctx context.Context, key runnerKey) {
 func (r *probeRunners) runOne(key runnerKey, p *probePlan, name string, hints map[string]dhcpHint) {
 	if m, ok := p.manual[name]; ok {
 		var res WatchResult
-		probeScheduler.Submit(m.Interface, false, func() { res = runWatchProbe(m) })
+		probeScheduler.Submit(m.dev(), false, func() { res = runWatchProbe(m) })
 		if res.Name != "" {
 			r.publishWatch(res)
 		}

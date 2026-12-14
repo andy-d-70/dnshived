@@ -111,6 +111,9 @@ func TestWatcher_Rogue(t *testing.T) {
 	if w.answered.Load() != 0 {
 		t.Fatal("a rogue answer must not count as the cluster answering")
 	}
+	if snap := w.snapshot(); snap.ForeignServer == "" {
+		t.Error("the foreign server's identifier must be in the status")
+	}
 }
 
 func TestWatcher_Dual(t *testing.T) {

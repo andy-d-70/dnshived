@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Andreas Dunkl
+
+package relayrender
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"dnshived/internal/config"
+	"dnshived/internal/dhcpcentralrender"
+)
+
+// CheckDHCPOption reports why the DHCP server could not send the option line as written, or nil.
+func CheckDHCPOption(line, scope string) error {
+	_, err := parseDnsmasqOption(line, optEnv{scope: scope})
+	if errors.Is(err, errOpt) {
+		return errors.New(strings.TrimPrefix(err.Error(), errOpt.Error()+": "))
+	}
+	return err
+}
+
+// SkippedOptions names every option line of the cluster's scopes that is left out with SkipBadOptions.
+func SkippedOptions(cluster config.Cluster) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(cluster.Scopes)) {
+		ans, ok := dhcpcentralrender.ScopeAnswer(cluster, name)
+		if !ok {
+			continue
+		}
+		for _, line := range ans.Options {
+			if err := CheckDHCPOption(line, name); err != nil {
+				out = append(out, fmt.Sprintf("DHCP option %q of scope %s is not sent: %v", line, name, err))
+			}
+		}
+	}
+	return out
+}

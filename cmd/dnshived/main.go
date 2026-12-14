@@ -907,6 +907,7 @@ func main() {
 		mux.HandleFunc("POST /api/v1/coord/config", authMw.RequireAdmin(coord.ConfigHandler()))
 	}
 
+	foreignDHCP := &foreignDHCPWatch{relay: &relaygate.Client{Path: relaygate.DefaultPath}}
 	buildStatus := func() map[string]interface{} {
 		snap := machine.Snapshot()
 		visible, unreachable := observer.PeerVisibility()
@@ -965,6 +966,7 @@ func main() {
 			"holds_mgmt_vip":    ag.CachedMgmtVIPState() == "MASTER",
 			"decommissioning":   decommissioning.Load(),
 			"reach_targets":     reachStatus(),
+			"foreign_dhcp":      foreignDHCP.list(),
 			"os":                osName(),
 			"features":          featuresOf(fresh),
 		}

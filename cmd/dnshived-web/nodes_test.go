@@ -197,7 +197,7 @@ func TestRenameNodeFormHandler_PublishesLiveWithoutRestart(t *testing.T) {
 
 	renameNodeFormHandler(cfgPath, ref)(rec, req)
 
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
@@ -231,7 +231,7 @@ func TestRenameNodeFormHandler_SelfTargetSetsSelfDisplayName(t *testing.T) {
 
 	renameNodeFormHandler(cfgPath, ref)(rec, req)
 
-	if rec.Code != http.StatusOK {
+	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("status = %d, body = %s — self-targeted rename must succeed, not \"no node recorded\"", rec.Code, rec.Body.String())
 	}
 	live := ref.Load()

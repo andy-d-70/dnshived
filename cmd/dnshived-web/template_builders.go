@@ -53,7 +53,7 @@ type dhcpOption struct {
 var dhcpOptionCatalog = []dhcpOption{
 	{6, "dns-server", "DNS server", "8.8.8.8 (comma-separate for more than one)"},
 	{15, "domain-name", "Domain name", "example.lan"},
-	{19, "ip-forwarding", "IP forwarding", "0 or 1"},
+	{19, "19", "IP forwarding", "0 or 1"},
 	{26, "mtu", "MTU", "1500"},
 	{28, "broadcast", "Broadcast address", "192.168.1.255"},
 	{40, "nis-domain", "NIS domain", ""},
@@ -65,7 +65,7 @@ var dhcpOptionCatalog = []dhcpOption{
 	{67, "bootfile-name", "Bootfile name (PXE)", "pxelinux.0"},
 	{119, "domain-search", "Domain search list", "example.lan"},
 	{121, "classless-static-route", "Classless static route", "192.168.2.0/24,192.168.1.1"},
-	{252, "wpad", "WPAD (proxy autoconfig) URL", "http://wpad.example.lan/wpad.dat"},
+	{252, "252", "WPAD (proxy autoconfig) URL", "http://wpad.example.lan/wpad.dat"},
 }
 
 // dnsExistingRecord is one already-configured (name, type, value) tuple
