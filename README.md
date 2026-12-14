@@ -106,7 +106,7 @@ them yourself:
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.11.1   # latest release
+git checkout v0.9.8.12   # latest release
 
 # Debian/Ubuntu
 sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived*.deb
@@ -133,8 +133,23 @@ dnshived-top -addr <node-ip>:9443 -tls-cert <copy-of-cert.pem> -token-file <path
 
 dnshived strictly respects the RFC standards for DHCP, DNS and the other protocols it speaks: strict in what it
 sends, tolerant in what it accepts. Every change that touches the wire is checked against them. Behaviour that
-differs from an RFC is a bug, unless it is a deliberate decision written down in this section. None is listed
-today; if you find a difference, please report it.
+differs from an RFC is a bug, unless it is written down in this section. If you find one that is not, please
+report it.
+
+Known differences:
+
+- BOOTP clients (requests without a DHCP message type) are not served.
+- DHCP replies leave out configured options the client did not ask for, as dnsmasq does.
+- A scope set to authoritative acknowledges leases it does not know.
+- New option 21 and 33 lines must list address pairs; lines stored earlier are sent unchanged.
+- An NS query for an own zone is answered "no data": the cluster has no name server name to give.
+- A "no data" answer for a name held outside an own zone carries no SOA record.
+- Only the reverse zones of served subnets are answered locally; other private reverse zones are forwarded
+  (RFC 6303).
+- Resolution failures are cached per question rather than per server, and not at all for client-subnet or
+  non-recursive queries.
+- A forwarded query advertising more than 1232 bytes has that size lowered, which also changes a signed query.
+- While a cluster still serves with dnsmasq, the DHCP relay rewrites the server identifier on the way to it.
 
 ## Documentation
 
