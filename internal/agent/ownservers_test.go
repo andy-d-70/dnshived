@@ -79,3 +79,27 @@ func TestRetireDnsmasqStopsACentralInstance(t *testing.T) {
 		t.Fatalf("%+v, hash %q", got, hash)
 	}
 }
+
+// A host that never got dnsmasq must not try to start it while the relays are still coming up.
+func TestOwnServersWithoutDnsmasqNeverStartsIt(t *testing.T) {
+	old := dnsmasqMissing
+	t.Cleanup(func() { dnsmasqMissing = old })
+	a := newTestAgent("psk", nil)
+	a.unitsOnce.Do(func() {})
+	a.units = daemonstatus.NewCacheForTest(func([]string) map[string]daemonstatus.Status { return nil })
+
+	dnsmasqMissing = func() bool { return true }
+	a.SetOwnServers(true)
+	if !a.dnsmasqDNSUnneeded() || !a.dnsmasqDHCPUnneeded() {
+		t.Fatal("there is no dnsmasq to start")
+	}
+	a.SetOwnServers(false)
+	if a.dnsmasqDNSUnneeded() || a.dnsmasqDHCPUnneeded() {
+		t.Fatal("a cluster that uses dnsmasq must keep reporting that it is needed")
+	}
+	dnsmasqMissing = func() bool { return false }
+	a.SetOwnServers(true)
+	if a.dnsmasqDNSUnneeded() || a.dnsmasqDHCPUnneeded() {
+		t.Fatal("an installed dnsmasq serves until the relays have taken over")
+	}
+}
