@@ -6,6 +6,7 @@ package config
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -162,6 +163,45 @@ func (p *Platform) ResolveParent(role, canonical string) string {
 		return LocalName(local)
 	}
 	return LocalName(canonical)
+}
+
+// LocalNames says which interface each core uses for iface: per lists them by role, card is the name when they all
+// agree. Both are "" where every core uses iface itself.
+func (p *Platform) LocalNames(iface string) (card, per string) {
+	if p == nil || iface == "" {
+		return "", ""
+	}
+	names := map[string]string{}
+	for role, m := range p.WorkerOverrides {
+		if local := m[iface]; local != "" {
+			names[role] = LocalName(local)
+		}
+	}
+	if local := p.ResolveMgmt(""); iface == p.Mgmt {
+		for role, own := range p.MgmtOverrides {
+			names[role] = cmp.Or(LocalName(own), local)
+		}
+	}
+	same := true
+	var parts []string
+	for _, role := range slices.Sorted(maps.Keys(names)) {
+		same = same && (card == "" || card == names[role])
+		card = names[role]
+		parts = append(parts, role+": "+names[role])
+	}
+	if same && card == iface {
+		return "", ""
+	}
+	if !same {
+		card = ""
+	}
+	return card, strings.Join(parts, ", ")
+}
+
+// PerCore is LocalNames' per-core list, for templates.
+func (p *Platform) PerCore(iface string) string {
+	_, per := p.LocalNames(iface)
+	return per
 }
 
 // ResolveMgmt returns the LOCAL management interface name for role.

@@ -1938,6 +1938,7 @@ type scopesFormData struct {
 	// Workers backs the parent-interface <select> in every row — needs only
 	// the interface list, not the rest of Cluster.
 	Workers           []string
+	Trunks            map[string]trunkHint
 	Scopes            []scopeFormRow
 	ScopeNames        string // comma-joined, for the hidden __scope_names__ field
 	ScopeNamesForCopy []string
@@ -2015,6 +2016,7 @@ func buildScopesFormData(c config.Cluster, node NodeConfig) scopesFormData {
 	data := scopesFormData{
 		SourceNode:             node.Name,
 		Workers:                workers,
+		Trunks:                 trunkHints(c.Platform),
 		Scopes:                 rows,
 		ScopeNames:             strings.Join(names, ","),
 		ScopeNamesForCopy:      copyNames,

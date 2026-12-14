@@ -27,6 +27,7 @@ type wizardData struct {
 	// configured scopes, computed fresh on every render.
 	PreferredWorkerAutoLabel string
 	Workers                  []string
+	Trunks                   map[string]trunkHint
 	VLANID                   string
 	VLANIDOptions            []string
 	// Subnet is a dedicated "operator supplies the vlan and the subnet" entry
@@ -188,7 +189,7 @@ var wizardTmpl = template.Must(template.New("wizard").Funcs(template.FuncMap{
 <tr><td>name<br><small class="dim">unique scope ID (e.g. <code>rw-100</code> or <code>office</code>) — used in filenames, logs, and DNS/DHCP config</small></td><td><input name="name" value="{{.Name}}" required></td></tr>
 <tr><td>color<br><small class="dim">UI only — tells scopes apart at a glance, no effect on DHCP/DNS behavior</small></td><td><input type="color" name="color" value="{{if .Color}}{{.Color}}{{else}}` + scopeColorUnset + `{{end}}"></td></tr>
 <tr><td>parent interface<br><small class="dim">the trunk NIC this VLAN rides on (e.g. <code>ens19</code>) — must already exist on both workers</small></td><td><select name="parent">
-{{$cur := .Parent}}{{range .Workers}}<option value="{{.}}" {{if eq . $cur}}selected{{end}}>{{.}}</option>{{end}}
+{{$cur := .Parent}}{{range .Workers}}{{$t := index $.Trunks .}}<option value="{{.}}" title="{{$t.Title}}" {{if eq . $cur}}selected{{end}}>{{.}}{{$t.Suffix}}</option>{{end}}
 </select></td></tr>
 <tr><td>vlan_id<br><small class="dim">802.1Q VLAN tag — this scope's own sub-interface becomes e.g. <code>ens19.100</code>. Only IDs not already used by another scope are offered. Type to search. Choose "0 — untagged" to serve directly on the parent interface itself (e.g. the mgmt interface), with no VLAN sub-interface at all.</small></td><td><select name="vlan_id" class="js-combo">
 {{$curl := .VLANID}}{{range .VLANIDOptions}}<option value="{{.}}" {{if eq . $curl}}selected{{end}}>{{if eq . "0"}}0 — untagged (bind directly to parent){{else}}{{.}}{{end}}</option>{{end}}
@@ -447,6 +448,7 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 		}
 		if c.Platform != nil {
 			data.Workers = c.Platform.ServingInterfaces()
+			data.Trunks = trunkHints(c.Platform)
 		}
 		var rows []scopeFormRow
 		for name, sc := range c.Scopes {
