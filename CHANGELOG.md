@@ -1,5 +1,17 @@
 # dnshived Changelog
 
+## 0.9.8.11.1 — released
+
+**New**
+
+- `install.sh`: installs dnshived from a git clone in `/opt/dnshived` on Debian, Ubuntu and RHEL-family hosts, updates to newer releases, shows the code for the first login and uninstalls.
+
+**Fixed**
+
+- Debian package: removing or purging it left services running (web UI, keepalived, dnsmasq, the DHCP and DNS relays). Removal now stops every dnshived service.
+- Debian package: purge left the configuration and data behind. It now deletes them, including keys and leases. Encrypted backups in `/var/lib/dnshived/backups` and the service users stay.
+- Installation documentation: installing the release packages and uninstalling are described.
+
 ## 0.9.8.11 — released
 
 **Fixed**

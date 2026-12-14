@@ -1,7 +1,7 @@
 # Installation
 
-How to get a release, build it, and install it on your own hosts. Only
-the scripts listed in `tools/README.md` are part of this repository.
+How to get a release, build it, and install it on your own hosts, with
+`install.sh` or by hand. Helper scripts are listed in `tools/README.md`.
 
 ## Tested platforms
 
@@ -51,12 +51,58 @@ gotchas).
 - Check with `chronyc tracking` (`Leap status : Normal`) or
   `timedatectl` (`System clock synchronized: yes`).
 
+## Install with the script
+
+On Debian, Ubuntu or a RHEL-family host:
+
+```sh
+sudo apt install -y git      # or: sudo dnf install -y git
+sudo git clone https://github.com/andy-d-70/dnshived.git /opt/dnshived   # must be this path
+sudo /opt/dnshived/install.sh
+```
+
+The script installs what the build needs, downloads the Go toolchain the
+releases are built with (checked against its checksum, kept in
+`/var/cache/dnshived-build`), builds the package from the newest release,
+installs it and checks that the services run. It ends with `RUNNING`, or
+with an error that says why. On a new node it then shows the code for the
+first login; continue with "Configuration".
+
+It needs internet access to the package mirrors, github.com, go.dev and
+proxy.golang.org, directly or through an HTTP proxy (it asks on a first
+install; `--setup proxy` asks again).
+
+**Update:** run `sudo /opt/dnshived/install.sh` again. It lists newer
+releases and installs the one you pick, after writing a copy of
+configuration and data to `/var/backups/dnshived`. That copy holds the
+node's keys and is readable by root only. In a cluster, update one node at
+a time and wait until it is stable again. Without questions:
+`install.sh --non-interactive --version v<release>`.
+
+Every run is logged in `/var/log/dnshived-install.log`, without the login
+code. A failed update can be undone only by installing the earlier package
+again and, if needed, restoring the copy by hand.
+
+## Install a release package
+
+Each [release](https://github.com/andy-d-70/dnshived/releases) has a
+`.deb` and an `.rpm` attached; no build tools are needed. Download the
+one for your host, then:
+
+```sh
+sudo apt install ./dnshived_*.deb    # Debian
+sudo dnf install ./dnshived-*.rpm    # CentOS Stream / Rocky Linux
+```
+
+Continue with "Configuration". To build the packages yourself instead,
+follow the next three sections.
+
 ## Get the source
 
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.11   # latest release
+git checkout v0.9.8.11.1   # latest release
 ```
 
 `main` is ongoing development past the latest tag. Don't use `v0.9.8`
@@ -267,3 +313,55 @@ dnshived-status -v 1          # cluster health
 dnshived-status --watch       # live dashboard
 dnshived-top                  # interactive console (one address is enough)
 ```
+
+## Uninstall
+
+Installed with the script:
+
+```sh
+sudo /opt/dnshived/install.sh --uninstall           # asks before deleting anything
+sudo /opt/dnshived/install.sh --uninstall --purge   # deletes configuration, data and the clone
+```
+
+Encrypted backups in `/var/lib/dnshived/backups` stay in both cases.
+The commands below do the same by hand.
+
+On a core of a running cluster, uninstall one node at a time: its scopes
+move to the other cores once it stops. To put a new host in its place, see
+[RECOVERY.md](RECOVERY.md).
+
+Debian:
+
+```sh
+sudo apt remove dnshived    # stops every dnshived service, keeps configuration and data
+sudo apt purge dnshived     # also deletes configuration, data, keys, leases and logs
+```
+
+Purge keeps the encrypted backups in `/var/lib/dnshived/backups`, if
+there are any; delete them with `sudo rm -rf /var/lib/dnshived` once you
+no longer need them.
+
+In 0.9.8.11 and older, the `.deb` leaves services running and purge
+leaves the data behind. Upgrade to 0.9.8.11.1 or newer before removing
+it. If it is already removed, stop what is left with
+`sudo systemctl stop 'dnshived*.service'`, then install the newer
+package and purge it.
+
+CentOS Stream / Rocky Linux:
+
+```sh
+sudo dnf remove dnshived    # stops and disables every dnshived service, keeps configuration and data
+```
+
+RPM has no purge. To delete configuration, data (including backups),
+keys, leases and logs:
+
+```sh
+sudo rm -rf /etc/dnshived /var/log/dnshived /var/lib/dnshived /var/lib/dnshived-*
+```
+
+Both keep the service users, the dependencies (`dnsmasq`, `keepalived`,
+`nftables`) and the host settings you made yourself (see "Host network:
+trunk interfaces"). VLAN interfaces that were created stay until the
+next reboot.
+

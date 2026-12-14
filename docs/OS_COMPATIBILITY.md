@@ -69,6 +69,11 @@ systemctl restart dnshived
 A host with no `cluster.json` then starts in bootstrap mode: join code
 in the journal, LAN discovery broadcast on UDP 9445.
 
+Uninstalling: see "Uninstall" in [INSTALL.md](INSTALL.md). A source install
+is removed by hand: `systemctl stop 'dnshived*.service'`, then delete the units
+and their links under `/etc/systemd/system`, `/usr/local/bin/dnshived*` and the
+directories listed there, and run `systemctl daemon-reload`.
+
 ## CentOS Stream 9 / Rocky Linux 9
 
 Build on the host itself from a git checkout (`make rpm` packs the
