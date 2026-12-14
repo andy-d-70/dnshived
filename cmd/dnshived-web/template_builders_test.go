@@ -73,6 +73,18 @@ func TestDHCPOptionBuilderHTML_ContainsCatalog(t *testing.T) {
 	}
 }
 
+func TestEveryDHCPOptionHasHelp(t *testing.T) {
+	html := string(dhcpOptionBuilderHTML("tpl_body"))
+	for _, o := range dhcpOptionCatalog {
+		if o.Help == "" || o.Hint == "" {
+			t.Errorf("option %d has no help or example", o.Code)
+		}
+	}
+	if !strings.Contains(html, `id="tpl_body_help"`) {
+		t.Error("no place for the help text")
+	}
+}
+
 func TestHandleTemplateNew_DNSKindRendersWithoutCrashing(t *testing.T) {
 	store := &TemplateStore{}
 	cfg := &WebConfig{TemplatesFile: templatesTestPath(t)} // no Nodes configured
