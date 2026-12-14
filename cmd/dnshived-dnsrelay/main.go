@@ -795,7 +795,10 @@ func accessPermits(ip net.IP, ifName string) bool {
 // ------------------------- Cache stats file -------------------------
 
 // dnsRelayStatsPath is where statsFileLoop writes cacheStatsSnapshot.
-const dnsRelayStatsPath = "/var/lib/dnshived-dnsrelay/stats.json"
+// It is rebuilt all the time, so it stays in memory (/run).
+const dnsRelayStatsPath = "/run/dnshived-dnsrelay/stats.json"
+
+const dnsRelayStatsOldPath = "/var/lib/dnshived-dnsrelay/stats.json"
 
 // cacheStatsSnapshot is dnsRelayStatsPath's own on-disk shape.
 type cacheStatsSnapshot struct {
@@ -879,6 +882,7 @@ func writeStatsFile() {
 }
 
 func statsFileLoop(ctx context.Context, interval time.Duration) {
+	_ = os.Remove(dnsRelayStatsOldPath) // written by an older version; a stale one must not be read
 	writeStatsFile()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()

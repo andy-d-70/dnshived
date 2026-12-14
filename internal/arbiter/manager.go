@@ -318,7 +318,9 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	tok.Signature = tok.Sign(m.psk)
 	m.tokens[req.Scope] = tok
-	m.dirty = true
+	if !occupied || existing.Owner != tok.Owner || existing.Incarnation != tok.Incarnation {
+		m.dirty = true
+	}
 	m.mu.Unlock()
 
 	loglevel.Infof("[ARBITER:GRANT] token granted: scope=%s owner=%s", req.Scope, req.NodeID)
@@ -380,6 +382,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 		cp := req.Token
 		m.tokens[req.Token.Scope] = &cp
 		existing = &cp
+		m.dirty = true
 		loglevel.Infof("[ARBITER:REHEAL] accepted still-valid token with no prior memory: scope=%s owner=%s", req.Token.Scope, req.Token.Owner)
 	} else if existing.Owner != req.Token.Owner || existing.Incarnation != req.Token.Incarnation {
 		m.mu.Unlock()
@@ -392,7 +395,6 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	existing.Nonce = randomHex(16)
 	existing.Arbiter = m.nodeID
 	existing.Signature = existing.Sign(m.psk)
-	m.dirty = true
 	m.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")

@@ -24,11 +24,22 @@ import (
 )
 
 // dnsRelayStatsPath is what the DNS relay reports about itself.
-var dnsRelayStatsPath = "/var/lib/dnshived-dnsrelay/stats.json"
+var dnsRelayStatsPath = DNSRelayStatsPath
+
+// A relay process from before an upgrade still writes here.
+var dnsRelayStatsOldPath = "/var/lib/dnshived-dnsrelay/stats.json"
+
+// DNSRelayStatsFile is the statistics file of the running DNS relay.
+func DNSRelayStatsFile() string {
+	if _, err := os.Stat(dnsRelayStatsPath); errors.Is(err, fs.ErrNotExist) {
+		return dnsRelayStatsOldPath
+	}
+	return dnsRelayStatsPath
+}
 
 // dnsRelayUpstreams is the list the running DNS relay says it uses; nil when it does not say, as older ones do not.
 func dnsRelayUpstreams() []string {
-	b, err := os.ReadFile(dnsRelayStatsPath)
+	b, err := os.ReadFile(DNSRelayStatsFile())
 	if err != nil {
 		return nil
 	}
