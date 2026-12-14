@@ -76,8 +76,12 @@ func TestInstallNeedsInstall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := filepath.Abs(repoRoot)
-	if err != nil {
+	// a tree of its own, so that the case names stay true whatever version the repository is on
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "debian"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "debian", "changelog"), []byte("dnshived (0.9.8.11.1) unstable; urgency=medium\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	for _, tt := range []struct {
