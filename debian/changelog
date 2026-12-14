@@ -1,76 +1,14 @@
-dnshived (0.9.8.12~dev-32) unstable; urgency=medium
+dnshived (0.9.8.12) unstable; urgency=medium
 
-  * Development build: optional DNS rebinding protection.
+  * DHCP and DNS are served by dnshived itself; the packages no longer install
+    dnsmasq, and an upgraded cluster switches over by itself. Configuration can
+    move into the replicated database. Optional DNS rebinding protection, DHCP
+    and DNS statistics, vendor list, support file, lease time and foreign DHCP
+    server warning in the web UI. Fixes for DNS and DHCP standards conformance.
+    Removing or purging the Debian package now stops the services and deletes
+    the data; install.sh installs and updates from a git clone.
 
- -- Andreas Dunkl <andreas@dunkl.net>  Tue, 15 Dec 2026 00:30:00 +0000
-
-dnshived (0.9.8.12~dev-31) unstable; urgency=medium
-
-  * Development build: a new scope's VIP follows the management VIP's last
-    number unless a vip suffix is set.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:55:00 +0000
-
-dnshived (0.9.8.12~dev-30) unstable; urgency=medium
-
-  * Development build: help for each option in "add option".
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:45:00 +0000
-
-dnshived (0.9.8.12~dev-29) unstable; urgency=medium
-
-  * Development build: clearer text on the default DHCP options page.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:30:00 +0000
-
-dnshived (0.9.8.12~dev-28) unstable; urgency=medium
-
-  * Development build: vendor list, lease time field, DHCP option checks,
-    foreign DHCP server warning, fixes for "add option", manual probes and
-    node rename.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:00:00 +0000
-
-dnshived (0.9.8.12~dev-27) unstable; urgency=medium
-
-  * Development build: with own_servers on, the DHCP relay answers the scopes
-    itself again instead of forwarding to a stopped dnsmasq.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 22:00:00 +0000
-
-dnshived (0.9.8.12~dev-26) unstable; urgency=medium
-
-  * Development build: far fewer disk writes while idle.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 21:00:00 +0000
-
-dnshived (0.9.8.12~dev-25) unstable; urgency=medium
-
-  * Development build: a support file can be downloaded under Maintenance.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 20:00:00 +0000
-
-dnshived (0.9.8.12~dev-24) unstable; urgency=medium
-
-  * Development build: dnsmasq stops where there is no scope to serve; the
-    web interface shows the network card behind a trunk name.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 19:00:00 +0000
-
-dnshived (0.9.8.12~dev-23) unstable; urgency=medium
-
-  * Development build: dnsmasq is no longer installed, and an upgraded cluster
-    switches to its own DHCP and DNS servers by itself.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 18:00:00 +0000
-
-dnshived (0.9.8.11.1) unstable; urgency=medium
-
-  * Removing the package stops every service; purge deletes configuration
-    and data and keeps the encrypted backups.
-  * install.sh installs, updates and uninstalls from a git clone.
-
- -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 12:27:26 +0000
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 19:45:40 +0100
 
 dnshived (0.9.8.11) unstable; urgency=medium
 
