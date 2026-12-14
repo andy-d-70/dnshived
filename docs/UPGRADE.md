@@ -54,6 +54,12 @@ systemctl is-active dnshived-dhcp-relay dnshived-dnsrelay   # active
 
 To keep dnsmasq, switch `own_servers` off again. It then stays off.
 
+## Going back to 0.9.8.11
+
+Not tested on a running cluster. 0.9.8.11 reads the configuration written by
+0.9.8.12 and ignores the new settings. It serves with dnsmasq, so
+`dnsmasq-base` (`dnsmasq` on RHEL-family) must be installed.
+
 ## Which interface is "trunk1"?
 
 `trunk1` is the cluster's name for a worker interface. Each node maps it to

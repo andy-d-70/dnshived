@@ -1,10 +1,10 @@
 # dnshived Changelog
 
-## 0.9.8.12 — in development
+## 0.9.8.12 — released
 
 **Going back**
 
-- A node can be put back to 0.9.8.11: it still reads the configuration and ignores the settings it does not know.
+- 0.9.8.11 can still read the configuration this version writes, ignoring the settings it does not know. Putting a running cluster back to it has not been tested further than that.
 
 **Standards fixes**
 
