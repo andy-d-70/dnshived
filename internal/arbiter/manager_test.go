@@ -170,22 +170,59 @@ func TestLoadTokens_CorruptFileReturnsEmptyMap(t *testing.T) {
 	}
 }
 
-// TestLoadTokens_FiltersExpiredEntries confirms an already-expired
-// persisted token is never loaded back into memory.
-func TestLoadTokens_FiltersExpiredEntries(t *testing.T) {
+// The file is written only when a holder changes, so an old expiry time in it says nothing: the recorded holder
+// counts as valid for one more lifetime.
+func TestLoadTokens_RecordedHolderValidForOneLifetime(t *testing.T) {
 	dir := t.TempDir()
-	psk := []byte("test-psk")
-	expired := &Token{
-		Scope: "rw-100", Owner: "core-1", Incarnation: 1,
-		GrantedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(-time.Second),
-	}
-	expired.Signature = expired.Sign(psk)
-	if err := saveTokens(dir, map[string]*Token{"rw-100": expired}); err != nil {
+	old := &Token{Scope: "rw-100", Owner: "core-1", Incarnation: 1, ExpiresAt: time.Now().Add(-time.Hour)}
+	if err := saveTokens(dir, map[string]*Token{"rw-100": old}); err != nil {
 		t.Fatalf("saveTokens: %v", err)
 	}
-	got := loadTokens(dir)
-	if len(got) != 0 {
-		t.Errorf("loadTokens = %v, want empty — the only persisted entry was already expired", got)
+	got := loadTokens(dir)["rw-100"]
+	if got == nil || got.Expired() || got.ExpiresAt.After(time.Now().Add(tokenTTL)) {
+		t.Errorf("loaded = %+v, want the holder, valid for one lifetime", got)
+	}
+}
+
+// Renewals move only the expiry time and must not cause a disk write; a change of holder must.
+func TestOnlyHolderChangesArePersisted(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.ResumeGrants()
+	call := func(h http.HandlerFunc, body []byte) *Token {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		var resp struct {
+			Accepted bool   `json:"accepted"`
+			Token    *Token `json:"token"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil || !resp.Accepted {
+			t.Fatalf("not accepted: %d %s", w.Code, w.Body.String())
+		}
+		return resp.Token
+	}
+	written := func() bool {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		d := m.dirty
+		m.dirty = false
+		return d
+	}
+	tok := call(m.handleRequest, newSignedRequestBody(psk, "rw-100", "core-2"))
+	if !written() {
+		t.Error("a new grant was not marked for writing")
+	}
+	body, err := json.Marshal(map[string]any{"token": tok, "nonce": "renew-1", "timestamp": time.Now().Unix()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	call(m.handleRenew, body)
+	if written() {
+		t.Error("a renewal was marked for writing")
+	}
+	if m.ReleaseOwner("core-2"); !written() {
+		t.Error("a release was not marked for writing")
 	}
 }
 

@@ -1676,7 +1676,7 @@ const DNSRelayConfigPath = "/etc/dnshived/dnsrelay.json"
 
 // DNSRelayStatsPath matches dnshived-dnsrelay's own dnsRelayStatsPath
 // const (cmd/dnshived-dnsrelay/main.go).
-const DNSRelayStatsPath = "/var/lib/dnshived-dnsrelay/stats.json"
+const DNSRelayStatsPath = "/run/dnshived-dnsrelay/stats.json"
 
 // constructDNSRelayPlane renders dnsrelay.json and ensures the single
 // node-wide dnshived-dnsrelay instance is running.

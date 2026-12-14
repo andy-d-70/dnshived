@@ -16,7 +16,8 @@ func tokensPath(dataDir string) string {
 	return filepath.Join(dataDir, "arbiter-tokens.json")
 }
 
-// loadTokens reads the persisted grant map.
+// loadTokens reads the persisted grant map. The file is written only when a holder changes, so its expiry times are
+// old: every recorded holder counts as valid for one more lifetime.
 func loadTokens(dataDir string) map[string]*Token {
 	data, err := os.ReadFile(tokensPath(dataDir))
 	if err != nil {
@@ -30,9 +31,10 @@ func loadTokens(dataDir string) map[string]*Token {
 	now := time.Now()
 	tokens := make(map[string]*Token, len(loaded))
 	for scope, tok := range loaded {
-		if tok == nil || now.After(tok.ExpiresAt) {
+		if tok == nil {
 			continue
 		}
+		tok.ExpiresAt = now.Add(tokenTTL)
 		tokens[scope] = tok
 	}
 	return tokens

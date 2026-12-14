@@ -5,6 +5,7 @@
 **New**
 
 - Maintenance offers a support file: a .zip with the latest service logs and the state of every core, with passwords and keys removed and scope names, addresses and host names replaced by placeholders.
+- Far fewer disk writes while idle: scope grants and trust scores are written only when they change, and the DNS relay's statistics are kept in memory.
 - Where an interface is picked, the web interface shows the network card behind a name such as trunk1.
 - The packages no longer install dnsmasq. A new cluster serves DHCP and DNS itself (own_servers is on). An upgraded cluster switches own_servers on by itself: once every core runs this version, each copies the leases while dnsmasq still serves, then the setting is committed and dnsmasq stops. Switching it off again is remembered. A host without dnsmasq cannot join a cluster that still uses it, and cannot switch such a cluster back to it.
 - A cluster setting, own_servers, serves DHCP and DNS without dnsmasq. It can be switched on once every core is up to date and every scope can be answered by the own server, and off again; no daemon is restarted for it.

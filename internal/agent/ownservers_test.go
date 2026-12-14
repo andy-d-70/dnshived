@@ -125,3 +125,20 @@ func TestOwnServersWithNoScopeRetiresDnsmasq(t *testing.T) {
 		}
 	}
 }
+
+// A relay from before an upgrade writes the old statistics file; the new one is preferred as soon as it exists.
+func TestDNSRelayStatsFile(t *testing.T) {
+	cur, old := dnsRelayStatsPath, dnsRelayStatsOldPath
+	t.Cleanup(func() { dnsRelayStatsPath, dnsRelayStatsOldPath = cur, old })
+	dir := t.TempDir()
+	dnsRelayStatsPath, dnsRelayStatsOldPath = filepath.Join(dir, "new.json"), filepath.Join(dir, "old.json")
+	if got := DNSRelayStatsFile(); got != dnsRelayStatsOldPath {
+		t.Errorf("without the new file: %s", got)
+	}
+	if err := os.WriteFile(dnsRelayStatsPath, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := DNSRelayStatsFile(); got != dnsRelayStatsPath {
+		t.Errorf("with the new file: %s", got)
+	}
+}

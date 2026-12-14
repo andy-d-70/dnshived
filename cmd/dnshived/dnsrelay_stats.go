@@ -58,7 +58,7 @@ func readDNSRelayStats(path string) dnsRelayStatsResponse {
 // straight through via readDNSRelayStats.
 func dnsRelayStatsHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, readDNSRelayStats(agent.DNSRelayStatsPath))
+		writeJSON(w, http.StatusOK, readDNSRelayStats(agent.DNSRelayStatsFile()))
 	}
 }
 

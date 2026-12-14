@@ -86,7 +86,9 @@ func (s *Store) Observe(key string, healthyNow bool) int {
 	next := Next(prev, everObserved, healthyNow)
 	s.data[key] = next
 
-	if s.path != "" {
+	// Only the time differs on most observations; that is not worth a disk write.
+	changed := !everObserved || next.Score != prev.Score || next.WasHealthy != prev.WasHealthy
+	if s.path != "" && changed {
 		if err := save(s.path, s.cloneLocked()); err != nil {
 			loglevel.Warnf("[RELIABILITY:WARN] persist %s: %v", s.path, err)
 		}

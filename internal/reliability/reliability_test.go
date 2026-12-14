@@ -265,3 +265,25 @@ func TestStore_StopPersistingWritesNothingAfterwards(t *testing.T) {
 		t.Error("the scores must stay in memory")
 	}
 }
+
+func TestObserve_WritesOnlyWhenSomethingChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "r.json")
+	s := NewStore(path)
+	written := func() bool {
+		_, err := os.Stat(path)
+		if err == nil {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return err == nil
+	}
+	for i, step := range []struct{ healthy, write bool }{
+		{true, true}, {true, false}, {true, false}, {false, true}, {false, false}, {true, true},
+	} {
+		s.Observe("k", step.healthy)
+		if got := written(); got != step.write {
+			t.Errorf("step %d (healthy %v): written %v, want %v", i, step.healthy, got, step.write)
+		}
+	}
+}
