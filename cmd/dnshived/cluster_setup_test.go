@@ -903,3 +903,37 @@ func TestEnabledSwitches(t *testing.T) {
 		t.Errorf("enabledSwitches = %v, want [dns-store.enable]", got)
 	}
 }
+
+func TestBootstrapAdoptHandler_DnsmasqClusterNeedsDnsmasq(t *testing.T) {
+	withoutDnsmasq(t)
+	secrets, err := generateClusterSecrets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes := []clusterNode{{Addr: "192.0.2.22:9443", Role: config.RoleCore1, Self: true}, {Addr: "192.0.2.23:9443", Role: config.RoleCore2}}
+	cc, err := buildClusterConfig(secrets, nodes[1], nodes, mgmtSetup{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cc.OwnServers {
+		t.Fatal("a new cluster must serve without dnsmasq")
+	}
+	cc.OwnServers = false
+	raw, err := json.Marshal(cc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(bootstrapAdoptRequest{Code: "REAL-CODE", ClusterJSON: raw})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(t.TempDir(), "cluster.json")
+	rec := httptest.NewRecorder()
+	bootstrapAdoptHandler("REAL-CODE", cfgPath)(rec, httptest.NewRequest(http.MethodPost, "/api/v1/bootstrap/adopt", bytes.NewReader(body)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Error("cluster.json was written although the join was refused")
+	}
+}

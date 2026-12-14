@@ -2,9 +2,9 @@
 
 # dnshived
 
-**dnshived** is a deterministic high-availability control plane for dnsmasq.
+**dnshived** is a deterministic high-availability DNS and DHCP server.
 
-It coordinates multiple dnsmasq instances to provide highly available DNS
+It coordinates several nodes to provide highly available DNS
 and DHCP for small and medium-sized networks, while remaining simple enough
 to understand, operate, and recover under pressure.
 
@@ -28,8 +28,8 @@ dnshived is built so that this failure mode cannot happen: a node serves DHCP fo
 ## How it works
 
 Three fully symmetric nodes (core-1/core-2/core-3) — any single one can
-serve 100% of scopes. DHCP/DNS are relayed, not run per-scope: one
-shared dnsmasq pair per node, plus an active-active DNS relay. A
+serve 100% of scopes. DHCP is answered by a relay with a DHCP server of its own, DNS by an
+active-active DNS relay. A
 five-part pure-function predicate — quorum, ownership, lease, fencing,
 witness — decides whether a node may serve a scope, checked every
 reconciliation tick. Witness tokens require 2-of-3 agreement across
@@ -77,7 +77,7 @@ webhook, with quiet schedules and a log of every message sent.
 ```
 dnshived           controller daemon (unprivileged with helper)
 dnshived-helper    privileged helper (root, Unix socket)
-dnshived-dhcp-relay     DHCP relay (to one shared dnsmasq pair per node)
+dnshived-dhcp-relay     DHCP relay and DHCP server
 dnshived-dnsrelay  DNS relay (active-active, separate module)
 dnshived-probe     external DHCP/DNS validation host
 dnshived-web       operator web UI (TLS by default, + dnshived-web-helper)

@@ -4,14 +4,16 @@
 package main
 
 import (
-	"dnshived/internal/relayrender"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
 	"dnshived/internal/activation"
 	"dnshived/internal/config"
+	"dnshived/internal/relayrender"
 )
 
 // vrrpReuseGuard evaluates whether every configured core runs activation.VLANVRRPVersion; nil in tests that do not
@@ -94,11 +96,23 @@ func checkFeatureGates(live, next *config.Cluster) error {
 // ownServersGuard says whether every core can serve without dnsmasq; installed by main.
 var ownServersGuard func() activation.Result
 
+// dnsmasqInstalled says whether this host still has the dnsmasq program; the packages no longer bring it.
+var dnsmasqInstalled = func() bool {
+	_, err := os.Stat("/usr/sbin/dnsmasq")
+	return err == nil
+}
+
 // checkOwnServers allows switching dnsmasq off only when every core can do without it and the relays' own DHCP
 // server can answer every scope, and while it is off refuses a change that would leave a scope unanswered.
-// Switching back is never refused.
+// Switching back is refused only on a host without dnsmasq.
 func checkOwnServers(live, next *config.Cluster) error {
-	if next == nil || !next.OwnServers {
+	if next == nil {
+		return nil
+	}
+	if !next.OwnServers {
+		if live != nil && live.OwnServers && !dnsmasqInstalled() {
+			return errors.New("own_servers: cannot be switched off: this core has no dnsmasq; install it on every core first")
+		}
 		return nil
 	}
 	was := live != nil && live.OwnServers

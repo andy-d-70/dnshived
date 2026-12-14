@@ -80,7 +80,7 @@ Build on the host itself from a git checkout (`make rpm` packs the
 tree with `git archive`), then install:
 
 ```sh
-sudo dnf install -y nftables keepalived dnsmasq golang git rpm-build
+sudo dnf install -y nftables keepalived golang git rpm-build
 make rpm
 sudo dnf install -y ./rpmbuild/RPMS/*/dnshived-*.rpm
 ```
@@ -130,10 +130,11 @@ builds, so the install glob above always matches exactly one build.
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y nftables keepalived dnsmasq-base git
+sudo apt-get install -y nftables keepalived git
 ```
 
-`dnsmasq-base` 2.91 matches Debian's. On 24.04 install Go from
+dnsmasq is only needed for an upgraded cluster without `own_servers` (see
+[INSTALL.md](INSTALL.md)). On 24.04 install Go from
 [go.dev/dl](https://go.dev/dl/); on 26.04 `golang-go` (1.26) is enough.
 
 **AppArmor:** profiles are per binary and none exists for dnshived, so

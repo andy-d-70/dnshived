@@ -1,7 +1,7 @@
 # dnshived RPM spec for RHEL/CentOS/Rocky, mirroring debian/rules and the
 # .deb maintainer scripts. One package with every daemon; each starts in
-# bootstrap mode, so dnsmasq/keepalived/nftables are Recommends, not
-# Requires (a probe-only host needs none of them).
+# bootstrap mode, so keepalived/nftables are Recommends, not Requires (a
+# probe-only host needs neither); dnsmasq is only Suggested.
 #
 # Scriptlets use plain systemctl calls rather than the systemd RPM macros.
 #
@@ -36,7 +36,8 @@ URL:            https://github.com/andy-d-70/dnshived
 Source0:        %{name}-%{version}.tar.gz
 BuildRequires:  golang >= 1.24
 Requires:       systemd, shadow-utils, iproute
-Recommends:     dnsmasq, keepalived, nftables
+Recommends:     keepalived, nftables
+Suggests:       dnsmasq
 # /usr/local/bin is the frozen install path (docs/FREEZE.md Tier 1).
 %global _prefix /usr/local
 
@@ -51,9 +52,10 @@ scope is never served by two nodes at once. The same package installs
 on every node, including probe hosts — real role is set purely by
 which config file ends up written (/etc/dnshived/cluster.json for a
 core role, /etc/dnshived/probe.json for a probe), never by which
-binaries happen to be present. dnsmasq/keepalived/nftables are
-Recommends, not hard Requires, since a probe-only node never needs
-them.
+binaries happen to be present. keepalived/nftables are Recommends,
+not hard Requires, since a probe-only node never needs them. dnsmasq
+is only needed by an upgraded cluster that has not switched
+own_servers on.
 
 Includes the privileged helper (dnshived-helper), the standalone
 operator web UI (dnshived-web), the interactive console

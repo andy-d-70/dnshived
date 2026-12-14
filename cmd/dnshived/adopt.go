@@ -79,6 +79,10 @@ func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
 			http.Error(w, "cluster config failed validation: "+strings.Join(result.Errors, "; "), http.StatusBadRequest)
 			return
 		}
+		if !c.OwnServers && !dnsmasqInstalled() {
+			http.Error(w, "this cluster still uses dnsmasq and this host has none: install it here (package dnsmasq-base or dnsmasq), or switch own_servers on in the cluster first", http.StatusConflict)
+			return
+		}
 
 		if len(req.CoreTLSCertPEM) > 0 && len(req.CoreTLSKeyPEM) > 0 && c.TLSCert != "" && c.TLSKey != "" {
 			os.MkdirAll(filepath.Dir(c.TLSCert), 0o755)

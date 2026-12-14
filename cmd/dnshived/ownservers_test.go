@@ -34,11 +34,25 @@ func TestCheckOwnServers(t *testing.T) {
 		t.Fatalf("an unchanged setting is not checked again: %v", err)
 	}
 	if err := checkOwnServers(on, &config.Cluster{}); err != nil {
-		t.Fatalf("switching back is never refused: %v", err)
+		t.Fatalf("switching back is allowed where dnsmasq is installed: %v", err)
+	}
+	withoutDnsmasq(t)
+	if err := checkOwnServers(on, &config.Cluster{}); err == nil || !strings.Contains(err.Error(), "dnsmasq") {
+		t.Fatalf("switching back without dnsmasq must be refused: %v", err)
+	}
+	if err := checkOwnServers(&config.Cluster{}, &config.Cluster{}); err != nil {
+		t.Fatalf("a cluster that stays on dnsmasq is not checked: %v", err)
 	}
 	active = true
 	bad := &config.Cluster{OwnServers: true, ScopeDefaults: &config.ScopeDefaults{Upstream: []string{"resolver.example"}}}
 	if err := checkOwnServers(&config.Cluster{}, bad); err == nil {
 		t.Fatal("a server the relay cannot use must block the switch")
 	}
+}
+
+func withoutDnsmasq(t *testing.T) {
+	t.Helper()
+	old := dnsmasqInstalled
+	dnsmasqInstalled = func() bool { return false }
+	t.Cleanup(func() { dnsmasqInstalled = old })
 }

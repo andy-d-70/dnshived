@@ -5,12 +5,14 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestCheckRequiredBinaries_AllPresent(t *testing.T) {
-	r := checkRequiredBinaries(func(string) error { return nil })
+	r := checkRequiredBinaries(func(string) error { return nil }, true)
 	if !r.ok {
 		t.Fatalf("expected ok, got fail: %s", r.fail)
 	}
@@ -22,12 +24,52 @@ func TestCheckRequiredBinaries_SomeMissing(t *testing.T) {
 			return errors.New("not found")
 		}
 		return nil
-	})
+	}, false)
 	if r.ok {
 		t.Fatal("expected failure when a required binary is missing")
 	}
 	if !strings.Contains(r.fail, "keepalived") {
 		t.Fatalf("expected failure message to name the missing binary, got %q", r.fail)
+	}
+}
+
+func TestCheckRequiredBinaries_DnsmasqOnlyWhereUsed(t *testing.T) {
+	noDnsmasq := func(name string) error {
+		if name == "dnsmasq" {
+			return errors.New("not found")
+		}
+		return nil
+	}
+	if r := checkRequiredBinaries(noDnsmasq, false); !r.ok {
+		t.Fatalf("dnsmasq is not needed here: %s", r.fail)
+	}
+	if r := checkRequiredBinaries(noDnsmasq, true); r.ok {
+		t.Fatal("a cluster that still uses dnsmasq needs it")
+	}
+}
+
+func TestNeedsDnsmasq(t *testing.T) {
+	const base = `{"schema_version":2,"cluster_id":"c","node_id":"n","role":"core-1","control_addr":"192.0.2.1:9443","psk":"0123456789abcdef0123456789abcdef","scopes":{}`
+	for _, tt := range []struct {
+		name, config string
+		want         bool
+	}{
+		{"new host", "", false},
+		{"cluster without own_servers", base + `}`, true},
+		{"cluster with own_servers", base + `,"own_servers":true}`, false},
+		{"unreadable configuration", "{", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "cluster.json")
+			if tt.config != "" {
+				if err := os.WriteFile(path, []byte(tt.config), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := needsDnsmasq(path); got != tt.want {
+				t.Errorf("needsDnsmasq = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
