@@ -107,7 +107,7 @@ follow the next three sections.
 ```sh
 git clone https://github.com/andy-d-70/dnshived.git
 cd dnshived
-git checkout v0.9.8.11.1   # latest release
+git checkout v0.9.8.12   # latest release
 ```
 
 `main` is ongoing development past the latest tag. Don't use `v0.9.8`
@@ -347,7 +347,7 @@ there are any; delete them with `sudo rm -rf /var/lib/dnshived` once you
 no longer need them.
 
 In 0.9.8.11 and older, the `.deb` leaves services running and purge
-leaves the data behind. Upgrade to 0.9.8.11.1 or newer before removing
+leaves the data behind. Upgrade to 0.9.8.12 or newer before removing
 it. If it is already removed, stop what is left with
 `sudo systemctl stop 'dnshived*.service'`, then install the newer
 package and purge it.

@@ -72,7 +72,7 @@
 - Web login: a password check that ran while the users changed could keep the old password accepted for up to 12 hours, and so could a change that was applied but could not be saved. Such a result is no longer remembered. The login form now checks the password every time (the cache remains only for scripts that use HTTP Basic authentication), so resubmitting a wrong password counts toward the lockout each time, and the lockout applies to the right password too.
 - Web password change: wrong entries of the current password now count toward the login lockout.
 
-## 0.9.8.11.1 — released
+## 0.9.8.11.1 — not released on its own, part of 0.9.8.12
 
 **New**
 
