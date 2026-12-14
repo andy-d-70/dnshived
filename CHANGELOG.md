@@ -2,6 +2,12 @@
 
 ## 0.9.8.12 — in development
 
+**Standards fixes**
+
+- Names answered with a DNAME record by the resolver resolve again.
+- A CNAME record that points outside the cluster's own names is followed: the DNS relay looks up the target and answers with the addresses.
+- A CNAME to a missing name in an own zone is answered "no such name", and "no data" answers carry the zone's SOA record.
+
 **New**
 
 - A DHCP server outside the cluster that the relay hears is shown as a warning on the Overview, and the probe listens longer every few minutes so it also sees a server that answers late.

@@ -69,6 +69,9 @@ func additionalProblem(msg []byte) []byte {
 				return errorReply(msg, rcodeFormErr)
 			}
 			seen, version = true, msg[at+5]
+			if !wholeOptions(msg[at+10 : next]) {
+				return errorReply(msg, rcodeFormErr)
+			}
 		}
 		off = next
 	}
@@ -81,6 +84,18 @@ func additionalProblem(msg []byte) []byte {
 		return append(resp, 0, 0, typeOPT, ednsUDPSize>>8, ednsUDPSize&0xff, extendedBadVers, 0, 0, 0, 0, 0)
 	}
 	return nil
+}
+
+// wholeOptions reports whether the data of an OPT record is a list of complete options (RFC 6891 7).
+func wholeOptions(b []byte) bool {
+	for len(b) >= 4 {
+		n := 4 + int(binary.BigEndian.Uint16(b[2:]))
+		if n > len(b) {
+			return false
+		}
+		b = b[n:]
+	}
+	return len(b) == 0
 }
 
 // limitForwardedSize lowers the size a client's OPT record asks the resolver for to what may be sent back over UDP.

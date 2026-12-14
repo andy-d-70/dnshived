@@ -254,7 +254,7 @@ func TestFileTableAnswersLikeDnsmasq(t *testing.T) {
 			q := query(name, typ)
 			want := summary(ask(t, addr, q))
 			got := "forwarded"
-			if resp, status := table.Respond(q, make([]byte, 0, 4096), false); status == dnsanswer.Answered {
+			if resp, status := table.Respond(q, make([]byte, 0, 4096), false); status == dnsanswer.Answered || status == dnsanswer.Alias {
 				got = summary(resp)
 			}
 			total++

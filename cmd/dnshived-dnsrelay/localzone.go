@@ -105,9 +105,14 @@ func answerHere(query []byte, qname string, qtype uint16, held bool, served []ne
 	if zone == "" || qtype == 0 {
 		return resp, true
 	}
+	return appendSOA(resp, zone), true
+}
+
+// appendSOA adds zone's SOA as the authority of a negative answer (RFC 2308 3).
+func appendSOA(resp []byte, zone string) []byte {
 	owner, err := encodeName(zone)
 	if err != nil {
-		return resp, true
+		return resp
 	}
 	mname, _ := encodeName("localhost")
 	rname, _ := encodeName("nobody.invalid")
@@ -122,7 +127,7 @@ func answerHere(query []byte, qname string, qtype uint16, held bool, served []ne
 	resp = binary.BigEndian.AppendUint16(resp, uint16(len(rdata)))
 	resp = append(resp, rdata...)
 	binary.BigEndian.PutUint16(resp[8:10], 1)
-	return resp, true
+	return resp
 }
 
 const localhostPTR = "1.0.0.127.in-addr.arpa"
@@ -154,13 +159,19 @@ func localhostReply(query []byte, qname string, qtype uint16) ([]byte, bool) {
 	resp[2] = resp[2]&0x01 | 0x80 | 0x04
 	resp[3] = 0x80
 	clear(resp[6:12])
-	if rtype != 0 {
-		resp[7] = 1
-		resp = append(resp, 0xC0, 12)
-		resp = binary.BigEndian.AppendUint16(resp, rtype)
-		resp = append(resp, 0, 1, 0, 0, 0, 0)
-		resp = binary.BigEndian.AppendUint16(resp, uint16(len(rdata)))
-		resp = append(resp, rdata...)
+	if rtype == 0 {
+		zone := "localhost"
+		switch qname {
+		case localhostPTR, localhostPTR6:
+			zone = qname
+		}
+		return appendSOA(resp, zone), true
 	}
+	resp[7] = 1
+	resp = append(resp, 0xC0, 12)
+	resp = binary.BigEndian.AppendUint16(resp, rtype)
+	resp = append(resp, 0, 1, 0, 0, 0, 0)
+	resp = binary.BigEndian.AppendUint16(resp, uint16(len(rdata)))
+	resp = append(resp, rdata...)
 	return resp, true
 }
