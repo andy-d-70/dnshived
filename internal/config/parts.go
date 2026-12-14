@@ -103,6 +103,14 @@ func baseReplicated(c *Cluster) []byte {
 	return append(doc, extra...)
 }
 
+// withoutLaterFields drops the settings 0.9.8.11 does not know. It checks the base part against a hash of the fields
+// it knows, so a hash covering them would keep it from reading the files after going back.
+func withoutLaterFields(c *Cluster) *Cluster {
+	cp := *c
+	cp.OwnServers, cp.KeepDnsmasq, cp.DNSRebindProtection, cp.DNSRebindAllow = false, false, false, nil
+	return &cp
+}
+
 func scopeReplicated(sc ScopeConfig) []byte {
 	sc.NodeIP = ""
 	b, _ := json.Marshal(sc)
@@ -147,7 +155,7 @@ func (c *Cluster) Split() (Manifest, map[string][]byte, error) {
 		return Manifest{}, nil, fmt.Errorf("marshal base part: %w", err)
 	}
 	files[baseFileName] = stored
-	m.Parts = append(m.Parts, PartRef{Kind: PartBase, Hash: shortHash(baseReplicated(c)), Size: len(stored)})
+	m.Parts = append(m.Parts, PartRef{Kind: PartBase, Hash: shortHash(baseReplicated(withoutLaterFields(c))), Size: len(stored)})
 
 	names := make([]string, 0, len(c.Scopes))
 	for name := range c.Scopes {
@@ -287,7 +295,8 @@ func Assemble(m Manifest, read func(path string) ([]byte, error)) (*Cluster, err
 		c.ConfigRevision = m.Revision
 	}
 	for _, ref := range m.Parts {
-		if ref.Kind == PartBase && shortHash(baseReplicated(c)) != ref.Hash {
+		// The second form is what 0.9.8.12 development builds wrote.
+		if ref.Kind == PartBase && shortHash(baseReplicated(withoutLaterFields(c))) != ref.Hash && shortHash(baseReplicated(c)) != ref.Hash {
 			return nil, errors.New("base part does not match the manifest")
 		}
 	}
