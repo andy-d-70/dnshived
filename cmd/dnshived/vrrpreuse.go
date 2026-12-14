@@ -121,6 +121,11 @@ func checkOwnServers(live, next *config.Cluster) error {
 			return fmt.Errorf("own_servers: %s", versionBlockers(res))
 		}
 	}
+	if !was && ownServersLeasesGuard != nil {
+		if waiting := ownServersLeasesGuard(); len(waiting) > 0 {
+			return fmt.Errorf("own_servers: dnsmasq's leases are not copied yet on %s; try again in a minute", strings.Join(waiting, ", "))
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(next.Scopes)) {
 		if next.Scopes[name].DNSMasqDisabled {
 			continue

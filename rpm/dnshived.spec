@@ -54,8 +54,8 @@ which config file ends up written (/etc/dnshived/cluster.json for a
 core role, /etc/dnshived/probe.json for a probe), never by which
 binaries happen to be present. keepalived/nftables are Recommends,
 not hard Requires, since a probe-only node never needs them. dnsmasq
-is only needed by an upgraded cluster that has not switched
-own_servers on.
+is only needed until an upgraded cluster has switched to its own
+servers, or where own_servers is switched off.
 
 Includes the privileged helper (dnshived-helper), the standalone
 operator web UI (dnshived-web), the interactive console

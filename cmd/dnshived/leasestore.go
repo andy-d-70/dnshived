@@ -86,7 +86,7 @@ type leaseProposeAnswer struct {
 
 // leaseStoreEnabled: the own DHCP server keeps its leases there, so a cluster serving without dnsmasq needs it.
 func leaseStoreEnabled() bool {
-	if c := currentConfig.Load(); c != nil && c.OwnServers {
+	if c := currentConfig.Load(); leasePrepare.Load() || c != nil && c.OwnServers {
 		return true
 	}
 	_, err := os.Stat(leaseStoreEnableFile)
@@ -113,6 +113,7 @@ func leaseStoreStatus() map[string]any {
 		"leases":       l.store.View().CountOf(dhcpserver.RowLease),
 		"conflicts":    l.store.View().CountOf(dhcpserver.RowConflict),
 		"healthy":      l.healthy.Load(),
+		"ready":        leasesReady(),
 		"last_error":   errText,
 		"import":       l.importStatus(),
 	}

@@ -38,6 +38,9 @@ const DatabaseImportVersion = "0.9.8.12~dev-17"
 // OwnServersVersion is the version every core member must run before dnsmasq may be switched off.
 const OwnServersVersion = "0.9.8.12~dev-14"
 
+// OwnServersAutoVersion is the version every core member must run before a cluster switches dnsmasq off by itself.
+const OwnServersAutoVersion = "0.9.8.12~dev-23"
+
 // VLANVRRPVersion is the version every core member must run before a VRRP ID may be used on more than one VLAN
 // (older cores require it to be unique in the whole cluster and refuse such a configuration).
 const VLANVRRPVersion = "0.9.8.11~dev-55"
