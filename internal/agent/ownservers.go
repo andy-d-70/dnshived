@@ -47,10 +47,21 @@ var dnsmasqMissing = func() bool {
 	return errors.Is(err, fs.ErrNotExist)
 }
 
+// nothingServed: the relays are started only for a scope, so without one there is no relay to wait for and nothing
+// that asks dnsmasq.
+func (a *Agent) nothingServed() bool {
+	for _, sc := range a.allScopes() {
+		if !sc.DNSMasqDisabled {
+			return false
+		}
+	}
+	return true
+}
+
 // The central dnsmasq units stop only once the running relay that replaces each one has taken its work over, so that
 // switching own_servers on leaves no gap. A relay process from before an upgrade never qualifies.
 func (a *Agent) dnsmasqDNSUnneeded() bool {
-	if a.ownServers.Load() && dnsmasqMissing() {
+	if a.ownServers.Load() && (dnsmasqMissing() || a.nothingServed()) {
 		return true
 	}
 	if !a.ownServers.Load() || !a.unitActive("dnshived-dnsrelay.service") {
@@ -63,7 +74,7 @@ func (a *Agent) dnsmasqDNSUnneeded() bool {
 }
 
 func (a *Agent) dnsmasqDHCPUnneeded() bool {
-	if a.ownServers.Load() && dnsmasqMissing() {
+	if a.ownServers.Load() && (dnsmasqMissing() || a.nothingServed()) {
 		return true
 	}
 	if !a.ownServers.Load() || !a.dhcpAllOwn.Load() || !a.unitActive("dnshived-dhcp-relay.service") || a.relayGate == nil {

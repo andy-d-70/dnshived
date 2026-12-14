@@ -29,6 +29,7 @@ func TestAutoOwnServersStep(t *testing.T) {
 		name            string
 		cfg             *config.Cluster
 		old, follower   bool
+		noStore         bool
 		commitErr       error
 		prepare, commit bool
 		waits           string
@@ -38,6 +39,7 @@ func TestAutoOwnServersStep(t *testing.T) {
 		{name: "an old core", cfg: core(nil), old: true, waits: "core-2"},
 		{name: "switched off by the operator", cfg: core(func(c *config.Cluster) { c.KeepDnsmasq = true }), prepare: true},
 		{name: "another core leads", cfg: core(nil), follower: true, prepare: true},
+		{name: "no lease store", cfg: core(nil), noStore: true, prepare: true, waits: "not open"},
 		{name: "refused", cfg: core(nil), commitErr: errors.New("not copied"), prepare: true, commit: true, waits: "not copied"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -47,7 +49,9 @@ func TestAutoOwnServersStep(t *testing.T) {
 				versions: func() activation.Result {
 					return activation.Result{Active: !tt.old, Blocking: []activation.Blocker{{Name: "core-2", Reason: "older"}}}
 				},
-				leader: func() bool { return !tt.follower },
+				leader: func() (bool, string) {
+					return !tt.follower && !tt.noStore, map[bool]string{true: "not open"}[tt.noStore]
+				},
 				commit: func() error { committed = true; return tt.commitErr },
 				event:  func(string) { events++ },
 			}
