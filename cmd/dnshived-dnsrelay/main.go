@@ -2098,7 +2098,6 @@ func processUDPQuery(conn *net.UDPConn, packet []byte, client *net.UDPAddr, acl 
 
 	opts := readQuery(packet)
 	if resp, ok := answerHere(packet, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
-		resp = withOPT(resp, packet)
 		localAnsweredTotal.Add(1)
 		sendUDPReply(conn, client, forClient(resp, packet, opts, true, false))
 		return
@@ -2506,7 +2505,6 @@ func handleTCPConn(conn *net.TCPConn, ifIndex int, acl *resolvedACL) {
 
 		opts := readQuery(query)
 		if resp, ok := answerHere(query, forwardQNameLower, qtype, held, localReverse()); ok && !decision.rewritten {
-			resp = withOPT(resp, query)
 			localAnsweredTotal.Add(1)
 			writeTCPResponse(conn, forClient(resp, query, opts, false, false))
 			continue
