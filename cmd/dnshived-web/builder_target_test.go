@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"dnshived/internal/config"
 	"dnshived/internal/relayrender"
 )
 
@@ -57,5 +58,14 @@ func TestDHCPOptionCatalogGivesValidLines(t *testing.T) {
 		if err := relayrender.CheckDHCPOption("option:"+o.Name+","+value, "lan"); err != nil {
 			t.Errorf("option %d (%s): %v", o.Code, o.Name, err)
 		}
+	}
+}
+
+func TestDefaultOptionsNamesTheScopesNotReached(t *testing.T) {
+	d := buildDHCPConfigFormData(config.Cluster{Scopes: map[string]config.ScopeConfig{
+		"plain": {VLANID: 1}, "own": {VLANID: 2, DHCPOptions: []string{"42,192.0.2.1"}},
+	}}, NodeConfig{})
+	if got := d.OwnOptionScopes(); len(got) != 1 || got[0] != "own" {
+		t.Errorf("got %v", got)
 	}
 }

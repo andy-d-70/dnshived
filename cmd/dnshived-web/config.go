@@ -1834,6 +1834,17 @@ type dhcpConfigFormData struct {
 	Pending bool
 }
 
+// OwnOptionScopes names the scopes the default options do not reach.
+func (d dhcpConfigFormData) OwnOptionScopes() []string {
+	var out []string
+	for _, s := range d.Scopes {
+		if !s.UsesDefault {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
 func buildDHCPConfigFormData(c config.Cluster, node NodeConfig) dhcpConfigFormData {
 	data := dhcpConfigFormData{
 		SourceNode:             node.Name,

@@ -1,3 +1,9 @@
+dnshived (0.9.8.12~dev-29) unstable; urgency=medium
+
+  * Development build: clearer text on the default DHCP options page.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Mon, 14 Dec 2026 23:30:00 +0000
+
 dnshived (0.9.8.12~dev-28) unstable; urgency=medium
 
   * Development build: vendor list, lease time field, DHCP option checks,
