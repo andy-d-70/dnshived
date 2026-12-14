@@ -2,6 +2,10 @@
 
 ## 0.9.8.12 — in development
 
+**Going back**
+
+- A node can be put back to 0.9.8.11: it still reads the configuration and ignores the settings it does not know.
+
 **Standards fixes**
 
 - Names answered with a DNAME record by the resolver resolve again.
