@@ -821,6 +821,9 @@ type Cluster struct {
 	// relay answers and forwards itself.
 	OwnServers bool `json:"own_servers,omitempty"`
 
+	// KeepDnsmasq: an operator switched own_servers off again, so it is not switched on automatically.
+	KeepDnsmasq bool `json:"keep_dnsmasq,omitempty"`
+
 	// AccessAlwaysFrom is set by the agent when it renders a relay config from a partial cluster copy: it replaces
 	// the list AccessAlways would derive. It is never stored.
 	AccessAlwaysFrom []string `json:"-"`
@@ -1054,8 +1057,9 @@ type documentV2Extra struct {
 	// ReachTargets is left out while there are none, so a cluster without a list keeps its hash.
 	ReachTargets []string `json:"reach_targets,omitempty"`
 
-	// OwnServers is left out while off.
-	OwnServers bool `json:"own_servers,omitempty"`
+	// OwnServers and KeepDnsmasq are left out while off.
+	OwnServers  bool `json:"own_servers,omitempty"`
+	KeepDnsmasq bool `json:"keep_dnsmasq,omitempty"`
 }
 
 // ConfigDocumentHash returns a stable, truncated SHA-256 digest over every

@@ -1681,6 +1681,7 @@ func main() {
 	importer.routes(mux, authMw)
 	go importer.loop(context.Background())
 	startLeaseStore(mux, ag, observer, trustedHostsWithFallback)
+	startAutoOwnServers(context.Background(), *cfgPath, ag, observer, engine, authMw, func(msg string) { events.Add("WARNING", "OWNSERVERS", msg) })
 	startAuditStore(mux, auditLogger, observer, trustedHostsWithFallback)
 	checker.routes(mux, authMw.RequireAdmin)
 
@@ -2436,6 +2437,9 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 	}
 	c.SanityCheckDisabled = u.SanityCheckDisabled
 	if u.OwnServers != nil {
+		if c.OwnServers != *u.OwnServers {
+			c.KeepDnsmasq = !*u.OwnServers
+		}
 		c.OwnServers = *u.OwnServers
 	}
 	c.BackupEnabled = u.BackupEnabled

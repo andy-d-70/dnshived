@@ -34,10 +34,10 @@ gotchas).
   behind when upgrading.
 - dnsmasq is not needed: dnshived answers DHCP and DNS itself (cluster
   setting `own_servers`, on in a new cluster). A cluster upgraded from
-  0.9.8.11 or older keeps its dnsmasq until `own_servers` is switched on;
-  such a cluster needs `dnsmasq-base` (`dnsmasq` on RHEL-family) on every
-  core, including one that joins it, and on a host where you switch
-  `own_servers` off again. Use `dnsmasq-base`, not `dnsmasq`: the full
+  0.9.8.11 or older switches it on by itself once every core is upgraded
+  and has copied the leases; dnsmasq stops then. If you switch
+  `own_servers` off again it stays off, and every core (also one that
+  joins) needs `dnsmasq-base` (`dnsmasq` on RHEL-family). Use `dnsmasq-base`, not `dnsmasq`: the full
   package enables its own `dnsmasq.service`, which takes port 53.
 - Dependencies are only pulled in by `apt install ../dnshived*.deb` or
   `dnf install`. A plain `dpkg -i`/`rpm -i` skips them;

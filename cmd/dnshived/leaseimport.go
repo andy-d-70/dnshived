@@ -5,6 +5,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -66,11 +68,16 @@ func (l *leaseRuntime) importLoop(ctx context.Context) {
 // importPass runs when the lease file changed, and at least every ten minutes so that leases that expired or
 // rows the cluster changed are looked at again.
 func (l *leaseRuntime) importPass(cfg *config.Cluster, path string, now time.Time) {
+	im := &l.imp
 	st, err := os.Stat(path)
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
+		im.report(now, leasesvc.ImportStats{}, "") // no dnsmasq has handed out a lease here
 		return
 	}
-	im := &l.imp
+	if err != nil {
+		im.report(now, leasesvc.ImportStats{}, err.Error())
+		return
+	}
 	// Without dnsmasq the file only changes when it was written last; looking again at a stale one would bring
 	// released leases back.
 	if st.ModTime().Equal(im.mtime) && st.Size() == im.size && (cfg.OwnServers || now.Sub(im.full) < leaseImportForced) {
