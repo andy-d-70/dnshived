@@ -95,6 +95,7 @@ rm -rf %{buildroot}
 install -D -m 0644 debian/dnshived.tmpfiles %{buildroot}%{_tmpfilesdir}/dnshived.conf
 install -D -m 0644 packaging/sysctl/90-dnshived-neigh.conf %{buildroot}%{_sysctldir}/90-dnshived-neigh.conf
 install -D -m 0644 packaging/selinux/dnshived.cil %{buildroot}/usr/share/selinux/packages/dnshived.cil
+install -D -m 0644 CHANGELOG.md %{buildroot}%{_datadir}/doc/dnshived/CHANGELOG.md
 install -d %{buildroot}%{_prefix}/bin
 for b in %{core_binaries} %{probe_binaries} dnshived-dnsrelay; do
     install -m 0755 builds/$b %{buildroot}%{_prefix}/bin/$b
@@ -337,6 +338,7 @@ exit 0
 %config(noreplace) %{_sysconfdir}/dnshived/cluster.json.example
 %config(noreplace) %{_sysconfdir}/dnshived/dnsrelay.json.example
 %doc README.md docs/INSTALL.md docs/OS_COMPATIBILITY.md
+%{_datadir}/doc/dnshived/CHANGELOG.md
 %{_unitdir}/dnshived.service
 %{_unitdir}/dnshived-helper.service
 %{_unitdir}/dnshived-web.service

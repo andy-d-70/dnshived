@@ -24,7 +24,7 @@ import (
 // Reservations and leases are selected by address: it is unique within a scope.
 
 type reservationRow struct {
-	Hostname, IP, MAC, ClientID, Names, Lease, ID string
+	Hostname, IP, MAC, ClientID, Names, Lease, ID, Description string
 }
 
 func reservationRows(reservations []config.Reservation) []reservationRow {
@@ -35,7 +35,7 @@ func reservationRows(reservations []config.Reservation) []reservationRow {
 			lease = "scope"
 		}
 		rows = append(rows, reservationRow{Hostname: r.Hostname, IP: r.IP, MAC: r.MAC, ClientID: r.ClientID,
-			Names: strings.Join(r.Names, ", "), Lease: lease, ID: r.ID})
+			Names: strings.Join(r.Names, ", "), Lease: lease, ID: r.ID, Description: r.Description})
 	}
 	return rows
 }
@@ -57,6 +57,7 @@ func (d scopeDetailData) DynamicLeases() []leaseRow {
 const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with .ReservationRows}}
 <h2>Static reservations ({{len .}})</h2>
 <div class="listbar">
+<a class="lbtn" href="/scopes/{{$scope}}/import">Import&hellip;</a><a class="lbtn" href="/scopes/{{$scope}}/reservations/export" title="all reservations of this scope as CSV, in the layout the import reads">Export CSV</a>
 <input type="search" data-list-q="res-{{$scope}}" placeholder="Filter: name, IP, MAC…" aria-label="Filter reservations">
 <span class="grow"></span>
 <form class="selform" data-sel="res-{{$scope}}" method="post" action="/scopes/{{$scope}}/reservations/bulk" hidden>
@@ -72,9 +73,9 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 <colgroup><col class="sel-col"><col style="width:16%"><col style="width:12%"><col style="width:15%"><col style="width:18%"><col style="width:15%"><col style="width:8%"><col style="width:13%"><col style="width:3.5rem"></colgroup>
 <thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="res-{{$scope}}" aria-label="Select the shown reservations"></th><th data-col="name">Hostname</th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="cid">Client ID</th><th data-col="names">Extra names</th><th data-col="lease">Lease</th><th data-col="id">ID</th><th></th></tr></thead>
 <tbody data-list="res-{{$scope}}" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="reservations">
-{{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-lease="{{.Lease}}" data-id="{{.ID}}">
+{{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-lease="{{.Lease}}" data-id="{{.ID}}" data-descr="{{.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="res-{{$scope}}" value="{{.IP}}" aria-label="Select {{.IP}}"></td>
-<td title="{{.Hostname}}">{{or .Hostname "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
+<td title="{{.Hostname}}{{if .Description}} — {{.Description}}{{end}}">{{or .Hostname "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
 <td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.IP}}">&#9776;</summary><div class="row-menu-list" role="menu">
 <form method="post" action="/scopes/{{$scope}}/reservations/change-mac" onsubmit="var m=prompt('New MAC address for {{.IP}} (the reservation keeps its identity, address and names; staged as a pending change):','');if(!m)return false;this.new_mac.value=m;return true"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="new_mac"><button type="submit" role="menuitem">Change MAC…</button></form>
 <form method="post" action="/scopes/{{$scope}}/reservations/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="ping"><button type="submit" role="menuitem">Ping</button></form>
@@ -82,7 +83,7 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 </div></details></td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-res-{{$scope}}">[]</script>
-{{else}}<h2>Static reservations (0)</h2><p class="dim">(no static reservations for this scope)</p>{{end}}
+{{else}}<h2>Static reservations (0)</h2><p><a class="lbtn" href="/scopes/{{$scope}}/import">Import&hellip;</a></p><p class="dim">(no static reservations for this scope)</p>{{end}}
 {{$target := .TargetNode}}{{with .DynamicLeases}}
 <h2>Dynamic leases ({{len .}})</h2>
 <div class="listbar">
@@ -437,9 +438,9 @@ func handleReservationsBulk(ref *configRef) http.HandlerFunc {
 		case "export":
 			rows := make([][]string, len(picked))
 			for i, p := range reservationRows(picked) {
-				rows[i] = []string{p.IP, p.Hostname, p.MAC, p.ClientID, p.Names, p.Lease, p.ID}
+				rows[i] = []string{p.IP, p.Hostname, p.MAC, p.ClientID, p.Names, p.Lease, p.ID, p.Description}
 			}
-			writeCSV(w, scope+"-reservations", []string{"ip", "hostname", "mac", "client_id", "names", "lease_time", "id"}, rows)
+			writeCSV(w, scope+"-reservations", []string{"ip", "hostname", "mac", "client_id", "names", "lease_time", "id", "description"}, rows)
 		case "ping":
 			target := findScopeTargetNode(fetchAllStatus(cfg, nodes), scope)
 			if target == nil {

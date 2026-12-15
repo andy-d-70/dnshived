@@ -47,6 +47,10 @@ type updateChecker struct {
 	checkedAt time.Time
 	triedAt   time.Time
 	kick      chan struct{}
+
+	listURL, branchesURL, rawBase string
+	releases                      []relInfo
+	builds                        []buildInfo
 }
 
 func newUpdateChecker() *updateChecker {
@@ -57,6 +61,8 @@ func newUpdateChecker() *updateChecker {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		kick: make(chan struct{}, 1),
+
+		listURL: updateListURL, branchesURL: updateBranchesURL, rawBase: updateRawBase,
 	}
 }
 
@@ -133,6 +139,18 @@ func (u *updateChecker) check(ctx context.Context, now time.Time) {
 		return
 	}
 	u.latest, u.url, u.ok, u.checkedAt = latest, link, true, now
+	u.mu.Unlock()
+	rels, builds, xerr := u.fetchExtras(ctx)
+	u.mu.Lock()
+	if xerr != nil {
+		log.Printf("[UPDATE] %v", xerr)
+	}
+	if rels != nil {
+		u.releases = rels
+	}
+	if xerr == nil {
+		u.builds = builds
+	}
 }
 
 // run checks once a day while the setting is on. It wakes every minute, which
@@ -149,7 +167,7 @@ func (u *updateChecker) run(ref *configRef) {
 			continue
 		}
 		if now := time.Now(); u.due(now) {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			u.check(ctx, now)
 			cancel()
 		}

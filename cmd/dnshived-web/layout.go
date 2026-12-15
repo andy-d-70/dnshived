@@ -246,7 +246,7 @@ const navHTML = `<script>document.documentElement.classList.add('js')</script>
 <a href="/pending" class="nav-item nav-pending-btn" title="{{t "nav.pending.title"}}" data-match="/pending"><span class="nav-name">{{t "nav.pending"}}<span id="pending-marker" title="{{t "nav.pending.marker"}}" style="visibility:hidden;margin-left:.3rem">&#9679;</span></span></a>
 <button type="button" id="theme_switcher" class="nav-theme-select" onclick="dnshivedCycleTheme()" title="{{t "theme.scheme"}} — {{t "theme.cycle"}}">{{t "theme.button"}}</button>
 <details class="user-menu" id="user-menu"><summary class="nav-theme-select" title="{{t "account.title"}}"><span id="user-name">{{t "account.label"}}</span><span aria-hidden="true">&#9662;</span></summary>
-<div class="user-menu-list"><a href="/password">{{t "account.password"}}</a><form method="post" action="/logout"><button type="submit" title="{{t "account.logout.title"}}">{{t "account.logout"}}</button></form>{{range languages}}{{if ne .Code lang}}<a href="/language?lang={{.Code}}">{{.Name}}</a>{{end}}{{end}}</div></details>
+<div class="user-menu-list"><a href="/whatsnew">{{t "account.whatsnew"}}</a><a href="/password">{{t "account.password"}}</a><form method="post" action="/logout"><button type="submit" title="{{t "account.logout.title"}}">{{t "account.logout"}}</button></form>{{range languages}}{{if ne .Code lang}}<a href="/language?lang={{.Code}}">{{.Name}}</a>{{end}}{{end}}</div></details>
 </div>
 <script>
 document.addEventListener('click',function(e){var m=document.getElementById('user-menu');if(m&&m.open&&!m.contains(e.target)){m.removeAttribute('open')}});

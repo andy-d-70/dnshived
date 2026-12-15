@@ -232,7 +232,7 @@ const footerHTML = `
 </footer>
 <dialog id="upd-dialog" class="upd-dialog">
   <p id="upd-text"></p>
-  <p class="upd-actions"><a id="upd-link" target="_blank" rel="noopener noreferrer" hidden>Release notes</a><button type="button" id="upd-act"></button><button type="button" id="upd-close">Close</button></p>
+  <p class="upd-actions"><a id="upd-link" target="_blank" rel="noopener noreferrer" hidden>Release notes</a><a id="upd-more" href="/whatsnew">What's new</a><button type="button" id="upd-act"></button><button type="button" id="upd-close">Close</button></p>
   <p class="dim" id="upd-msg"></p>
 </dialog>
 <script>

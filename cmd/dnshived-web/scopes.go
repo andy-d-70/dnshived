@@ -1176,7 +1176,7 @@ func reservationExists(sc config.ScopeConfig, mac string) bool {
 func keepReservationFields(stored []config.Reservation, res config.Reservation) config.Reservation {
 	for _, old := range stored {
 		if strings.EqualFold(old.MAC, res.MAC) {
-			res.ClientID, res.Names, res.ID, res.LeaseTime = old.ClientID, old.Names, old.ID, old.LeaseTime
+			res.ClientID, res.Names, res.ID, res.LeaseTime, res.Description = old.ClientID, old.Names, old.ID, old.LeaseTime, old.Description
 		}
 	}
 	return res
@@ -1271,6 +1271,9 @@ func promoteLeaseFormHandler(ref *configRef) http.HandlerFunc {
 		}
 		if _, set := r.Form["client_id"]; set {
 			res.ClientID = strings.ToLower(strings.TrimSpace(r.FormValue("client_id")))
+		}
+		if _, set := r.Form["description"]; set {
+			res.Description = cleanDescription(r.FormValue("description"))
 		}
 		if _, set := r.Form["names"]; set {
 			res.Names = nil

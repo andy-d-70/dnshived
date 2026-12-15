@@ -32,6 +32,7 @@
   "theme.dark": "Dark",
   "account.label": "Account",
   "account.title": "your account",
+  "account.whatsnew": "What's new",
   "account.password": "Change password",
   "account.logout": "Log out",
   "account.logout.title": "end this web-UI session",

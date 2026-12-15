@@ -201,9 +201,32 @@ extra names), Remove reservation…, Release, Block and Simulate.
   reservation holds. A client keeps its current lease until it renews.
 - **Reservations** carry the MAC, the address and the host name, optionally a
   DHCP client identifier (option 61, for clients that ask by identifier rather
-  than by MAC) and up to eight extra DNS names. Extra names are served as A
+  than by MAC) and up to eight extra DNS names and a description (a note of up to 200
+  characters, shown as a tooltip, with no effect on DHCP or DNS). Extra names are served as A
   records for the reserved address; one may not repeat the host name, another
   extra name or another reservation's host name.
+- **Import…** (above the reservation list) takes pasted lines, a CSV file or a
+  pfSense/OPNsense `config.xml`. Lines hold an IP address, a MAC address and a
+  host name in any order, separated by blanks, tabs, commas or semicolons; a
+  first line of column names (`ip`, `mac`, `hostname`, `client_id`, `names`,
+  `lease_time`) is used when present. From a `config.xml` only the DHCP static
+  mappings are read (you pick the interface when there are several) and nothing
+  else is kept. After choosing the scope you see each line checked: refused
+  (bad address, outside the network, gateway, network, broadcast or the scope's
+  own address, listed twice, held by another reservation), noted (inside the
+  dynamic range, the MAC reserved in another scope, a name that is taken or not
+  valid, which is then left out) or already reserved (ticked only on purpose,
+  to replace). The ticked lines become one pending change; nothing changes
+  before you commit it. **Export CSV** writes the scope's reservations in the
+  same layout.
+- **What's new** (account menu, or the update window in the footer) shows the
+  changes shipped with the installed version from
+  `/usr/share/doc/dnshived/CHANGELOG.md`. With the update check on (footer,
+  off by default) it also lists newer releases and development builds taken
+  from the project's branches, marked as not released. Once a day the page's
+  host asks GitHub for the release list, the branch list and each branch's
+  `CHANGELOG.md`; nothing is downloaded or installed and no cluster or user
+  data is sent.
 - **Check now and Check shown** ask the node that serves a scope which of the
   listed addresses answer ARP: it reads its neighbor table for the scope's VLAN
   and sends one UDP datagram to port 9 from its own VLAN address to make the

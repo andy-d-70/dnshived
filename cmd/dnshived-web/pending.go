@@ -440,6 +440,9 @@ func reservationText(r config.Reservation) string {
 	if r.ClientID != "" {
 		parts = append(parts, "client id "+r.ClientID)
 	}
+	if r.Description != "" {
+		parts = append(parts, "note "+r.Description)
+	}
 	return strings.Join(parts, ", ")
 }
 

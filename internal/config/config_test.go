@@ -2159,3 +2159,25 @@ func TestReservations_LeaseTime(t *testing.T) {
 		}
 	}
 }
+
+func TestReservationDescription(t *testing.T) {
+	mk := func(d string) []Reservation {
+		return []Reservation{{MAC: "02:00:5e:00:00:01", IP: "10.20.30.10", Description: d}}
+	}
+	for _, d := range []string{"", "Front desk printer", strings.Repeat("ä", MaxReservationDescription)} {
+		if err := validateReservations(mk(d), "scope"); err != nil {
+			t.Errorf("%q: %v", d, err)
+		}
+	}
+	for _, d := range []string{strings.Repeat("x", MaxReservationDescription+1), "a\nb", "a\x00b"} {
+		if err := validateReservations(mk(d), "scope"); err == nil {
+			t.Errorf("%q accepted", d)
+		}
+	}
+	var old struct {
+		Reservations []struct{ MAC, IP string } `json:"reservations"`
+	}
+	if err := json.Unmarshal([]byte(`{"reservations":[{"mac":"a","ip":"b","description":"x"}]}`), &old); err != nil {
+		t.Fatalf("a reader without the field must still parse: %v", err)
+	}
+}

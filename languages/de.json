@@ -32,6 +32,7 @@
   "theme.dark": "Dunkel",
   "account.label": "Konto",
   "account.title": "dein Konto",
+  "account.whatsnew": "Was ist neu",
   "account.password": "Passwort ändern",
   "account.logout": "Abmelden",
   "account.logout.title": "diese Sitzung der Weboberfläche beenden",

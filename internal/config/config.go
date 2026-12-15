@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"dnshived/internal/access"
 	"dnshived/internal/reachtargets"
@@ -332,6 +334,8 @@ type Reservation struct {
 	ID string `json:"id,omitempty"`
 	// LeaseTime overrides the scope's lease time for this client, in dnsmasq syntax or "infinite".
 	LeaseTime string `json:"lease_time,omitempty"`
+	// Description is a free note about the client (owner, place, purpose); it has no effect on DHCP or DNS.
+	Description string `json:"description,omitempty"`
 }
 
 var reservationIDRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
@@ -355,6 +359,9 @@ func ReservationKey(r Reservation) string {
 
 // MaxReservationNames bounds the extra names of one reservation.
 const MaxReservationNames = 8
+
+// MaxReservationDescription bounds a reservation description in characters.
+const MaxReservationDescription = 200
 
 // DNSNames lists every name that resolves to the reservation's address.
 func (r Reservation) DNSNames() []string {
@@ -733,6 +740,9 @@ func validateReservations(reservations []Reservation, errPrefix string) error {
 		}
 		if res.LeaseTime != "" && res.LeaseTime != "infinite" && !dhcpLeaseTimePattern.MatchString(res.LeaseTime) {
 			return fmt.Errorf("%s: reservations[%d]: lease_time %q is not a valid duration (a number optionally suffixed with s/m/h/d, or \"infinite\")", errPrefix, i, res.LeaseTime)
+		}
+		if utf8.RuneCountInString(res.Description) > MaxReservationDescription || strings.ContainsFunc(res.Description, unicode.IsControl) {
+			return fmt.Errorf("%s: reservations[%d]: description must be at most %d characters without control characters", errPrefix, i, MaxReservationDescription)
 		}
 		if res.ID != "" && !reservationIDRe.MatchString(res.ID) {
 			return fmt.Errorf("%s: reservations[%d]: id %q must be 1 to 40 lowercase letters, digits or hyphens", errPrefix, i, res.ID)

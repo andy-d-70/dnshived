@@ -30,6 +30,7 @@ type hostRow struct {
 	Name      string
 	ClientID  string
 	Names     string
+	Descr     string
 	ResName   string
 	Icon      string
 	IconTitle string
@@ -175,7 +176,7 @@ func buildHostRows(scope string, sc config.ScopeConfig, leases []dnsmasqLease, n
 		if name == "" {
 			name = res.Hostname
 		}
-		row := hostRow{Scope: scope, MAC: mac, IP: l.IP, Name: name, ClientID: res.ClientID, Names: strings.Join(res.Names, ", "), ResName: res.Hostname, Reserved: isRes, Seen: true,
+		row := hostRow{Scope: scope, MAC: mac, IP: l.IP, Name: name, ClientID: res.ClientID, Names: strings.Join(res.Names, ", "), Descr: res.Description, ResName: res.Hostname, Reserved: isRes, Seen: true,
 			TTL: hostTTL(now, l.Expiry, l.NeverExpires), Renewed: hostRenewed(now, l.Expiry, l.NeverExpires, dur), Private: privateMAC(mac), ttlSec: hostTTLSeconds(now, l.Expiry, l.NeverExpires)}
 		row.Icon, row.IconTitle = hostIcon(name)
 		row.Icon, row.IconTitle = ouiFallback(row.Icon, row.IconTitle, mac)
@@ -188,7 +189,7 @@ func buildHostRows(scope string, sc config.ScopeConfig, leases []dnsmasqLease, n
 		if seen[mac] {
 			continue
 		}
-		row := hostRow{Scope: scope, MAC: mac, IP: r.IP, Name: r.Hostname, ClientID: r.ClientID, Names: strings.Join(r.Names, ", "), ResName: r.Hostname, Reserved: true, TTL: "—", Renewed: "—", Private: privateMAC(mac), ttlSec: math.MaxInt64}
+		row := hostRow{Scope: scope, MAC: mac, IP: r.IP, Name: r.Hostname, ClientID: r.ClientID, Names: strings.Join(r.Names, ", "), Descr: r.Description, ResName: r.Hostname, Reserved: true, TTL: "—", Renewed: "—", Private: privateMAC(mac), ttlSec: math.MaxInt64}
 		row.Icon, row.IconTitle = hostIcon(r.Hostname)
 		row.Icon, row.IconTitle = ouiFallback(row.Icon, row.IconTitle, mac)
 		row.addr, _ = netip.ParseAddr(r.IP)
@@ -575,7 +576,7 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
   <button type="button" role="menuitem" data-check title="Ask the serving node whether this address answers ARP right now">Check now</button>
   {{if and (not .Reserved) (not .Unknown)}}<button type="button" role="menuitem" data-res data-mode="static" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.Name}}" title="Open the reservation editor with this lease: address, name, client ID and extra names">Make static…</button>
   <form method="post" action="/scopes/{{.Scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to request an address again.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem">Release</button></form>{{end}}
-  {{if .Reserved}}<button type="button" role="menuitem" data-res data-mode="edit" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.ResName}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" title="Edit this reservation: address, name, client ID and extra names; staged as a pending change">Edit…</button>{{end}}
+  {{if .Reserved}}<button type="button" role="menuitem" data-res data-mode="edit" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.ResName}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-descr="{{.Descr}}" title="Edit this reservation: address, name, client ID and extra names; staged as a pending change">Edit…</button>{{end}}
   {{if .Reserved}}<form method="post" action="/scopes/{{.Scope}}/reservations/delete" onsubmit="return confirm('Remove the reservation of {{.MAC}} ({{.IP}})? The host then gets an address from the pool like any other client.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="back" value="hosts"><button type="submit" role="menuitem" class="danger" title="Delete this reservation; staged as a pending change">Remove reservation…</button></form>{{end}}
   <a role="menuitem" href="/simulator?c1={{.MAC}}&amp;s1={{.Scope}}" title="What this client would get in its scope">Simulate…</a>
   <form method="get" action="/config/access/blocked"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="addr" value="{{.IP}}"><button type="submit" role="menuitem" title="Open the blocked clients page with this client filled in; nothing is blocked until you stage and commit it">Block…</button></form>
@@ -603,6 +604,7 @@ dialog#res-dialog input[readonly]{opacity:.7}
 <label>Name (nickname, published as the host name)<input name="hostname" id="res-name" maxlength="63" pattern="[A-Za-z0-9._-]*" title="Letters, digits, dot, hyphen and underscore; empty for no name"></label>
 <label>DHCP client identifier (option 61, hex bytes like 01:aa:bb:cc:dd:ee:ff; empty = match by MAC only)<input name="client_id" id="res-cid" pattern="[0-9A-Fa-f:]*"></label>
 <label>Extra DNS names (comma separated, up to 8)<input name="names" id="res-names"></label>
+<label>Description (a note; no effect on DHCP or DNS)<input name="description" id="res-descr" maxlength="200"></label>
 <p class="dim" id="res-note"></p>
 <p class="form-actions"><button type="button" id="res-cancel" class="btn-cancel">Cancel</button><button type="submit" class="btn-primary">Stage reservation</button></p>
 </form></dialog>
@@ -621,7 +623,7 @@ document.addEventListener('click',function(e){
  document.getElementById('res-title').textContent=T[m]||'Reservation';
  document.getElementById('res-note').textContent=N[m]||'';
  v('res-scope',b.getAttribute('data-scope'));v('res-mac',b.getAttribute('data-mac'));v('res-macshow',b.getAttribute('data-mac'));
- v('res-ip',b.getAttribute('data-ip'));v('res-name',b.getAttribute('data-name'));v('res-cid',b.getAttribute('data-cid'));v('res-names',b.getAttribute('data-names'));
+ v('res-ip',b.getAttribute('data-ip'));v('res-name',b.getAttribute('data-name'));v('res-cid',b.getAttribute('data-cid'));v('res-names',b.getAttribute('data-names'));v('res-descr',b.getAttribute('data-descr'));
  d.showModal();document.getElementById('res-ip').focus();
 });
 document.getElementById('res-cancel').addEventListener('click',function(){d.close()});
