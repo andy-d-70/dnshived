@@ -183,6 +183,9 @@ func (u configUpdate) keepStaged(next, staged *config.Cluster) {
 	if u.ParkedScopes == nil {
 		next.ParkedScopes = staged.ParkedScopes
 	}
+	if u.ReservationShelf == nil {
+		next.ReservationShelf = staged.ReservationShelf
+	}
 	if u.ReachTargets == nil {
 		next.ReachTargets = staged.ReachTargets
 	}

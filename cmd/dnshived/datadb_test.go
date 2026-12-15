@@ -382,3 +382,32 @@ func TestDataMigration_AMissingBackupDoesNotBlock(t *testing.T) {
 		t.Fatalf("blocking = %v", got)
 	}
 }
+
+func TestDataMigration_TheClusterShelfIsRows(t *testing.T) {
+	d := newDataCluster(t)
+	d.settle(datadb.Files)
+	if err := d.leader.j.migrate("ann"); err != nil {
+		t.Fatal(err)
+	}
+	d.settle(datadb.Database)
+	d.rowsEqualFiles()
+	for i := 0; i < 3; i++ {
+		d.change(func(c *config.Cluster) {
+			c.ReservationShelf = append(c.ReservationShelf, config.Reservation{MAC: "02:00:5e:00:00:b" + string(rune('0'+i)), IP: "172.16.0.1", Description: "n"})
+			if i == 0 {
+				c.ReservationShelf = append(c.ReservationShelf, config.Reservation{MAC: "02:00:5e:00:00:a1", IP: "10.20.30.31"}, config.Reservation{MAC: "02:00:5e:00:00:a2", IP: "10.20.30.32"})
+			}
+		})
+		d.settle(datadb.Database)
+		d.rowsEqualFiles()
+	}
+	d.change(func(c *config.Cluster) { c.ReservationShelf = c.ReservationShelf[1:] })
+	d.settle(datadb.Database)
+	d.rowsEqualFiles()
+	for _, c := range d.cores {
+		cfg, err := config.Load(c.j.path)
+		if err != nil || len(cfg.ReservationShelf) != 4 {
+			t.Fatalf("%d entries, %v", len(cfg.ReservationShelf), err)
+		}
+	}
+}

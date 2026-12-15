@@ -285,3 +285,14 @@ func TestReservations_FollowTheirIDWhenTheMACChanges(t *testing.T) {
 		t.Fatalf("a MAC change of a reservation with an id is one change of that reservation: %v", changes)
 	}
 }
+
+func TestShelfEntriesAreItemsOfTheirOwn(t *testing.T) {
+	live, cand := base(), base()
+	live.ReservationShelf = []config.Reservation{{MAC: "aa:aa:aa:aa:aa:10", IP: "10.1.0.10"}, {MAC: "aa:aa:aa:aa:aa:11", IP: "10.1.0.11"}}
+	cand.ReservationShelf = append([]config.Reservation{}, live.ReservationShelf...)
+	cand.ReservationShelf = append(cand.ReservationShelf, config.Reservation{MAC: "aa:aa:aa:aa:aa:12", IP: "10.1.0.12"})
+	got := strings.Join(Changes(tree(t, live), tree(t, cand)), "\n")
+	if !strings.Contains(got, "reservation_shelf/[aa:aa:aa:aa:aa:12]") || strings.Contains(got, ":10]") || strings.Contains(got, ":11]") {
+		t.Fatalf("only the new entry may be a change:\n%s", got)
+	}
+}

@@ -585,6 +585,7 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 <form method="get" action="/config/domains"><input type="search" name="rq" value="{{.RailQ}}" placeholder="Find a domain…" aria-label="Find a domain"></form>
 <ul class="rail-list">{{range .Rail}}<li{{if .Active}} class="on"{{end}}><a href="{{.URL}}">{{.Name}}{{if .Linked}} <span class="dim" title="linked domain">⛓</span>{{end}}</a><span class="dim">{{.Count}}</span></li>{{end}}</ul>
 <form method="post" action="/config/domains/new" class="rail-add"><input name="name" placeholder="new-domain.lan" required aria-label="New domain name"><button type="submit">+ Add domain</button></form>
+<p class="rail-add"><a class="btn quiet sm" href="/config/domains/import" title="Paste or load records for several domains at once; domains that do not exist yet are created">Import records…</a></p>
 </aside>
 <section class="dom-main">
 {{if .Domain}}

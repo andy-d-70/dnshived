@@ -228,6 +228,19 @@ function submitFormAsConsole(form, title, steps){
 const navBrandMarkSVG = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" aria-hidden="true"><path d="M 16 46 A 24 24 0 0 1 32 10" fill="none" class="ring-dim" stroke-width="4" stroke-linecap="round"/><path d="M 48 46 A 24 24 0 0 1 16 46" fill="none" class="ring-dim" stroke-width="4" stroke-linecap="round"/><path d="M 32 10 A 24 24 0 0 1 48 46" fill="none" class="auth" stroke-width="5" stroke-linecap="round"/><circle cx="32" cy="10" r="6" class="nd" stroke="none"/><circle cx="16" cy="46" r="6" class="nd" stroke="none"/><circle cx="48" cy="46" r="6" class="nd" stroke="none"/></svg>`
 
 const navHTML = `<script>document.documentElement.classList.add('js')</script>
+<script>(function(){var pop=null;function close(){if(pop){pop.remove();pop=null;}}
+document.addEventListener('click',function(e){var ico=e.target.closest&&e.target.closest('.info-ico');
+if(!ico){close();return;}
+var txt=ico.getAttribute('data-tip')||ico.getAttribute('title');if(!txt)return;
+ico.setAttribute('data-tip',txt);ico.removeAttribute('title');
+var again=pop&&pop._for===ico;close();if(again)return;
+pop=document.createElement('div');pop._for=ico;pop.className='info-pop';pop.setAttribute('role','tooltip');pop.textContent=txt;
+document.body.appendChild(pop);var r=ico.getBoundingClientRect();
+var left=Math.max(8,Math.min(r.left+window.scrollX,window.scrollX+document.documentElement.clientWidth-pop.offsetWidth-8));
+pop.style.left=left+'px';pop.style.top=(r.bottom+window.scrollY+6)+'px';});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')close();});
+document.addEventListener('mouseover',function(e){var ico=e.target.closest&&e.target.closest('.info-ico[data-tip]');if(ico&&!ico.title&&!(pop&&pop._for===ico))ico.title=ico.getAttribute('data-tip');});
+})();</script>
 <div class="nav-outer">
 <nav id="mainnav" aria-label="{{t "nav.label"}}">
 <a href="/" class="nav-item brand" title="{{t "nav.overview.title"}}" data-match="/,/status"><span class="nav-name">` + navBrandMarkSVG + ` dnshived</span></a>
@@ -838,6 +851,7 @@ dialog#log-modal form{margin:.8rem 0 0;text-align:right}
 .info-ico{display:inline-block;color:var(--muted);cursor:help;
 font-size:1.28em;margin-left:.25em;text-decoration:none}
 .info-ico:hover{color:var(--accent)}
+.info-pop{position:absolute;z-index:60;max-width:min(34rem,90vw);padding:.5rem .7rem;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:4px;box-shadow:0 4px 14px rgba(0,0,0,.25);font-size:13px;line-height:1.45;font-weight:400;white-space:normal}
 /* .rogue-badge: solid crit badge for a rogue DHCP server finding. */
 .rogue-badge{background:var(--crit);color:var(--on-crit);font-weight:700;
 padding:.1rem .4rem;border-radius:3px;font-size:var(--fs-sm)}

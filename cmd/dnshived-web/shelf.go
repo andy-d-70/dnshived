@@ -16,45 +16,69 @@ import (
 
 const shelfMaxOptions = 1024
 
-// shelfEntry is one shelved reservation and the scope whose shelf holds it.
+// shelfEntry is one shelved reservation. The shelf belongs to the cluster, not to a scope.
 type shelfEntry struct {
-	Scope string
-	Res   config.Reservation
+	Res config.Reservation
 }
 
-func (e shelfEntry) Key() string { return e.Scope + "|" + e.Res.MAC }
+func (e shelfEntry) Key() string { return strings.ToLower(e.Res.MAC) }
 
 func (e shelfEntry) Names() string { return strings.Join(e.Res.Names, ", ") }
 
-func shelfEntries(c config.Cluster) []shelfEntry {
-	var out []shelfEntry
+// shelfAll is the whole shelf: the cluster's list, then the entries older versions kept with a scope (read, never
+// written back there), one per MAC address.
+func shelfAll(c config.Cluster) []config.Reservation {
+	out := slices.Clone(c.ReservationShelf)
+	seen := map[string]bool{}
+	for _, r := range out {
+		seen[strings.ToLower(r.MAC)] = true
+	}
 	for _, name := range slices.Sorted(maps.Keys(c.Scopes)) {
 		for _, r := range c.Scopes[name].Shelved {
-			out = append(out, shelfEntry{Scope: name, Res: r})
+			if !seen[strings.ToLower(r.MAC)] {
+				seen[strings.ToLower(r.MAC)] = true
+				out = append(out, r)
+			}
 		}
 	}
 	return out
 }
 
-func splitShelfKey(k string) (scope, mac string, ok bool) {
-	i := strings.LastIndexByte(k, '|')
-	if i <= 0 || i == len(k)-1 {
-		return "", "", false
+// shelfWrite makes list the shelf and takes the entries kept with scopes off them: they are in the list.
+func shelfWrite(c config.Cluster, list []config.Reservation) config.Cluster {
+	c.ReservationShelf = list
+	scopes := maps.Clone(c.Scopes)
+	for name, sc := range scopes {
+		if len(sc.Shelved) > 0 {
+			sc.Shelved = nil
+			scopes[name] = sc
+		}
 	}
-	return k[:i], k[i+1:], true
+	c.Scopes = scopes
+	return c
 }
 
-// shelve moves the reservations with the given addresses out of the scope onto its shelf. A shelved entry with the
+func shelfEntries(c config.Cluster) []shelfEntry {
+	var out []shelfEntry
+	for _, r := range shelfAll(c) {
+		out = append(out, shelfEntry{Res: r})
+	}
+	return out
+}
+
+// shelve moves the reservations with the given addresses out of the scope onto the shelf. A shelved entry with the
 // same MAC address is replaced by the one that was in use.
-func shelve(sc config.ScopeConfig, ips []string) (config.ScopeConfig, int) {
+func shelve(c config.Cluster, scope string, ips []string) (config.Cluster, int) {
+	sc := c.Scopes[scope]
 	kept, picked := withoutReservations(sc.Reservations, ips)
 	sc.Reservations = kept
-	shelf := slices.Clone(sc.Shelved)
+	shelf := shelfAll(c)
 	for _, r := range picked {
 		shelf = upsertReservation(shelf, r)
 	}
-	sc.Shelved = shelf
-	return sc, len(picked)
+	c = shelfWrite(c, shelf)
+	c.Scopes[scope] = sc
+	return c, len(picked)
 }
 
 // shelfUsable reports whether a may get a reservation in a scope with network pfx: inside it, not the network,
@@ -201,17 +225,13 @@ func shelfApplied(checked []checkedRow, take map[int]bool) map[int]bool {
 	return done
 }
 
-// shelfRemove returns the scopes with the given entries taken off their shelves.
-func shelfRemove(scopes map[string]config.ScopeConfig, entries []shelfEntry) map[string]config.ScopeConfig {
-	out := maps.Clone(scopes)
+// shelfRemove returns the configuration with the given entries taken off the shelf.
+func shelfRemove(c config.Cluster, entries []shelfEntry) config.Cluster {
+	gone := map[string]bool{}
 	for _, e := range entries {
-		sc := out[e.Scope]
-		sc.Shelved = slices.DeleteFunc(slices.Clone(sc.Shelved), func(r config.Reservation) bool {
-			return strings.EqualFold(r.MAC, e.Res.MAC)
-		})
-		out[e.Scope] = sc
+		gone[e.Key()] = true
 	}
-	return out
+	return shelfWrite(c, slices.DeleteFunc(shelfAll(c), func(r config.Reservation) bool { return gone[strings.ToLower(r.MAC)] }))
 }
 
 type shelfPageData struct {
@@ -227,10 +247,10 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <div class="pagehead"><h1>Reservation shelf</h1></div>
 ` + shelfTabs + `
 <section class="card pend-card">
-<p class="dim">Reservations kept for later. Nothing serves them. Shelve them from a scope's reservation list; copy them here to any scope: when the address does not fit the network of that scope, the same host part is offered, or you pick a free address.</p>
+<p class="dim">Reservations kept for later. Nothing serves them. The shelf belongs to the whole cluster, not to a scope. Shelve reservations from a scope's list or import them straight onto it; copy them to any scope: when the address does not fit the network of that scope, the same host part is offered, or you pick a free address.</p>
 {{if .Entries}}
 <div class="listbar">
-<input type="search" data-list-q="shelf" placeholder="Filter: scope, name, IP, MAC…" aria-label="Filter the shelf">
+<input type="search" data-list-q="shelf" placeholder="Filter: name, IP, MAC…" aria-label="Filter the shelf">
 <span class="grow"></span>
 <form class="selform" data-sel="shelf" method="post" action="/shelf/action" hidden>
 <span class="sel-count"></span>
@@ -242,12 +262,12 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <a href="#" class="allsel" data-sel="shelf">select all shown</a>
 </div>
 <div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
-<colgroup><col class="sel-col"><col style="width:13%"><col style="width:13%"><col style="width:15%"><col style="width:16%"><col style="width:18%"><col></colgroup>
-<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="scope">From scope</th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th></tr></thead>
-<tbody data-list="shelf" data-sort="scope" data-pager="10,25,50,100,all" data-pager-key="shelf">
-{{range .Entries}}<tr data-scope="{{.Scope}}" data-ip="{{.Res.IP}}" data-mac="{{.Res.MAC}}" data-name="{{.Res.Hostname}}" data-names="{{.Names}}" data-descr="{{.Res.Description}}">
+<colgroup><col class="sel-col"><col style="width:16%"><col style="width:18%"><col style="width:20%"><col style="width:22%"><col></colgroup>
+<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th></tr></thead>
+<tbody data-list="shelf" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="shelf">
+{{range .Entries}}<tr data-ip="{{.Res.IP}}" data-mac="{{.Res.MAC}}" data-name="{{.Res.Hostname}}" data-names="{{.Names}}" data-descr="{{.Res.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="shelf" value="{{.Key}}" aria-label="Select {{.Res.MAC}}"></td>
-<td>{{.Scope}}</td><td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
+<td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
 {{end}}</tbody></table></div>
 {{else}}<p class="dim">The shelf is empty. Select reservations in a scope and choose Shelve.</p>{{end}}
 </section>
@@ -278,15 +298,16 @@ var shelfCopyTmpl = template.Must(newTemplate("shelf-copy").Parse(`<!doctype htm
 func shelfSelected(c config.Cluster, keys []string) []shelfEntry {
 	var out []shelfEntry
 	seen := map[string]bool{}
+	all := shelfAll(c)
 	for _, k := range keys {
-		scope, mac, ok := splitShelfKey(k)
-		if !ok || seen[k] {
+		k = strings.ToLower(k)
+		if seen[k] {
 			continue
 		}
 		seen[k] = true
-		for _, r := range c.Scopes[scope].Shelved {
-			if strings.EqualFold(r.MAC, mac) {
-				out = append(out, shelfEntry{Scope: scope, Res: r})
+		for _, r := range all {
+			if strings.ToLower(r.MAC) == k {
+				out = append(out, shelfEntry{Res: r})
 			}
 		}
 	}
@@ -343,8 +364,7 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 				http.Error(w, "no backup could be made, nothing was deleted: "+strings.Join(failed, "; "), http.StatusBadGateway)
 				return
 			}
-			payload := clusterPushPayloadFrom(c)
-			payload.Scopes = shelfRemove(c.Scopes, entries)
+			payload := clusterPushPayloadFrom(shelfRemove(c, entries))
 			user, _ := userFromContext(r)
 			pushCandidateAndRenderResult(w, cfg, payload, user, "/shelf", "back to the shelf")
 		default:
@@ -409,18 +429,17 @@ func handleShelfStage(ref *configRef) http.HandlerFunc {
 			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: dest, Title: "Nothing staged", Note: "Nothing could be copied. " + strings.Join(left, "; ")}, "shelf")
 			return
 		}
-		payload := clusterPushPayloadFrom(c)
-		payload.Scopes = maps.Clone(c.Scopes)
-		payload.Scopes[dest] = next
+		base := c
 		if r.PostForm.Get("remove") == "1" {
 			var done []shelfEntry
 			for i := range shelfApplied(checked, takeAll) {
 				done = append(done, rowEntries[i])
 			}
-			moved := shelfRemove(payload.Scopes, done)
-			moved[dest] = next
-			payload.Scopes = moved
+			base = shelfRemove(c, done)
 		}
+		payload := clusterPushPayloadFrom(base)
+		payload.Scopes = maps.Clone(base.Scopes)
+		payload.Scopes[dest] = next
 		user, _ := userFromContext(r)
 		id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) copied from the shelf", added), Skipped: left})
 		if err != nil {

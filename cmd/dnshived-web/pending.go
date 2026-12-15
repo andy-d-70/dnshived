@@ -105,6 +105,9 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 		out = append(out, accessDiffEntries(live.Access, candidate.Access)...)
 	}
 	out = append(out, parkedDiffEntries(live.ParkedScopes, candidate.ParkedScopes)...)
+	for _, d := range diffReservations(live.ReservationShelf, candidate.ReservationShelf) {
+		out = append(out, clusterDiffEntry{"reservation_shelf", strings.Replace(d, "reservation ", "", 1)})
+	}
 	if !reflect.DeepEqual(live.DefaultDHCPOptions, candidate.DefaultDHCPOptions) {
 		added, removed := diffLines(live.DefaultDHCPOptions, candidate.DefaultDHCPOptions)
 		for _, d := range diffLineDetails(added, removed) {
@@ -192,7 +195,7 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 // scopeRightsFields are the diffClusterFields labels a scopeadmin may commit.
 var scopeRightsFields = map[string]bool{
 	"global_dns_records": true, "local_domains": true, "scope_defaults": true,
-	"default_dhcp_options": true, "default_dns_checks": true,
+	"default_dhcp_options": true, "default_dns_checks": true, "reservation_shelf": true,
 }
 
 // outsideScopeRights names the staged changes a scopeadmin may not commit;
@@ -201,7 +204,7 @@ var scopeRightsFields = map[string]bool{
 func outsideScopeRights(live, candidate config.Cluster) []string {
 	strip := func(c config.Cluster) config.Cluster {
 		c.Scopes, c.GlobalDNSRecords, c.LocalDomains, c.DefaultDHCPOptions, c.DefaultDNSChecks = nil, nil, nil, nil, nil
-		c.ScopeDefaults = nil
+		c.ScopeDefaults, c.ReservationShelf = nil, nil
 		c.NodeID, c.Role, c.ControlAddr, c.BindAddr, c.DataDir, c.Peers = "", "", "", "", "", nil
 		return c
 	}
@@ -404,6 +407,9 @@ func diffScopeFields(old, new config.ScopeConfig) []string {
 	optBool("dhcp_authoritative", old.DHCPAuthoritative, new.DHCPAuthoritative)
 	optBool("vrrp_unicast", old.VRRPUnicast, new.VRRPUnicast)
 	diffs = append(diffs, diffReservations(old.Reservations, new.Reservations)...)
+	for _, d := range diffReservations(old.Shelved, new.Shelved) {
+		diffs = append(diffs, strings.Replace(d, "reservation ", "shelf: reservation ", 1))
+	}
 	if old.ProbeDisabled != new.ProbeDisabled {
 		diffs = append(diffs, fmt.Sprintf("probe_disabled: %v → %v", old.ProbeDisabled, new.ProbeDisabled))
 	}

@@ -231,11 +231,12 @@ extra names), Remove reservation…, Release, Block and Simulate.
     **Import…** with the box "put them on the reservation shelf" ticked: the
     lines are checked for syntax, repeats and MAC addresses that are in use or
     shelved already, but not against any network.
-  - **Filed under a scope.** Every shelved entry is stored with one scope: the
-    one it was shelved from, or the one chosen at import (the scope whose
-    network fits best when none is chosen). The shelf page lists the entries of
-    all scopes together. Removing a scope also removes its shelf, so copy the
-    entries out first.
+  - **One shelf for the cluster.** The shelf belongs to no scope: it holds
+    entries from every VLAN, each is its own item in the configuration (so two
+    people shelving at once do not collide), and it stays when a scope is
+    removed. The import onto the shelf needs no scope. Entries older versions
+    kept with a scope are still listed, and move into the cluster shelf with
+    the next change to the shelf.
   - **Taking them out.** On the shelf page select entries, choose a scope and
     **Copy to scope…**. Each entry gets an address of that scope's network: its
     old address when that fits and is free, else the same host part in the new
@@ -245,9 +246,8 @@ extra names), Remove reservation…, Release, Block and Simulate.
     and reported; nothing is overwritten. Tick "take the copied entries off the
     shelf" to move instead of copy. The result waits on Pending changes.
   - **Deleting.** **Delete…** removes entries for good, after a backup.
-  - **Older versions.** A core older than this feature ignores shelved
-    entries and drops them when it rewrites the configuration: shelve only
-    when every core is updated.
+  - **Older versions.** A core older than this version does not use the
+    shelf but keeps it unchanged when it rewrites the configuration.
 - **What's new** (account menu, or the update window in the footer) shows the
   changes shipped with the installed version from
   `/usr/share/doc/dnshived/CHANGELOG.md`. With the update check on (footer,

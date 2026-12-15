@@ -89,10 +89,12 @@ func layout(path []string) (k kind, keys []string) {
 	switch {
 	case n == 0, scopes && n <= 2:
 		return kindMap, nil
-	case scopes && n == 3 && path[2] == "reservations":
+	case scopes && n == 3 && (path[2] == "reservations" || path[2] == "shelved_reservations"):
 		return kindList, []string{"id", "mac"}
 	case scopes && n == 3 && path[2] == "dns_records":
 		return kindList, []string{"name", "type"}
+	case n == 1 && path[0] == "reservation_shelf":
+		return kindList, []string{"id", "mac"}
 	case n == 1 && path[0] == "global_dns_records":
 		return kindList, []string{"name", "type"}
 	case n == 1 && path[0] == "local_domains":

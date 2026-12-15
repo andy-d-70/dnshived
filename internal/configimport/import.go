@@ -106,7 +106,7 @@ func Parse(data []byte) (*Source, error) {
 func (s *Source) Counts() map[Group]int {
 	c := &s.Cluster
 	out := map[Group]int{}
-	if n := len(c.Scopes) + len(c.ParkedScopes); n > 0 {
+	if n := len(c.Scopes) + len(c.ParkedScopes) + len(c.ReservationShelf); n > 0 {
 		out[GroupScopes] = n
 	}
 	if n := len(c.LocalDomains); n > 0 {
@@ -306,6 +306,9 @@ func applyScopes(out *config.Cluster, src *config.Cluster, only []string, mode M
 		parked = nil
 	}
 	out.ParkedScopes = parked
+	if len(want) == 0 {
+		mergeShelf(out, src, gr)
+	}
 	if note := missingTrunksNote(out.Platform, parked, gr); note != "" {
 		gr.Notes = append(gr.Notes, note)
 	}
@@ -684,5 +687,24 @@ func applyPlatform(out *config.Cluster, src *config.Cluster, mode Mode, gr *Grou
 		default:
 			gr.Skipped = append(gr.Skipped, "management VIP: this cluster has its own, kept")
 		}
+	}
+}
+
+// mergeShelf adds the file's shelved reservations the shelf does not hold yet, by MAC address; none is replaced or removed.
+func mergeShelf(out, src *config.Cluster, gr *GroupReport) {
+	have := map[string]bool{}
+	for _, r := range out.ReservationShelf {
+		have[strings.ToLower(r.MAC)] = true
+	}
+	added := 0
+	for _, r := range src.ReservationShelf {
+		if mac := strings.ToLower(r.MAC); !have[mac] && len(out.ReservationShelf) < config.MaxShelfEntries {
+			have[mac] = true
+			out.ReservationShelf = append(slices.Clone(out.ReservationShelf), r)
+			added++
+		}
+	}
+	if added > 0 {
+		gr.Notes = append(gr.Notes, fmt.Sprintf("%d shelved reservation(s) added to the reservation shelf", added))
 	}
 }

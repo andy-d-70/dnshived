@@ -20,15 +20,17 @@ type rule struct {
 }
 
 var rules = map[string]rule{
-	"local_domains":                 {key: field("name")},
-	"local_domains[].records":       {key: field("host", "type"), atomic: true},
-	"global_dns_records":            {key: field("name", "type"), atomic: true},
-	"scopes.{}.dns_records":         {key: field("name", "type"), atomic: true},
-	"scopes.{}.reservations":        {key: reservationKey, atomic: true},
-	"parked_scopes.{}.dns_records":  {key: field("name", "type"), atomic: true},
-	"parked_scopes.{}.reservations": {key: reservationKey, atomic: true},
-	"api_tokens":                    {key: field("name"), atomic: true},
-	"default_dns_checks":            {key: field("name", "type"), atomic: true},
+	"local_domains":                  {key: field("name")},
+	"local_domains[].records":        {key: field("host", "type"), atomic: true},
+	"global_dns_records":             {key: field("name", "type"), atomic: true},
+	"scopes.{}.dns_records":          {key: field("name", "type"), atomic: true},
+	"scopes.{}.reservations":         {key: reservationKey, atomic: true},
+	"reservation_shelf":              {key: reservationKey, atomic: true},
+	"scopes.{}.shelved_reservations": {key: reservationKey, atomic: true},
+	"parked_scopes.{}.dns_records":   {key: field("name", "type"), atomic: true},
+	"parked_scopes.{}.reservations":  {key: reservationKey, atomic: true},
+	"api_tokens":                     {key: field("name"), atomic: true},
+	"default_dns_checks":             {key: field("name", "type"), atomic: true},
 	// The web's templates document (configuration journal): each entry is its own item.
 	"templates":    {key: field("id")},
 	"option_sets":  {key: field("id")},

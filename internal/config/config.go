@@ -365,6 +365,9 @@ const MaxReservationNames = 8
 // MaxReservationDescription bounds a reservation description in characters.
 const MaxReservationDescription = 200
 
+// MaxShelfEntries bounds the reservation shelf.
+const MaxShelfEntries = 20000
+
 // DNSNames lists every name that resolves to the reservation's address.
 func (r Reservation) DNSNames() []string {
 	out := make([]string, 0, 1+len(r.Names))
@@ -921,6 +924,9 @@ type Cluster struct {
 	// until they are enabled (moved to Scopes). Versions without the field ignore it.
 	ParkedScopes map[string]ScopeConfig `json:"parked_scopes,omitempty"`
 
+	// ReservationShelf holds reservations kept for later: nothing serves them. They belong to no scope and can be copied to any.
+	ReservationShelf []Reservation `json:"reservation_shelf,omitempty"`
+
 	// ProbeIntervalMS is how often the observer probes peers, in milliseconds.
 	ProbeIntervalMS int `json:"probe_interval_ms,omitempty"`
 
@@ -1107,6 +1113,9 @@ type documentV2Extra struct {
 
 	// ParkedScopes is left out while there are none, so a cluster without any keeps its hash.
 	ParkedScopes map[string]ScopeConfig `json:"parked_scopes,omitempty"`
+
+	// ReservationShelf is left out while it is empty, so a cluster without one keeps its hash.
+	ReservationShelf []Reservation `json:"reservation_shelf,omitempty"`
 
 	// ScopeStartBatch is left out while it is the default.
 	ScopeStartBatch int `json:"scope_start_batch,omitempty"`
@@ -1437,6 +1446,12 @@ func (c *Cluster) validate() error {
 		}
 	}
 
+	if len(c.ReservationShelf) > MaxShelfEntries {
+		return fmt.Errorf("reservation_shelf: more than %d entries", MaxShelfEntries)
+	}
+	if err := validateShelf(c.ReservationShelf); err != nil {
+		return err
+	}
 	if err := validateParkedScopes(c.ParkedScopes, c.Scopes); err != nil {
 		return err
 	}
@@ -2087,3 +2102,27 @@ func normalizedParked(parked map[string]ScopeConfig) map[string]ScopeConfig {
 func ValidDomainName(name string) bool { return domainNamePattern.MatchString(name) }
 
 var rebindDomainRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,63})*$`)
+
+// validateShelf checks each shelved reservation on its own. Names may repeat across the shelf: the entries come from
+// different scopes and nothing serves them. A MAC address and an id stay unique.
+func validateShelf(shelf []Reservation) error {
+	macs := make(map[string]bool, len(shelf))
+	ids := make(map[string]bool)
+	for i := range shelf {
+		if err := validateReservations(shelf[i:i+1], fmt.Sprintf("reservation shelf entry %d", i)); err != nil {
+			return err
+		}
+		mac := strings.ToLower(shelf[i].MAC)
+		if macs[mac] {
+			return fmt.Errorf("reservation shelf entry %d: mac %q is already on the shelf", i, shelf[i].MAC)
+		}
+		macs[mac] = true
+		if id := shelf[i].ID; id != "" {
+			if ids[id] {
+				return fmt.Errorf("reservation shelf entry %d: id %q is used by an earlier entry", i, id)
+			}
+			ids[id] = true
+		}
+	}
+	return nil
+}

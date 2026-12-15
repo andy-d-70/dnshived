@@ -458,10 +458,8 @@ func handleReservationsBulk(ref *configRef) http.HandlerFunc {
 			}
 			renderTemplate(w, scopeNoticeTmpl, notice, "reservations")
 		case "shelve":
-			next, n := shelve(sc, ips)
-			payload := clusterPushPayloadFrom(c)
-			payload.Scopes = maps.Clone(c.Scopes)
-			payload.Scopes[scope] = next
+			shelved, n := shelve(c, scope, ips)
+			payload := clusterPushPayloadFrom(shelved)
 			user, _ := userFromContext(r)
 			id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) moved to the shelf", n)})
 			if err != nil {

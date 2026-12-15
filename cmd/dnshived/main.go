@@ -2376,6 +2376,8 @@ type configUpdate struct {
 
 	// ParkedScopes absent (an older sender) leaves the parked scopes unchanged; a map, empty or not, replaces them.
 	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes"`
+	// ReservationShelf absent (an older sender) leaves the shelf unchanged; a list, empty or not, replaces it.
+	ReservationShelf *[]config.Reservation `json:"reservation_shelf"`
 	// ReachTargets absent (an older sender) leaves the reachability targets unchanged; a list, empty or not, replaces
 	// them (empty = the default gateway).
 	ReachTargets *[]string `json:"reach_targets"`
@@ -2418,6 +2420,12 @@ func (u configUpdate) applyTo(c *config.Cluster) {
 		c.ParkedScopes = nil
 		if len(*u.ParkedScopes) > 0 {
 			c.ParkedScopes = *u.ParkedScopes
+		}
+	}
+	if u.ReservationShelf != nil {
+		c.ReservationShelf = nil
+		if len(*u.ReservationShelf) > 0 {
+			c.ReservationShelf = *u.ReservationShelf
 		}
 	}
 	if u.ReachTargets != nil {

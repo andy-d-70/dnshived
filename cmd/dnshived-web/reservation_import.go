@@ -391,7 +391,7 @@ func resCheckImportTo(c config.Cluster, scope string, rows []resImportRow, shelf
 	names := map[string]string{}
 	stored := sc.Reservations
 	if shelf {
-		stored = sc.Shelved
+		stored = shelfAll(c)
 	}
 	for _, r := range stored {
 		byMAC[strings.ToLower(r.MAC)] = r
@@ -549,18 +549,17 @@ func resCheckImportTo(c config.Cluster, scope string, rows []resImportRow, shelf
 
 // resApplyImport adds the ticked rows to the scope and returns the new scope, how many rows went in and the rows left out.
 func resApplyImport(sc config.ScopeConfig, checked []checkedRow, take map[int]bool, newID func() string) (config.ScopeConfig, int, []string) {
-	return resApplyImportTo(sc, checked, take, newID, false)
+	return resApplyImportTo(sc, checked, take, newID)
 }
 
-// resApplyImportTo adds to the shelf instead of the reservation list when shelf is set.
-func resApplyImportTo(sc config.ScopeConfig, checked []checkedRow, take map[int]bool, newID func() string, shelf bool) (config.ScopeConfig, int, []string) {
-	if shelf {
-		tmp := sc
-		tmp.Reservations = sc.Shelved
-		out, n, left := resApplyImportTo(tmp, checked, take, newID, false)
-		sc.Shelved = out.Reservations
-		return sc, n, left
-	}
+// resApplyToShelf adds the ticked rows to the shelf of the cluster.
+func resApplyToShelf(c config.Cluster, checked []checkedRow, take map[int]bool, newID func() string) (config.Cluster, int, []string) {
+	out, n, left := resApplyImportTo(config.ScopeConfig{Reservations: shelfAll(c)}, checked, take, newID)
+	return shelfWrite(c, out.Reservations), n, left
+}
+
+// resApplyImportTo adds the ticked rows to the scope's reservation list.
+func resApplyImportTo(sc config.ScopeConfig, checked []checkedRow, take map[int]bool, newID func() string) (config.ScopeConfig, int, []string) {
 	sc.Reservations = slices.Clone(sc.Reservations)
 	added := 0
 	var left []string
@@ -624,7 +623,7 @@ var resImportFormTmpl = template.Must(newTemplate("import-form").Parse(resImport
 {{with .Error}}<p class="crit">{{.}}</p>{{end}}
 <form method="post" action="{{if .Scope}}/scopes/{{.Scope}}/import{{else}}/reservations/import{{end}}" enctype="multipart/form-data">
 <p><label>Import into scope <select name="scope" class="js-combo" aria-label="Target scope">{{$cur := .Scope}}{{if not $cur}}<option value="" selected disabled>choose a scope</option>{{end}}{{range .Scopes}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label></p>
-<p><label><input type="checkbox" name="shelf" value="1"> put them on the reservation shelf instead of the scope's list</label> <span class="dim">no network checks, nothing is served; the entries are filed under the scope above, or under the scope whose network fits best when none is chosen</span></p>
+<p><label><input type="checkbox" name="shelf" value="1"> put them on the reservation shelf instead of the scope's list</label> <span class="dim">no network checks, nothing is served; the shelf belongs to the whole cluster, so no scope is needed</span></p>
 <p><label>Paste lines<br><textarea name="text" rows="12" cols="110" class="mono" spellcheck="false" placeholder="192.168.1.20  printer-1  aa:bb:cc:dd:ee:01"></textarea></label></p>
 <p><label>or choose a file <input type="file" name="file" accept=".csv,.txt,.xml,text/csv,text/plain,text/xml"></label></p>
 <p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. A pfSense or OPNsense config.xml is read for its DHCP static mappings only; nothing else of the file is kept. Nothing is changed by this step: you see every line checked first, and the accepted ones wait on Pending changes.</p>
@@ -645,7 +644,7 @@ var resImportPickTmpl = template.Must(newTemplate("import-pick").Parse(resImport
 `))
 
 var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(resImportPageHead + `
-<div class="pagehead"><h1>{{if .Shelf}}Import onto the shelf, filed under {{.Scope}}{{else}}Import into {{.Scope}}{{end}}{{with .Iface}} <span class="dim">from {{.}}</span>{{end}}</h1></div>
+<div class="pagehead"><h1>{{if .Shelf}}Import onto the reservation shelf{{else}}Import into {{.Scope}}{{end}}{{with .Iface}} <span class="dim">from {{.}}</span>{{end}}</h1></div>
 <section class="card pend-card">
 {{if .Outside}}<div class="crit" role="alert" title="An address outside the network of the scope is refused. Reservations are matched to a scope by its network, so this is most likely the wrong scope or the wrong file."><b>Warning:</b> {{.Outside}} of {{len .Rows}} lines have an address outside the network {{.Net}} of scope {{.Scope}}.
 {{range .Suggest}}<form method="post" action="/reservations/import" style="display:inline"><input type="hidden" name="scope" value="{{.}}"><input type="hidden" name="iface" value="{{$.Iface}}"><input type="hidden" name="rows" value="{{$.RowsJSON}}"><button type="submit">Check against {{.}}</button></form> {{end}}</div>{{end}}
@@ -710,12 +709,15 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 			defer func() { _ = r.MultipartForm.RemoveAll() }()
 		}
 		target, shelf := r.FormValue("scope"), r.FormValue("shelf") == "1"
+		if shelf {
+			target = ""
+		}
 		c, _, _, err := currentEditableConfig(nodesIncludingSelf(ref.Load()))
 		if err != nil {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		if _, ok := c.Scopes[target]; !ok && (!shelf || target != "") {
+		if _, ok := c.Scopes[target]; !ok && !shelf {
 			resImportFormError(w, ref, page, "Choose one of the existing scopes.")
 			return
 		}
@@ -753,12 +755,6 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 			return
 		}
 		js, _ := json.Marshal(g.Rows)
-		if shelf && target == "" {
-			if target = resBestScope(c, g.Rows); target == "" {
-				resImportFormError(w, ref, page, "There is no scope to file the shelved reservations under.")
-				return
-			}
-		}
 		checked := resCheckImportTo(c, target, g.Rows, shelf)
 		pv := resImportPreviewData{Scope: target, Iface: g.Name, RowsJSON: string(js), Rows: checked, Shelf: shelf}
 		if pfx, err := netip.ParsePrefix(c.Scopes[target].VIP); err == nil && !shelf {
@@ -829,12 +825,24 @@ func handleResImportStage(ref *configRef) http.HandlerFunc {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+		if shelf {
+			target = ""
+		}
 		sc, ok := c.Scopes[target]
-		if !ok {
+		if !ok && !shelf {
 			http.Error(w, "scope not present in cluster config: "+target, http.StatusNotFound)
 			return
 		}
-		next, added, left := resApplyImportTo(sc, resCheckImportTo(c, target, rows, shelf), take, config.NewReservationID, shelf)
+		checkedRows := resCheckImportTo(c, target, rows, shelf)
+		var next config.ScopeConfig
+		var shelfNext config.Cluster
+		var added int
+		var left []string
+		if shelf {
+			shelfNext, added, left = resApplyToShelf(c, checkedRows, take, config.NewReservationID)
+		} else {
+			next, added, left = resApplyImportTo(sc, checkedRows, take, config.NewReservationID)
+		}
 		if added == 0 {
 			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: target, Title: "Nothing staged",
 				Note: "No line was ticked, or none could be taken. " + strings.Join(left, "; ")}, "import")
@@ -846,13 +854,13 @@ func handleResImportStage(ref *configRef) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if shelf {
+			pushCandidateAndRenderResult(w, cfg, clusterPushPayloadFrom(shelfNext), user, "/shelf", "go to the shelf")
+			return
+		}
 		payload := clusterPushPayloadFrom(c)
 		payload.Scopes = maps.Clone(c.Scopes)
 		payload.Scopes[target] = next
-		if shelf {
-			pushCandidateAndRenderResult(w, cfg, payload, user, "/shelf", "go to the shelf")
-			return
-		}
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/scopes/"+url.PathEscape(target)+"?bulk="+id, "back to the scope")
 	}
 }

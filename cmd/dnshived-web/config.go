@@ -54,6 +54,8 @@ type configPushPayload struct {
 	Platform     *config.Platform               `json:"platform"`
 	Scopes       map[string]config.ScopeConfig  `json:"scopes"`
 	ParkedScopes *map[string]config.ScopeConfig `json:"parked_scopes,omitempty"`
+	// ReservationShelf left out keeps the daemon's shelf; a list, empty or not, replaces it.
+	ReservationShelf *[]config.Reservation `json:"reservation_shelf,omitempty"`
 	// ReachTargets left out keeps the daemon's list; a list, empty or not, replaces it.
 	ReachTargets          *[]string             `json:"reach_targets,omitempty"`
 	ProbeIntervalMS       int                   `json:"probe_interval_ms"`
@@ -1179,6 +1181,7 @@ func pushConfigViaCoordinator(w http.ResponseWriter, cfg *WebConfig, payload con
 func keepUnshownClusterFields(payload *configPushPayload, current config.Cluster) {
 	keep := clusterPushPayloadFrom(current)
 	payload.Access, payload.ParkedScopes, payload.Base = keep.Access, keep.ParkedScopes, keep.Base
+	payload.ReservationShelf = keep.ReservationShelf
 	if payload.ReachTargets == nil {
 		payload.ReachTargets = keep.ReachTargets
 	}
@@ -1375,8 +1378,9 @@ func clusterPushPayloadNoBase(c config.Cluster) configPushPayload {
 		parked[name] = sc
 	}
 	reach := append([]string{}, c.ReachTargets...)
+	shelf := append([]config.Reservation{}, c.ReservationShelf...)
 	return configPushPayload{
-		Access: access, ParkedScopes: &parked, ReachTargets: &reach,
+		Access: access, ParkedScopes: &parked, ReachTargets: &reach, ReservationShelf: &shelf,
 		PSK: c.PSK, TrustedHosts: c.TrustedHosts,
 		TLSCert: c.TLSCert, TLSKey: c.TLSKey, APITokens: c.APITokens,
 		LogLevel: c.LogLevel, HelperSocket: c.HelperSocket, Platform: c.Platform,

@@ -28,18 +28,39 @@ func shelfCluster() config.Cluster {
 
 func TestShelveMovesReservationsAndKeepsEveryField(t *testing.T) {
 	c := importTestCluster()
-	sc := c.Scopes["office"]
-	sc.Reservations[0].Description = "note"
-	next, n := shelve(sc, []string{"10.20.30.10", "10.20.30.99"})
-	if n != 1 || len(next.Reservations) != 1 || len(next.Shelved) != 1 || next.Shelved[0].ID != "id-1" || next.Shelved[0].Description != "note" {
-		t.Fatalf("%d %+v %+v", n, next.Reservations, next.Shelved)
+	c.Scopes["office"].Reservations[0].Description = "note"
+	next, n := shelve(c, "office", []string{"10.20.30.10", "10.20.30.99"})
+	if n != 1 || len(next.Scopes["office"].Reservations) != 1 || len(next.ReservationShelf) != 1 || next.ReservationShelf[0].ID != "id-1" || next.ReservationShelf[0].Description != "note" {
+		t.Fatalf("%d %+v %+v", n, next.Scopes["office"].Reservations, next.ReservationShelf)
 	}
-	if len(sc.Reservations) != 2 || len(sc.Shelved) != 0 {
-		t.Fatal("the scope passed in was changed")
+	if len(c.Scopes["office"].Reservations) != 2 || len(c.ReservationShelf) != 0 {
+		t.Fatal("the configuration passed in was changed")
 	}
-	back, _ := shelve(config.ScopeConfig{Reservations: []config.Reservation{{MAC: "02:00:5E:00:00:01", IP: "10.20.30.20"}}, Shelved: next.Shelved}, []string{"10.20.30.20"})
-	if len(back.Shelved) != 1 || back.Shelved[0].IP != "10.20.30.20" {
-		t.Fatalf("a newer one must replace the shelved one: %+v", back.Shelved)
+	back := next
+	back.Scopes = map[string]config.ScopeConfig{"office": {Reservations: []config.Reservation{{MAC: "02:00:5E:00:00:01", IP: "10.20.30.20"}}}}
+	back, _ = shelve(back, "office", []string{"10.20.30.20"})
+	if len(back.ReservationShelf) != 1 || back.ReservationShelf[0].IP != "10.20.30.20" {
+		t.Fatalf("a newer one must replace the shelved one: %+v", back.ReservationShelf)
+	}
+}
+
+func TestShelfBelongsToTheClusterAndTakesOverOlderEntries(t *testing.T) {
+	c := shelfCluster()
+	c.ReservationShelf = []config.Reservation{{MAC: "02:00:5e:00:00:c1", IP: "10.9.9.9"}, {MAC: "02:00:5e:00:00:a1", IP: "10.9.9.10"}}
+	all := shelfAll(c)
+	if len(all) != 4 || all[0].MAC != "02:00:5e:00:00:c1" || all[1].IP != "10.9.9.10" {
+		t.Fatalf("the list comes first, an older entry with the same MAC is not shown twice: %+v", all)
+	}
+	out := shelfRemove(c, []shelfEntry{{Res: all[0]}})
+	if len(out.ReservationShelf) != 3 || len(out.Scopes["office"].Shelved) != 0 {
+		t.Fatalf("older entries move into the list on the first change: %d / %d", len(out.ReservationShelf), len(out.Scopes["office"].Shelved))
+	}
+	if len(c.ReservationShelf) != 2 || len(c.Scopes["office"].Shelved) != 3 {
+		t.Fatal("the original was changed")
+	}
+	delete(c.Scopes, "office")
+	if len(shelfAll(c)) != 2 {
+		t.Fatal("removing a scope must not take the cluster's shelf with it")
 	}
 }
 
@@ -114,9 +135,9 @@ func TestShelfProposeKeepsHostPartForOtherPrefixLengths(t *testing.T) {
 func TestShelfRemoveAndApplied(t *testing.T) {
 	c := shelfCluster()
 	entries := shelfEntries(c)
-	out := shelfRemove(c.Scopes, entries[:1])
-	if len(out["office"].Shelved) != 2 || len(c.Scopes["office"].Shelved) != 3 {
-		t.Fatalf("%d / original %d", len(out["office"].Shelved), len(c.Scopes["office"].Shelved))
+	out := shelfRemove(c, entries[:1])
+	if len(out.ReservationShelf) != 2 || len(c.Scopes["office"].Shelved) != 3 {
+		t.Fatalf("%d / original %d", len(out.ReservationShelf), len(c.Scopes["office"].Shelved))
 	}
 	rows := []resImportRow{{Line: 1, IP: "10.20.40.60", MAC: "02:00:5e:00:00:a1"}, {Line: 2, IP: "10.20.40.31", MAC: "02:00:5e:00:00:a2"}, {Line: 3, IP: "10.20.40.31", MAC: "02:00:5e:00:00:99"}}
 	checked := resCheckImport(c, "lab", rows)
@@ -127,11 +148,8 @@ func TestShelfRemoveAndApplied(t *testing.T) {
 }
 
 func TestShelfKeysAndPagesRender(t *testing.T) {
-	if s, m, ok := splitShelfKey("my|scope|02:00:5e:00:00:a1"); !ok || s != "my|scope" || m != "02:00:5e:00:00:a1" {
-		t.Fatalf("%q %q %v", s, m, ok)
-	}
-	if _, _, ok := splitShelfKey("nobar"); ok {
-		t.Fatal("accepted")
+	if k := (shelfEntry{Res: config.Reservation{MAC: "02:00:5E:00:00:A1"}}).Key(); k != "02:00:5e:00:00:a1" {
+		t.Fatalf("key %q", k)
 	}
 	c := shelfCluster()
 	data, _ := shelfCopyRows(c, "lab", shelfEntries(c))
@@ -174,17 +192,38 @@ func TestImportOntoTheShelfSkipsNetworkChecks(t *testing.T) {
 	if !strings.Contains(got[3].Note(), "in use as a reservation of scope office") {
 		t.Errorf("no in-use note: %s", got[3].Note())
 	}
-	next, n, _ := resApplyImportTo(c.Scopes["office"], got, map[int]bool{0: true, 1: true, 3: true}, func() string { return "new-id" }, true)
-	if n != 3 || len(next.Shelved) != 6 || len(next.Reservations) != len(c.Scopes["office"].Reservations) {
-		t.Fatalf("added %d, shelved %d, reservations %d", n, len(next.Shelved), len(next.Reservations))
+	next, n, _ := resApplyToShelf(c, got, map[int]bool{0: true, 1: true, 3: true}, func() string { return "new-id" })
+	if n != 3 || len(next.ReservationShelf) != 6 || len(next.Scopes["office"].Reservations) != len(c.Scopes["office"].Reservations) {
+		t.Fatalf("added %d, shelved %d, reservations %d", n, len(next.ReservationShelf), len(next.Scopes["office"].Reservations))
 	}
-	if next.Shelved[len(next.Shelved)-3].Description != "other site" {
-		t.Errorf("description lost: %+v", next.Shelved)
+	if next.ReservationShelf[len(next.ReservationShelf)-3].Description != "other site" {
+		t.Errorf("description lost: %+v", next.ReservationShelf)
 	}
-	if best := resBestScope(c, rows[1:2]); best != "office" {
-		t.Errorf("best scope %q", best)
+	if len(next.Scopes["office"].Shelved) != 0 {
+		t.Error("older entries must move into the cluster's list")
 	}
-	if best := resBestScope(c, nil); best != "lab" {
-		t.Errorf("first scope by name expected, got %q", best)
+}
+
+func TestPendingListsShelfChanges(t *testing.T) {
+	old := config.ScopeConfig{}
+	next := config.ScopeConfig{Shelved: []config.Reservation{{MAC: "02:00:5e:00:00:a1", IP: "10.20.30.31", Hostname: "ap-1"}}}
+	got := strings.Join(diffScopeFields(old, next), "\n")
+	if !strings.Contains(got, "shelf: reservation added: 02:00:5e:00:00:a1") {
+		t.Fatalf("a staged shelf entry must show on the Pending page: %q", got)
+	}
+	if strings.Contains(strings.Join(diffScopeFields(next, next), ""), "shelf") {
+		t.Fatal("an unchanged shelf is not a change")
+	}
+}
+
+func TestShelfChangesAreWithinScopeRightsAndListedOnPending(t *testing.T) {
+	live := shelfCluster()
+	cand := live
+	cand.ReservationShelf = []config.Reservation{{MAC: "02:00:5e:00:00:c1", IP: "10.9.9.9", Hostname: "x"}}
+	if out := outsideScopeRights(live, cand); out != nil {
+		t.Fatalf("a scope admin keeps reservations, so the shelf too: %v", out)
+	}
+	if d := diffClusterFields(live, cand); len(d) != 1 || d[0].Label != "reservation_shelf" || !strings.Contains(d[0].Detail, "02:00:5e:00:00:c1") {
+		t.Fatalf("%+v", d)
 	}
 }

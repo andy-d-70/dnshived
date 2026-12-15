@@ -108,6 +108,7 @@ func baseReplicated(c *Cluster) []byte {
 func withoutLaterFields(c *Cluster) *Cluster {
 	cp := *c
 	cp.OwnServers, cp.KeepDnsmasq, cp.DNSRebindProtection, cp.DNSRebindAllow = false, false, false, nil
+	cp.ReservationShelf = nil
 	return &cp
 }
 
@@ -134,7 +135,7 @@ func (c *Cluster) v2Extra() documentV2Extra {
 		SanityCheckDisabled: c.SanityCheckDisabled, BackupEnabled: c.BackupEnabled,
 		BackupIntervalHours: c.BackupIntervalHours, BackupRetentionCount: c.BackupRetentionCount,
 		BackupPassword: c.BackupPassword, BackupReplicateToPeers: c.BackupReplicateToPeers,
-		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes), ReachTargets: c.ReachTargets,
+		Access: c.Access, ParkedScopes: normalizedParked(c.ParkedScopes), ReservationShelf: c.ReservationShelf, ReachTargets: c.ReachTargets,
 		ScopeStartBatch: c.ScopeStartBatch, OwnServers: c.OwnServers, KeepDnsmasq: c.KeepDnsmasq,
 		DNSRebindProtection: c.DNSRebindProtection, DNSRebindAllow: c.DNSRebindAllow,
 	}
