@@ -19,6 +19,14 @@ type vlansSeenRow struct {
 	Subnet  string
 	AddURL  string
 	LastAge string
+	Servers []vlansSeenServer
+}
+
+// vlansSeenServer is a DHCP server heard on a VLAN; Ours names the scope when the address is one of this cluster's own.
+type vlansSeenServer struct {
+	IP     string
+	Router string
+	Ours   string
 }
 
 type vlansSeenData struct {
@@ -62,9 +70,25 @@ func vlansSeenRows(c config.Cluster, host string, seen []vlanseen.Seen, now time
 		k := fmt.Sprintf("%s|%d", sc.Parent, sc.VLANID)
 		byVLAN[k] = append(byVLAN[k], name)
 	}
+	own := map[string]string{}
+	for name, sc := range c.Scopes {
+		add := func(v string) {
+			if h, _, _ := strings.Cut(strings.TrimSpace(v), "/"); h != "" {
+				own[h] = name
+			}
+		}
+		add(sc.VIP)
+		add(sc.NodeIP)
+		for _, v := range sc.NodeIPOverrides {
+			add(v)
+		}
+	}
 	var rows []vlansSeenRow
 	for _, s := range seen {
 		r := vlansSeenRow{Seen: s, Host: host, LastAge: vlanAge(s.Last, now)}
+		for _, sv := range s.Servers {
+			r.Servers = append(r.Servers, vlansSeenServer{IP: sv.IP, Router: sv.Router, Ours: own[sv.IP]})
+		}
 		var used []string
 		for k, names := range byVLAN {
 			if strings.HasSuffix(k, fmt.Sprintf("|%d", s.VLAN)) {
@@ -113,7 +137,7 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`<!doctype htm
 <tbody>{{range .Rows}}<tr>
 <td>{{.VLAN}}</td><td>{{.Interface}}</td>
 <td title="{{range .Subnets}}{{.CIDR}} ({{.Hosts}} hosts, from {{if eq .Source "dhcp"}}a DHCP reply{{else}}ARP/addresses: a /24 guess{{end}}) {{end}}">{{if .Subnet}}{{.Subnet}}{{else}}<span class="dim">unknown</span>{{end}}</td>
-<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{range .Servers}}{{.IP}}{{if .Router}} router {{.Router}}{{end}}; {{end}}">{{range .Servers}}{{.IP}} {{else}}<span class="dim">none heard</span>{{end}}</td>
+<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{range .Servers}}{{.IP}}{{if .Ours}} is this cluster (scope {{.Ours}}){{end}}{{if .Router}} router {{.Router}}{{end}}; {{end}}">{{range .Servers}}{{if .Ours}}<a href="/scopes/{{.Ours}}" title="Served by this cluster: scope {{.Ours}}">{{.IP}}</a>{{else}}{{.IP}}{{end}} {{else}}<span class="dim">none heard</span>{{end}}</td>
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Used}}">{{if .Used}}{{.Used}}{{else}}<span class="dim">no scope yet</span>{{end}}</td>
 <td style="white-space:nowrap">{{.LastAge}}</td>
 <td>{{if .AddURL}}<a class="lbtn primary" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
