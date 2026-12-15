@@ -820,8 +820,6 @@ never accepts a second server.</p>
 <h3 id="history">Probe history</h3>
 <p class="dim">The probe host can keep what it finds: every result, or only failures (with a "recovered" line when a failing scope answers again), separately for DHCP and DNS. Manual probes follow the DHCP setting. Off by default. Each record is also written to the probe host's syslog (tag dnshived-probe-history) unless that is switched off here.
 <a href="/probes/history">Open the history</a>.</p>
-<h3 id="vlans">VLANs seen</h3>
-<p class="dim">VLANs, DHCP servers and networks the probe host hears on its trunk, without sending anything. <a href="/probes/vlans">Open the list</a> to turn a VLAN without a scope into one.</p>
 {{range .HistoryHosts}}
 <h4>{{.Name}}</h4>
 {{if .Err}}<p class="warn" title="The probe host did not answer GET /api/v1/history; it may run an older version.">History not available: {{.Err}}</p>{{else}}
@@ -838,6 +836,12 @@ never accepts a second server.</p>
 </form>{{end}}
 {{end}}
 </section>
+<section class="tab-pane" id="tab-vlans" data-tab="VLANs seen" data-tab-order="6">
+<h3 id="vlans">VLANs seen</h3>
+<p class="dim">The VLANs, DHCP servers and networks the probe host hears on its trunk, without sending anything. A VLAN without a scope can be turned into one.
+<a href="/probes/vlans">Open the list</a>.</p>
+</section>
+
 <section class="tab-pane" id="tab-behavior" data-tab="Behavior" data-tab-order="5">
 <h3>Probe behavior settings</h3>
 <form method="post" action="/probes/settings" onsubmit="return confirm('This will stage these probe settings as a pending change on every configured node — nothing is applied until you commit from Pending changes. Continue?')">
