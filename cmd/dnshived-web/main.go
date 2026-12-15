@@ -282,6 +282,8 @@ func main() {
 	mux.HandleFunc("GET /scopes/move-all", requirePermission(store, webauth.PermEditScopes, handleMoveAllForm(ref)))
 	mux.HandleFunc("POST /scopes/move-all/check", requirePermission(store, webauth.PermEditScopes, handleMoveAllCheck(ref)))
 	mux.HandleFunc("POST /scopes/move-all/apply", requirePermission(store, webauth.PermEditScopes, handleMoveAllApply(ref)))
+	mux.HandleFunc("GET /scopes/batch", requirePermission(store, webauth.PermViewStatus, handleScopesBatch(ref, templates)))
+	mux.HandleFunc("POST /scopes/batch", requirePermission(store, webauth.PermEditScopes, handleScopesBatch(ref, templates)))
 	mux.HandleFunc("/scopes/wizard", requirePermission(store, webauth.PermViewStatus, handleScopeWizard(ref, templates)))
 	mux.HandleFunc("POST /scopes/wizard", requirePermission(store, webauth.PermEditScopes, handleScopeWizard(ref, templates)))
 	mux.HandleFunc("/templates/new", requirePermission(store, webauth.PermViewStatus, handleTemplateNew(ref, templates)))

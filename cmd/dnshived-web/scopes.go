@@ -165,6 +165,7 @@ var scopesTmpl = template.Must(newTemplate("scopes").Parse(`<!doctype html>
 <span class="listidle" data-sel-idle="scopes" style="display:flex;gap:.4rem;align-items:center">
 {{if gt .Total 0}}<form method="post" action="/scopes/rebalance-all" onsubmit="return confirm('Approve a rebalance to each scope\'s own preferred core, cluster-wide? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and each scope only actually moves once its own preferred core is confirmed alive and stable. Continue?')" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now, for every scope at once" title="Moves every scope to its own preferred core. This is not a trivial change: it is staged as a pending change on every node and nothing happens until you review and commit it."><button class="lbtn caution" type="submit" class="btn-quiet">Rebalance all&hellip;</button></form>{{end}}
 <a class="lbtn" href="/scopes/move-all">Move scopes…</a>
+<a class="lbtn" href="/scopes/batch" title="add, copy or edit many scopes at once from a VLAN range and a network range">Batch…</a>
 <a class="lbtn" href="/reservations/import" title="add reservations to a scope from pasted lines, a CSV file or a pfSense export">Import reservations…</a>
 <a class="lbtn primary" href="/scopes/wizard">+ Add scope</a>
 </span>
