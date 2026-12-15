@@ -1,5 +1,17 @@
 # dnshived Changelog
 
+## 0.9.8.13 — in development
+
+**Added**
+- The web UI logs out after a time without input and shows the login page again: 30 minutes unless changed under Security, Password policy (5 to 720). Pages that refresh themselves no longer keep a session alive.
+- Translations: texts can come from `languages/`, with English as master and default. The menu and the login page are translated so far (German); everything else is still English.
+
+**Fixed**
+
+- With `own_servers` on, the scope page no longer offers to restart a dnsmasq or shows its log.
+- Removing the package also removes the VLAN interfaces dnshived created. Those created by an earlier version go at the next reboot.
+- A cluster without any scope to serve no longer logs a lease-store error about the DHCP relay, which is not running then.
+
 ## 0.9.8.12 — released
 
 **Going back**

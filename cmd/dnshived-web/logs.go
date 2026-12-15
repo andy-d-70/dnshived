@@ -98,7 +98,7 @@ type logRow struct {
 	Message   string
 }
 
-var logsTmpl = template.Must(template.New("logs").Parse(`<!doctype html>
+var logsTmpl = template.Must(newTemplate("logs").Parse(`<!doctype html>
 <title>dnshived-web — logs</title>
 ` + styleHTML + logModalScriptHTML + `
 ` + navHTML + `

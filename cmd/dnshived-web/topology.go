@@ -685,7 +685,7 @@ width:100%;box-shadow:0 10px 30px rgba(0,0,0,.28);position:relative}
 .popup-inner ul{margin:.5rem 0 0;padding-left:1.15rem}
 </style>`
 
-var topologyTmpl = template.Must(template.New("topology").Parse(`<!doctype html>
+var topologyTmpl = template.Must(newTemplate("topology").Parse(`<!doctype html>
 <title>dnshived-web — topology</title>
 ` + styleHTML + topologyStyleHTML + `
 ` + navHTML + `

@@ -902,7 +902,7 @@ function addSelectedDNSChecks(){
 </form>
 </section>`
 
-var probesTmpl = template.Must(template.New("probes").Parse(`` + probeCellDefineHTML + pagerBarDefineHTML + `{{define "probe-results-body"}}{{template "pagerbar" .PagerTop}}
+var probesTmpl = template.Must(newTemplate("probes").Parse(`` + probeCellDefineHTML + pagerBarDefineHTML + `{{define "probe-results-body"}}{{template "pagerbar" .PagerTop}}
 <div class="table-wrap">
 <table class="list-table probe-table" border="1" cellpadding="4" cellspacing="0">
 <colgroup><col class="sel-col"><col style="width:8%"><col style="width:10%"><col style="width:8%"><col style="width:6%"><col style="width:10%"><col style="width:9%"><col style="width:8%"><col style="width:9%">{{range .ProbeHostNames}}<col style="width:22rem">{{end}}<col style="width:3.5rem"></colgroup>
@@ -998,7 +998,7 @@ type probeChecksErrData struct {
 
 // probeChecksErrTmpl is the page a refused save of the DNS checks shows: the
 // reasons per line and the typed text, so nothing has to be retyped.
-var probeChecksErrTmpl = template.Must(template.New("probe-checks-err").Parse(`<!doctype html>
+var probeChecksErrTmpl = template.Must(newTemplate("probe-checks-err").Parse(`<!doctype html>
 <title>dnshived-web — probes</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `
@@ -1014,7 +1014,7 @@ var probeChecksErrTmpl = template.Must(template.New("probe-checks-err").Parse(`<
 `))
 
 // noProbeHostTmpl is the page shown when zero probe hosts are configured.
-var noProbeHostTmpl = template.Must(template.New("no-probe-host").Parse(`<!doctype html>
+var noProbeHostTmpl = template.Must(newTemplate("no-probe-host").Parse(`<!doctype html>
 <title>dnshived-web — probes</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `
@@ -1574,7 +1574,7 @@ func wantsFragment(r *http.Request) bool { return r.URL.Query().Get("fragment") 
 func renderProbeDetail(w http.ResponseWriter, r *http.Request, data probeDetailData) {
 	if wantsFragment(r) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := probeDetailFragmentTmpl.ExecuteTemplate(w, "fragment", data); err != nil {
+		if err := localized(probeDetailFragmentTmpl, w).ExecuteTemplate(w, "fragment", data); err != nil {
 			fmt.Fprintf(w, "<p class=\"crit\">render error: %v</p>", err)
 		}
 		return
@@ -1700,7 +1700,7 @@ func handleProbeRefresh(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var probeDetailTmpl = template.Must(template.New("probe-detail").Parse(`<!doctype html>
+var probeDetailTmpl = template.Must(newTemplate("probe-detail").Parse(`<!doctype html>
 <title>dnshived-web — probe detail</title>
 ` + styleHTML + `
 ` + navHTML + `

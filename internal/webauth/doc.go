@@ -59,10 +59,11 @@ type replicatedBody struct {
 	PublicURL         string           `json:"public_url"`
 	MinPasswordLength int              `json:"min_password_length"`
 	Notify            *notify.Settings `json:"notify,omitempty"`
+	IdleMinutes       int              `json:"idle_minutes,omitempty"`
 }
 
 func (s *Store) bodyHashLocked() string {
-	data, err := json.Marshal(replicatedBody{s.SessionKey, s.Users, s.Resets, s.SMTP, s.PublicURL, s.MinPasswordLength, s.Notify})
+	data, err := json.Marshal(replicatedBody{s.SessionKey, s.Users, s.Resets, s.SMTP, s.PublicURL, s.MinPasswordLength, s.Notify, s.IdleMinutes})
 	if err != nil {
 		return ""
 	}
@@ -105,6 +106,7 @@ func (s *Store) replaceWith(f *Store) {
 	}
 	s.PublicURL = f.PublicURL
 	s.MinPasswordLength = f.MinPasswordLength
+	s.IdleMinutes = f.IdleMinutes
 	s.Notify = nil
 	if f.Notify != nil {
 		n := f.Notify.Clone()

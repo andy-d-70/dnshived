@@ -15,7 +15,7 @@ import (
 
 // scopeDefaultsFormTmpl renders "Scope VIP preference" and "New-scope
 // defaults" under Scope general options.
-var scopeDefaultsFormTmpl = template.Must(template.New("scope_defaults").Parse(`<!doctype html>
+var scopeDefaultsFormTmpl = template.Must(newTemplate("scope_defaults").Parse(`<!doctype html>
 <title>dnshived-web — scope general options</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `

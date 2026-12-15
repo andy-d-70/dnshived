@@ -212,7 +212,7 @@ func applyScopeGroupIfAssigned(w http.ResponseWriter, r *http.Request, cfg *WebC
 		hidden, "/groups", "/groups", "back to scope groups")
 }
 
-var scopeGroupListTmpl = template.Must(template.New("groups-list").Parse(`<!doctype html>
+var scopeGroupListTmpl = template.Must(newTemplate("groups-list").Parse(`<!doctype html>
 <title>dnshived-web — Scope groups</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -237,7 +237,7 @@ group, see <a href="/rollout">mass-rollout</a>.</p>
 <p><a href="/groups/new">+ New scope group</a></p>
 `))
 
-var scopeGroupEditTmpl = template.Must(template.New("group-edit").Parse(`<!doctype html>
+var scopeGroupEditTmpl = template.Must(newTemplate("group-edit").Parse(`<!doctype html>
 <title>dnshived-web — Scope group</title>
 ` + styleHTML + `
 ` + navHTML + `

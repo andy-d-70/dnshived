@@ -237,7 +237,7 @@ func handleConfigGet(ref *configRef) http.HandlerFunc {
 		data.ThisVersion = version
 		data.ReachLine, data.ReachTip = reachSummary(fetchAllStatus(cfg, allNodes))
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := configFormTmpl.Execute(w, data); err != nil {
+		if err := localized(configFormTmpl, w).Execute(w, data); err != nil {
 			log.Printf("[ERROR] render config form: %v", err)
 		}
 	}
@@ -311,7 +311,7 @@ func handleScopesConfigGet(ref *configRef) http.HandlerFunc {
 		data := buildScopesFormData(c, node)
 		data.Pending = isPending
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := scopesConfigFormTmpl.Execute(w, data); err != nil {
+		if err := localized(scopesConfigFormTmpl, w).Execute(w, data); err != nil {
 			log.Printf("[ERROR] render scopes config form: %v", err)
 		}
 	}
@@ -541,7 +541,7 @@ func handleDHCPDNSConfigGet(ref *configRef, store *TemplateStore) http.HandlerFu
 			ClientDNSTemplates: buildTemplateRows(store.ByKind(TemplateKindClientDNS)),
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := dhcpDNSConfigFormTmpl.Execute(w, data); err != nil {
+		if err := localized(dhcpDNSConfigFormTmpl, w).Execute(w, data); err != nil {
 			log.Printf("[ERROR] render dhcp/dns config form: %v", err)
 		}
 	}
@@ -712,7 +712,7 @@ func pushConfigDirectFanout(w http.ResponseWriter, cfg *WebConfig, payload confi
 
 	if err := checkNodeIPCollisions(payload, nodes); err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — save result</title>\n"+styleHTML+navHTML+"\n")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — save result</title>\n"+styleHTML+navFor(w)+"\n")
 		fmt.Fprintf(w, "<h1 class=\"crit\">Refused — would create a duplicate node_ip</h1>\n<p>%s</p>\n<p><a href=\"%s\">%s</a></p>\n",
 			template.HTMLEscapeString(err.Error()), backLink, backText)
 		return
@@ -939,7 +939,7 @@ func pushConfigViaCoordinator(w http.ResponseWriter, cfg *WebConfig, payload con
 	nodes := nodesIncludingSelf(cfg)
 	if err := checkNodeIPCollisions(payload, nodes); err != nil {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — save result</title>\n"+styleHTML+navHTML+"\n")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — save result</title>\n"+styleHTML+navFor(w)+"\n")
 		fmt.Fprintf(w, "<h1 class=\"crit\">Refused — would create a duplicate node_ip</h1>\n<p>%s</p>\n<p><a href=\"%s\">%s</a></p>\n",
 			template.HTMLEscapeString(err.Error()), backLink, backText)
 		return

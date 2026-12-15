@@ -147,7 +147,7 @@ func closePlainAfterAdopt(entry NodeConfig) string {
 	return "The probe is pinned and its plain HTTP port is being closed.\n"
 }
 
-var pinNowTmpl = template.Must(template.New("pin-now").Parse(`<!doctype html>
+var pinNowTmpl = template.Must(newTemplate("pin-now").Parse(`<!doctype html>
 <title>dnshived-web — pin probe certificate</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -258,7 +258,7 @@ func replaceProbeHost(cfgPath string, ref *configRef, host NodeConfig) error {
 	return nil
 }
 
-var pinResultTmpl = template.Must(template.New("pin-result").Parse(`<!doctype html>
+var pinResultTmpl = template.Must(newTemplate("pin-result").Parse(`<!doctype html>
 <title>dnshived-web — probe pinned</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -296,7 +296,7 @@ func handleProbePinNow(cfgPath string, ref *configRef) http.HandlerFunc {
 		user, _ := userFromContext(r)
 		if !proven {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			_ = pinNowTmpl.Execute(w, map[string]string{"Addr": host.Addr, "Fingerprint": info.TLSFingerprint})
+			_ = localized(pinNowTmpl, w).Execute(w, map[string]string{"Addr": host.Addr, "Fingerprint": info.TLSFingerprint})
 			return
 		}
 
@@ -332,7 +332,7 @@ func handleProbePinNow(cfgPath string, ref *configRef) http.HandlerFunc {
 		}
 		pushAudit(host, user.Name, "probe.token_rotate", summary)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = pinResultTmpl.Execute(w, map[string]interface{}{"Addr": host.Addr, "Rotated": rotateErr == "", "RotateErr": rotateErr})
+		_ = localized(pinResultTmpl, w).Execute(w, map[string]interface{}{"Addr": host.Addr, "Rotated": rotateErr == "", "RotateErr": rotateErr})
 	}
 }
 

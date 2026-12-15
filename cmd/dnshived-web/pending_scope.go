@@ -251,7 +251,7 @@ type pendingConfirmData struct {
 	Authors pendingAuthors
 }
 
-var pendingConfirmTmpl = template.Must(template.New("pendingconfirm").Parse(`<!doctype html>
+var pendingConfirmTmpl = template.Must(newTemplate("pendingconfirm").Parse(`<!doctype html>
 <title>dnshived-web — confirm</title>
 ` + styleHTML + navHTML + `
 <div class="pagehead"><h1>{{.Verb}} everyone's pending changes</h1></div>

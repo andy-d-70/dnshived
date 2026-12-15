@@ -574,7 +574,7 @@ func (d pendingPageData) Count() int {
 	return n
 }
 
-var pendingTmpl = template.Must(template.New("pending").Parse(`<!doctype html>
+var pendingTmpl = template.Must(newTemplate("pending").Parse(`<!doctype html>
 <title>dnshived-web — pending changes</title>
 ` + styleHTML + logModalScriptHTML + `
 <script>

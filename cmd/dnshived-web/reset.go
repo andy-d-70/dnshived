@@ -82,7 +82,7 @@ type resetPageData struct {
 	Done   bool
 }
 
-var forgotTmpl = template.Must(template.New("forgot").Parse(`<!doctype html>
+var forgotTmpl = template.Must(newTemplate("forgot").Parse(`<!doctype html>
 <title>dnshived-web — forgot password</title>
 ` + styleHTML + `
 <h1>Forgot password</h1>
@@ -96,7 +96,7 @@ var forgotTmpl = template.Must(template.New("forgot").Parse(`<!doctype html>
 </div>
 `))
 
-var resetTmpl = template.Must(template.New("reset").Parse(`<!doctype html>
+var resetTmpl = template.Must(newTemplate("reset").Parse(`<!doctype html>
 <title>dnshived-web — set new password</title>
 ` + styleHTML + `
 <h1>Set a new password</h1>

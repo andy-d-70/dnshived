@@ -277,7 +277,7 @@ type simulatorPageData struct {
 
 type simClientOption struct{ Value, Label string }
 
-var simulatorTmpl = template.Must(template.New("simulator").Parse(`<!doctype html>
+var simulatorTmpl = template.Must(newTemplate("simulator").Parse(`<!doctype html>
 <title>dnshived-web — client simulator</title>
 ` + styleHTML + `
 ` + navHTML + `

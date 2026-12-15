@@ -111,7 +111,7 @@ type cfgImportReportRow struct {
 	Unchanged int
 }
 
-var cfgImportTmpl = template.Must(template.New("import").Funcs(template.FuncMap{}).Parse(`<!doctype html>
+var cfgImportTmpl = template.Must(newTemplate("import").Funcs(template.FuncMap{}).Parse(`<!doctype html>
 <title>dnshived-web — import</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -195,7 +195,7 @@ func fillImportChoice(page *cfgImportPage, tok string, it importStashItem) {
 
 func renderCfgImport(w http.ResponseWriter, page cfgImportPage) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := cfgImportTmpl.Execute(w, page); err != nil {
+	if err := localized(cfgImportTmpl, w).Execute(w, page); err != nil {
 		http.Error(w, "render: "+err.Error(), http.StatusInternalServerError)
 	}
 }

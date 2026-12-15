@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	"dnshived/internal/passpolicy"
 	"dnshived/internal/webauth"
@@ -24,17 +25,18 @@ type userRow struct {
 }
 
 type usersPageData struct {
-	MinLength int
-	Users     []userRow
-	Roles     []string
-	Error     string
-	Notice    string
-	Edit      *userRow
-	Policy    bool
-	New       struct{ Name, Email, Role string }
+	MinLength   int
+	IdleMinutes int
+	Users       []userRow
+	Roles       []string
+	Error       string
+	Notice      string
+	Edit        *userRow
+	Policy      bool
+	New         struct{ Name, Email, Role string }
 }
 
-var usersTmpl = template.Must(template.New("users").Parse(`<!doctype html>
+var usersTmpl = template.Must(newTemplate("users").Parse(`<!doctype html>
 <title>dnshived-web — users</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -73,6 +75,13 @@ Also required: an uppercase letter, a digit, a special character, five different
 Existing passwords keep working until they are changed. <button type="submit">Save</button></p>
 </form>
 </div>
+<div class="card probe-card">
+<h3>Automatic logout</h3>
+<form method="post" action="/users/idle">
+<p>Log out after <input type="number" name="minutes" min="5" max="720" value="{{.IdleMinutes}}" style="width:5rem"> minutes without input (5 to 720).
+Pages that refresh themselves do not count. A session ends after 12 hours at the latest. <button type="submit">Save</button></p>
+</form>
+</div>
 {{else}}
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4" data-stack>
 <colgroup><col style="width:22%"><col style="width:14%"><col style="width:34%"><col style="width:16%"><col style="width:3.5rem"></colgroup>
@@ -106,7 +115,7 @@ Existing passwords keep working until they are changed. <button type="submit">Sa
 `))
 
 func usersData(store *webauth.Store, self string) usersPageData {
-	data := usersPageData{Roles: webauth.Roles, MinLength: passpolicy.ClampMin(store.PasswordMinLength())}
+	data := usersPageData{Roles: webauth.Roles, MinLength: passpolicy.ClampMin(store.PasswordMinLength()), IdleMinutes: int(store.IdleTimeout() / time.Minute)}
 	data.New.Role = webauth.RoleReadonly
 	for _, u := range store.List() {
 		data.Users = append(data.Users, userRow{User: u, Self: u.Name == self})

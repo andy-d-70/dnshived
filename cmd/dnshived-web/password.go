@@ -25,7 +25,7 @@ type passwordData struct {
 	Next     string
 }
 
-var passwordTmpl = template.Must(template.New("password").Parse(`<!doctype html>
+var passwordTmpl = template.Must(newTemplate("password").Parse(`<!doctype html>
 <title>dnshived-web — change password</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -51,7 +51,7 @@ func handlePasswordForm(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		user, _ := userFromContext(r)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := passwordTmpl.Execute(w, passwordData{Username: user.Name, Weak: r.URL.Query().Get("weak") == "1", Next: safeNext(r.URL.Query().Get("next"))}); err != nil {
+		if err := localized(passwordTmpl, w).Execute(w, passwordData{Username: user.Name, Weak: r.URL.Query().Get("weak") == "1", Next: safeNext(r.URL.Query().Get("next"))}); err != nil {
 			log.Printf("[PASSWORD] render form: %v", err)
 		}
 	}
@@ -64,7 +64,7 @@ func renderPasswordError(w http.ResponseWriter, username, msg string) {
 func renderPasswordStatus(w http.ResponseWriter, status int, username, msg string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	passwordTmpl.Execute(w, passwordData{Username: username, Error: msg})
+	localized(passwordTmpl, w).Execute(w, passwordData{Username: username, Error: msg})
 }
 
 // changePasswordFormHandler (POST /password) is the self-service
@@ -120,7 +120,7 @@ func changePasswordFormHandler(ref *configRef, store *webauth.Store, repl *authS
 			"The web-UI password of user "+user.Name+" was changed. If that was not you, ask an admin to reset it and check the audit log.")
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := passwordTmpl.Execute(w, passwordData{Username: user.Name, Success: true}); err != nil {
+		if err := localized(passwordTmpl, w).Execute(w, passwordData{Username: user.Name, Success: true}); err != nil {
 			log.Printf("[PASSWORD] render success: %v", err)
 		}
 	}

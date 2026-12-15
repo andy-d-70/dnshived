@@ -229,24 +229,24 @@ const navBrandMarkSVG = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/s
 
 const navHTML = `<script>document.documentElement.classList.add('js')</script>
 <div class="nav-outer">
-<nav id="mainnav" aria-label="Main">
-<a href="/" class="nav-item brand" title="overview of the whole cluster" data-match="/,/status"><span class="nav-name">` + navBrandMarkSVG + ` dnshived</span></a>
-<button type="button" class="nav-menu-toggle" id="nav-menu-toggle" aria-expanded="false" aria-controls="mainnav" onclick="dnshivedToggleNav()">&#9776; Menu</button>
-<a href="/scopes" class="nav-item" title="manage dhcp scopes, defaults for new scopes, topology" data-match="/scopes,/topology,/config/scopes"><span class="nav-name">Scopes</span></a>
-<a href="/probes" class="nav-item" title="dhcp and dns checks from the probe host" data-match="/probes,/config/probe-parallel"><span class="nav-name">Probes</span></a>
+<nav id="mainnav" aria-label="{{t "nav.label"}}">
+<a href="/" class="nav-item brand" title="{{t "nav.overview.title"}}" data-match="/,/status"><span class="nav-name">` + navBrandMarkSVG + ` dnshived</span></a>
+<button type="button" class="nav-menu-toggle" id="nav-menu-toggle" aria-expanded="false" aria-controls="mainnav" onclick="dnshivedToggleNav()">&#9776; {{t "nav.menu"}}</button>
+<a href="/scopes" class="nav-item" title="{{t "nav.scopes.title"}}" data-match="/scopes,/topology,/config/scopes"><span class="nav-name">{{t "nav.scopes"}}</span></a>
+<a href="/probes" class="nav-item" title="{{t "nav.probes.title"}}" data-match="/probes,/config/probe-parallel"><span class="nav-name">{{t "nav.probes"}}</span></a>
 <span class="nav-sep" aria-hidden="true"></span>
-<a href="/hosts" class="nav-item" title="hosts, default DHCP options, option sets, DNS server for clients" data-match="/hosts,/simulator,/config/dhcp,/optionsets,/groups,/rollout"><span class="nav-name">DHCP</span></a>
-<a href="/config/domains" class="nav-item" title="DNS domains and records, checks, record sets" data-match="/config/dns,/config/domains,/templates,/dns/store"><span class="nav-name">DNS</span></a>
-<a href="/users" class="nav-item" title="users, tokens, mail, password policy" data-match="/security,/users,/config/mail,/password"><span class="nav-name">Security</span></a>
-<a href="/notify" class="nav-item" title="summary report and alerts by impact" data-match="/notify"><span class="nav-name">Notify</span></a>
-<a href="/backup" class="nav-item" title="export, import, backup and restore" data-match="/backup,/config/export"><span class="nav-name">Maintenance</span></a>
-<a href="/config" class="nav-item" title="nodes, interfaces, cluster-wide settings" data-match="/config"><span class="nav-name">Cluster settings</span></a>
-<a href="/logs" class="nav-item" title="system log, audit log, daemons" data-match="/logs,/audit,/daemons"><span class="nav-name">Logs</span></a>
+<a href="/hosts" class="nav-item" title="{{t "nav.dhcp.title"}}" data-match="/hosts,/simulator,/config/dhcp,/optionsets,/groups,/rollout"><span class="nav-name">{{t "nav.dhcp"}}</span></a>
+<a href="/config/domains" class="nav-item" title="{{t "nav.dns.title"}}" data-match="/config/dns,/config/domains,/templates,/dns/store"><span class="nav-name">{{t "nav.dns"}}</span></a>
+<a href="/users" class="nav-item" title="{{t "nav.security.title"}}" data-match="/security,/users,/config/mail,/password"><span class="nav-name">{{t "nav.security"}}</span></a>
+<a href="/notify" class="nav-item" title="{{t "nav.notify.title"}}" data-match="/notify"><span class="nav-name">{{t "nav.notify"}}</span></a>
+<a href="/backup" class="nav-item" title="{{t "nav.maintenance.title"}}" data-match="/backup,/config/export"><span class="nav-name">{{t "nav.maintenance"}}</span></a>
+<a href="/config" class="nav-item" title="{{t "nav.cluster.title"}}" data-match="/config"><span class="nav-name">{{t "nav.cluster"}}</span></a>
+<a href="/logs" class="nav-item" title="{{t "nav.logs.title"}}" data-match="/logs,/audit,/daemons"><span class="nav-name">{{t "nav.logs"}}</span></a>
 </nav>
-<a href="/pending" class="nav-item nav-pending-btn" title="review and commit staged changes" data-match="/pending"><span class="nav-name">Pending changes<span id="pending-marker" title="a change is staged and waiting to be committed" style="visibility:hidden;margin-left:.3rem">&#9679;</span></span></a>
-<button type="button" id="theme_switcher" class="nav-theme-select" onclick="dnshivedCycleTheme()" title="color scheme — click to cycle">Theme</button>
-<details class="user-menu" id="user-menu"><summary class="nav-theme-select" title="your account"><span id="user-name">Account</span><span aria-hidden="true">&#9662;</span></summary>
-<div class="user-menu-list"><a href="/password">Change password</a><form method="post" action="/logout"><button type="submit" title="end this web-UI session">Log out</button></form></div></details>
+<a href="/pending" class="nav-item nav-pending-btn" title="{{t "nav.pending.title"}}" data-match="/pending"><span class="nav-name">{{t "nav.pending"}}<span id="pending-marker" title="{{t "nav.pending.marker"}}" style="visibility:hidden;margin-left:.3rem">&#9679;</span></span></a>
+<button type="button" id="theme_switcher" class="nav-theme-select" onclick="dnshivedCycleTheme()" title="{{t "theme.scheme"}} — {{t "theme.cycle"}}">{{t "theme.button"}}</button>
+<details class="user-menu" id="user-menu"><summary class="nav-theme-select" title="{{t "account.title"}}"><span id="user-name">{{t "account.label"}}</span><span aria-hidden="true">&#9662;</span></summary>
+<div class="user-menu-list"><a href="/password">{{t "account.password"}}</a><form method="post" action="/logout"><button type="submit" title="{{t "account.logout.title"}}">{{t "account.logout"}}</button></form>{{range languages}}{{if ne .Code lang}}<a href="/language?lang={{.Code}}">{{.Name}}</a>{{end}}{{end}}</div></details>
 </div>
 <script>
 document.addEventListener('click',function(e){var m=document.getElementById('user-menu');if(m&&m.open&&!m.contains(e.target)){m.removeAttribute('open')}});
@@ -285,12 +285,12 @@ function dnshivedToggleNav(){
 // Click-to-cycle color scheme, persisted in
 // localStorage['dnshived-theme'].
 var DNSHIVED_THEME_CYCLE = ['normal', 'glowing', 'dark'];
-var DNSHIVED_THEME_LABELS = {normal: 'Normal', glowing: 'Glowing', dark: 'Dark'};
+var DNSHIVED_THEME_LABELS = {normal: {{t "theme.normal"}}, glowing: {{t "theme.glowing"}}, dark: {{t "theme.dark"}}};
 function dnshivedApplyTheme(t){
   if(t==='normal'){ document.documentElement.removeAttribute('data-theme'); }
   else { document.documentElement.setAttribute('data-theme', t); }
   var btn=document.getElementById('theme_switcher');
-  if(btn) btn.title='color scheme: '+(DNSHIVED_THEME_LABELS[t]||'Normal')+' — click to cycle';
+  if(btn) btn.title={{t "theme.scheme"}}+': '+(DNSHIVED_THEME_LABELS[t]||DNSHIVED_THEME_LABELS.normal)+' — '+{{t "theme.cycle"}};
 }
 (function(){
   try{ dnshivedApplyTheme(localStorage.getItem('dnshived-theme')||'normal'); }catch(e){}
@@ -534,7 +534,7 @@ function dnshivedCycleTheme(){
   try{ localStorage.setItem('dnshived-theme', next); }catch(e){}
   dnshivedApplyTheme(next);
 }
-</script>` + footerHTML + pagerScriptHTML + comboboxScriptHTML + columnsScriptHTML
+</script>` + idleScriptHTML + footerHTML + pagerScriptHTML + comboboxScriptHTML + columnsScriptHTML
 
 // styleHTML is inserted right after <title> on every page (see its call
 // sites).
@@ -975,7 +975,7 @@ func securityTabs(active string) string {
 func renderTemplate(w http.ResponseWriter, tmpl *template.Template, data interface{}, name string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := tmpl.Execute(w, data); err != nil {
+	if err := localized(tmpl, w).Execute(w, data); err != nil {
 		log.Printf("[ERROR] render %s page: %v", name, err)
 	}
 }

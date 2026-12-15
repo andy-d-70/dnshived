@@ -158,7 +158,7 @@ func handleRollout(ref *configRef, store *TemplateStore) http.HandlerFunc {
 	}
 }
 
-var rolloutTmpl = template.Must(template.New("rollout").Parse(`<!doctype html>
+var rolloutTmpl = template.Must(newTemplate("rollout").Parse(`<!doctype html>
 <title>dnshived-web — Mass-rollout</title>
 ` + styleHTML + `
 ` + navHTML + `

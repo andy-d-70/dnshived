@@ -22,6 +22,7 @@ const (
 	itemPublicURL = "public_url"
 	itemMinLen    = "min_password_length"
 	itemNotify    = "notify"
+	itemIdle      = "idle_minutes"
 )
 
 // Items returns the document's content split into items.
@@ -67,6 +68,11 @@ func (s *Store) Items() (map[string][]byte, error) {
 			return nil, err
 		}
 	}
+	if s.IdleMinutes != 0 {
+		if err := put(itemIdle, s.IdleMinutes); err != nil {
+			return nil, err
+		}
+	}
 	if s.Notify != nil {
 		if err := put(itemNotify, s.Notify); err != nil {
 			return nil, err
@@ -105,6 +111,8 @@ func (s *Store) WithItems(items map[string][]byte) (*Store, error) {
 			err = json.Unmarshal(raw, &n.PublicURL)
 		case key == itemMinLen:
 			err = json.Unmarshal(raw, &n.MinPasswordLength)
+		case key == itemIdle:
+			err = json.Unmarshal(raw, &n.IdleMinutes)
 		case key == itemNotify:
 			n.Notify = &notify.Settings{}
 			err = json.Unmarshal(raw, n.Notify)

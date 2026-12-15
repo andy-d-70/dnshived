@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"dnshived/internal/ownership"
 )
@@ -60,6 +61,8 @@ type Store struct {
 	Notify *notify.Settings `json:"notify,omitempty"`
 	// MinPasswordLength is the password policy's minimum length; 0 means the default.
 	MinPasswordLength int `json:"min_password_length,omitempty"`
+	// IdleMinutes is how long a web session lasts without input; 0 means the default.
+	IdleMinutes int `json:"idle_minutes,omitempty"`
 
 	mu sync.RWMutex
 }
@@ -69,6 +72,24 @@ func (s *Store) PasswordMinLength() int {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.MinPasswordLength
+}
+
+// The bounds of IdleMinutes. The upper one is the longest a session lasts at all.
+const (
+	DefaultIdleMinutes = 30
+	MinIdleMinutes     = 5
+	MaxIdleMinutes     = 12 * 60
+)
+
+// IdleTimeout returns how long a session lasts without input.
+func (s *Store) IdleTimeout() time.Duration {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	m := s.IdleMinutes
+	if m < MinIdleMinutes || m > MaxIdleMinutes {
+		m = DefaultIdleMinutes
+	}
+	return time.Duration(m) * time.Minute
 }
 
 // Load reads and parses a credentials file.

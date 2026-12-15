@@ -5,7 +5,7 @@ package main
 
 import "html/template"
 
-var dhcpDNSConfigFormTmpl = template.Must(template.New("config-dhcp-dns").Parse(`<!doctype html>
+var dhcpDNSConfigFormTmpl = template.Must(newTemplate("config-dhcp-dns").Parse(`<!doctype html>
 <title>dnshived-web — {{.Title}}</title>
 ` + styleHTML + templateBuilderStyleHTML + `
 ` + navHTML + pendingBannerHTML + `

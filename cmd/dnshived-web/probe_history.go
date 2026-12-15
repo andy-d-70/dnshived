@@ -205,7 +205,7 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%d B", n)
 }
 
-var historyPageTmpl = template.Must(template.New("probe-history").Parse(`<!doctype html>
+var historyPageTmpl = template.Must(newTemplate("probe-history").Parse(`<!doctype html>
 <title>dnshived-web — probe history</title>
 ` + styleHTML + `
 ` + navHTML + `

@@ -402,7 +402,7 @@ type bulkPreviewData struct {
 	Hidden  []formField
 }
 
-var bulkPreviewTmpl = template.Must(template.New("bulk").Parse(`<!doctype html>
+var bulkPreviewTmpl = template.Must(newTemplate("bulk").Parse(`<!doctype html>
 <title>dnshived-web — bulk edit</title>
 ` + styleHTML + navHTML + `
 <div class="pagehead"><h1>Bulk edit: {{.Name}}</h1></div>

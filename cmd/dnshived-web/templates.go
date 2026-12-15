@@ -58,7 +58,7 @@ func buildTemplateRows(list []Template) []templateRow {
 	return rows
 }
 
-var newTemplateWizardTmpl = template.Must(template.New("template-new-wizard").Funcs(template.FuncMap{
+var newTemplateWizardTmpl = template.Must(newTemplate("template-new-wizard").Funcs(template.FuncMap{
 	"dnsBuilder":  dnsRecordBuilderHTML,
 	"dhcpBuilder": dhcpOptionBuilderHTML,
 }).Parse(`<!doctype html>
@@ -123,7 +123,7 @@ type newTemplateWizardData struct {
 	DomainInsert      template.HTML
 }
 
-var templateEditTmpl = template.Must(template.New("template-edit").Funcs(template.FuncMap{
+var templateEditTmpl = template.Must(newTemplate("template-edit").Funcs(template.FuncMap{
 	"dnsBuilder":  dnsRecordBuilderHTML,
 	"dhcpBuilder": dhcpOptionBuilderHTML,
 }).Parse(`<!doctype html>

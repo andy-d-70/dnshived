@@ -5,6 +5,7 @@ package main
 
 import (
 	"math"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
@@ -92,14 +93,15 @@ func TestNavHTML_BrandMarkIsInlineSVGNotImg(t *testing.T) {
 }
 
 func TestNavHTML_BrandIsNowTheOverviewLink(t *testing.T) {
-	if !strings.Contains(navHTML, `<a href="/" class="nav-item brand"`) {
-		t.Errorf("expected the brand itself to be a real link to \"/\", got:\n%s", navHTML)
+	nav := navFor(httptest.NewRecorder())
+	if !strings.Contains(nav, `<a href="/" class="nav-item brand"`) {
+		t.Errorf("expected the brand itself to be a real link to \"/\", got:\n%s", nav)
 	}
-	if !strings.Contains(navHTML, `title="overview of the whole cluster"`) {
+	if !strings.Contains(nav, `title="overview of the whole cluster"`) {
 		t.Error("expected the brand to carry an overview tooltip, since it is the only way to the overview")
 	}
-	if strings.Count(navHTML, `href="/"`) != 1 {
-		t.Errorf("expected exactly one link to \"/\" (the brand) now that the separate overview link is gone, got %d", strings.Count(navHTML, `href="/"`))
+	if strings.Count(nav, `href="/"`) != 1 {
+		t.Errorf("expected exactly one link to \"/\" (the brand) now that the separate overview link is gone, got %d", strings.Count(nav, `href="/"`))
 	}
 }
 
@@ -124,10 +126,11 @@ func TestNavHTML_EveryItemHasANameAndATooltip(t *testing.T) {
 }
 
 func TestNavHTML_ItemsAreInTheAgreedOrder(t *testing.T) {
+	nav := navFor(httptest.NewRecorder())
 	order := []string{`href="/"`, `href="/scopes"`, `href="/probes"`, `nav-sep`, `href="/hosts"`, `href="/config/domains"`, `href="/users"`, `href="/backup"`, `href="/config"`, `href="/logs"`}
 	last := -1
 	for _, want := range order {
-		idx := strings.Index(navHTML, want)
+		idx := strings.Index(nav, want)
 		if idx == -1 {
 			t.Fatalf("navHTML has no %s", want)
 		}
@@ -137,7 +140,7 @@ func TestNavHTML_ItemsAreInTheAgreedOrder(t *testing.T) {
 		last = idx
 	}
 	for _, label := range []string{"Scopes", "Probes", "DHCP", "DNS", "Security", "Maintenance", "Cluster settings", "Logs"} {
-		if !strings.Contains(navHTML, `<span class="nav-name">`+label+`</span>`) {
+		if !strings.Contains(nav, `<span class="nav-name">`+label+`</span>`) {
 			t.Errorf("navHTML has no item named %q", label)
 		}
 	}

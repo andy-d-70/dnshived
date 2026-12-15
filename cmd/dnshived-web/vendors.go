@@ -255,7 +255,7 @@ func handleVendorsCSV(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var vendorsTmpl = template.Must(template.New("vendors").Parse(`<!doctype html>
+var vendorsTmpl = template.Must(newTemplate("vendors").Parse(`<!doctype html>
 <title>dnshived-web — vendors</title>
 ` + styleHTML + `
 ` + navHTML + `

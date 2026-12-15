@@ -46,7 +46,7 @@ var mailColours = map[string][3]string{
 	notify.LevelOK:    {"#2e9d4f", "#e8f6ed", "#0a7a34"},
 }
 
-var notifyMailTmpl = template.Must(template.New("mail").Parse(`<!doctype html>
+var notifyMailTmpl = template.Must(newTemplate("mail").Parse(`<!doctype html>
 <html><body style="margin:0;padding:0;background:#f3f4f6;font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1f2937">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f3f4f6"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;overflow:hidden">

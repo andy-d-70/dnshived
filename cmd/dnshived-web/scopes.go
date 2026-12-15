@@ -151,7 +151,7 @@ func nodeDotClass(name string) string {
 func (r scopeRow) StatusIcon() string { return chipIcon(r.Class, r.Status) }
 func (r scopeRow) TokenClass() string { return nodeDotClass(r.Token) }
 
-var scopesTmpl = template.Must(template.New("scopes").Parse(`<!doctype html>
+var scopesTmpl = template.Must(newTemplate("scopes").Parse(`<!doctype html>
 <title>dnshived-web — scopes</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -720,7 +720,7 @@ func renderScopeDetail(w http.ResponseWriter, r *http.Request, data scopeDetailD
 	renderTemplate(w, scopeDetailTmpl, data, "scope-detail")
 }
 
-var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSectionsHTML + `<!doctype html>
+var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSectionsHTML + `<!doctype html>
 <title>dnshived-web — scope {{.Scope}}</title>
 ` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
 <h1 class="scope-title">Scope: {{.Scope}}</h1>
@@ -748,7 +748,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 <h3>Edit</h3>
 <form id="scope-edit-form" method="post" action="/scopes/{{.Scope}}/config" onsubmit="return confirm('This will stage this scope\'s settings as a pending change on every configured node — nothing is applied until you commit from Pending changes. Continue?')">
 <table border="1" cellpadding="4" cellspacing="0">
-<tr><td>name<br><small class="dim">renaming tears down and rebuilds this scope's own interface/dnsmasq unit on commit (same cost as any other scope add/remove) — the VIP/DHCP pool themselves are untouched</small></td><td><input name="new_name" value="{{.Scope}}"></td></tr>
+<tr><td>name<br><small class="dim">renaming tears down and rebuilds this scope's own interface on commit (same cost as any other scope add/remove) — the VIP/DHCP pool themselves are untouched</small></td><td><input name="new_name" value="{{.Scope}}"></td></tr>
 <tr><td>parent</td><td>
   <select name="parent">
     {{$cur := .EditScope.Parent}}
@@ -819,9 +819,9 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 <form method="post" action="/scopes/{{.Scope}}/delete" style="display:inline" onsubmit="return confirm('Really delete scope {{.Scope}}? This stages its removal as a pending change on every configured node — nothing is torn down until you commit from Pending changes, and the interface/dnsmasq unit only actually stop on the next daemon restart. Continue?')">
 <button type="submit" class="btn-danger">Delete this scope</button>
 </form>
-<p class="dim">dnsmasq process on {{.TargetNode}}: running as <strong class="{{if eq .DnsmasqRunningAs "root"}}warn{{end}}">{{.DnsmasqRunningAs}}</strong>{{if .DnsmasqPID}}, PID {{.DnsmasqPID}}{{end}} —
+{{if not .OwnServers}}<p class="dim">dnsmasq process on {{.TargetNode}}: running as <strong class="{{if eq .DnsmasqRunningAs "root"}}warn{{end}}">{{.DnsmasqRunningAs}}</strong>{{if .DnsmasqPID}}, PID {{.DnsmasqPID}}{{end}} —
 <a href="/daemons/{{.TargetNode}}/{{.DnsmasqRestartUnit}}/restart/confirm">Restart dnsmasq for this scope</a>
-<span title="dnsmasq has no live config reload (SIGHUP) — only a genuine restart is possible, which briefly interrupts DHCP/DNS for this scope on this node">(no reload — see tooltip)</span></p>
+<span title="dnsmasq has no live config reload (SIGHUP) — only a genuine restart is possible, which briefly interrupts DHCP/DNS for this scope on this node">(no reload — see tooltip)</span></p>{{end}}
 {{if .RenderedConfig}}
 <details><summary class="dim">Debug: this scope's own contribution to the shared central DHCP/DNS config</summary>
 <pre style="margin:.5rem 0;padding:.5rem;background:var(--panel);border:1px solid var(--border);overflow-x:auto">{{.RenderedConfig}}</pre>
@@ -847,7 +847,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 {{end}}
 {{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
 {{template "lease-sections" .}}
-<h2>dnsmasq log (last {{len .DnsmasqLog}} line(s) from {{.TargetNode}})</h2>
+{{if not .OwnServers}}<h2>dnsmasq log (last {{len .DnsmasqLog}} line(s) from {{.TargetNode}})</h2>
 {{if .DnsmasqLog}}
 <pre>{{range .DnsmasqLog}}{{.}}
 {{end}}</pre>
@@ -856,6 +856,7 @@ var scopeDetailTmpl = template.Must(template.New("scope-detail").Parse(leaseSect
 the shared central dnsmasq instance since the "relay everywhere"
 cutover, which has no per-scope log file of its own; see {{.TargetNode}}'s
 own Daemons page for the shared instance's real activity)</p>
+{{end}}
 {{end}}
 {{end}}
 ` + scopeColorPickerScriptHTML))
@@ -892,6 +893,7 @@ type scopeDetailData struct {
 	// TargetNode names which node this page's checks were actually evaluated
 	// on.
 	TargetNode         string
+	OwnServers         bool
 	DnsmasqLog         []string
 	DnsmasqPID         int
 	DnsmasqRunningAs   string
@@ -1084,6 +1086,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.ConfigError = "not present in cluster config (renamed or removed?)"
 		} else {
 			data.ConfigOK = true
+			data.OwnServers = c.OwnServers
 			data.VIP = sc.VIP
 			data.Gateway = sc.Gateway
 			data.DHCPStart, data.DHCPEnd = sc.DHCPRange[0], sc.DHCPRange[1]

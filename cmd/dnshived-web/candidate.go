@@ -298,7 +298,7 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, "<!doctype html><title>dnshived-web — pending change saved</title>\n"+styleHTML+navHTML+"\n")
+	fmt.Fprint(w, "<!doctype html><title>dnshived-web — pending change saved</title>\n"+styleHTML+navFor(w)+"\n")
 	if allOK {
 		fmt.Fprintf(w, "<h1 class=\"ok\">Staged on all %d node(s) — nothing applied yet</h1>\n"+
 			"<p>Review and commit (or discard) from <a href=\"/pending\">Pending changes</a>.</p>\n", len(nodes))

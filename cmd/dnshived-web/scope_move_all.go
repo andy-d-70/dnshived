@@ -113,7 +113,7 @@ type moveAllPageData struct {
 	Plan       *moveAllPlan
 }
 
-var moveAllTmpl = template.Must(template.New("moveall").Parse(`<!doctype html>
+var moveAllTmpl = template.Must(newTemplate("moveall").Parse(`<!doctype html>
 <title>dnshived-web — move scopes</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -156,7 +156,7 @@ func moveAllInterfaces(c config.Cluster) []string {
 func renderMoveAll(w http.ResponseWriter, data moveAllPageData, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	if err := moveAllTmpl.Execute(w, data); err != nil {
+	if err := localized(moveAllTmpl, w).Execute(w, data); err != nil {
 		fmt.Fprintf(w, "render error: %v", err)
 	}
 }

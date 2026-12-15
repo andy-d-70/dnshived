@@ -443,7 +443,7 @@ func handleDNSStore(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var dsTmpl = template.Must(template.New("dnsstore").Parse(`<!doctype html>
+var dsTmpl = template.Must(newTemplate("dnsstore").Parse(`<!doctype html>
 <title>dnshived-web — DNS store</title>
 ` + styleHTML + `
 ` + navHTML + `

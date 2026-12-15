@@ -763,7 +763,7 @@ type notifyPageData struct {
 	Notice    string
 }
 
-var notifyTmpl = template.Must(template.New("notify").Parse(`<!doctype html>
+var notifyTmpl = template.Must(newTemplate("notify").Parse(`<!doctype html>
 <title>dnshived-web — notify</title>
 ` + styleHTML + `
 ` + navHTML + `

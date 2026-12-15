@@ -201,7 +201,9 @@ its own admin token. It never writes `cluster.json` itself.
 - **Sessions:** a login form issues an HMAC-SHA256-signed cookie
   (`HttpOnly`, `SameSite=Lax`, `Secure` over TLS) naming the user and a
   per-user session epoch; it is valid on every core (shared key), for
-  30 minutes idle and 12 hours at most. A password, role or status
+  12 hours at most, and ends after 30 minutes without input (settable
+  from 5 to 720 minutes under Security, Password policy). Requests a
+  page makes by itself do not renew it. A password, role or status
   change and "sign out everywhere" bump the epoch, which ends every
   existing session at once. HTTP Basic credentials sent unprompted are
   still accepted for scripts; browsers are never challenged for them.

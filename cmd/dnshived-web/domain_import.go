@@ -249,7 +249,7 @@ type importPage struct {
 	Text    string
 }
 
-var importTmpl = template.Must(template.New("import").Parse(`<!doctype html>
+var importTmpl = template.Must(newTemplate("import").Parse(`<!doctype html>
 <title>dnshived-web — import records</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `

@@ -193,7 +193,7 @@ func handleOptionSetDelete(ref *configRef, store *TemplateStore) http.HandlerFun
 	}
 }
 
-var optionSetListTmpl = template.Must(template.New("optionsets-list").Parse(`<!doctype html>
+var optionSetListTmpl = template.Must(newTemplate("optionsets-list").Parse(`<!doctype html>
 <title>dnshived-web — Option sets</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -216,7 +216,7 @@ groups</a> to create those links across many scopes at once.</p>
 <p><a href="/optionsets/new">+ New option set</a></p>
 `))
 
-var optionSetEditTmpl = template.Must(template.New("optionset-edit").Parse(`<!doctype html>
+var optionSetEditTmpl = template.Must(newTemplate("optionset-edit").Parse(`<!doctype html>
 <title>dnshived-web — Option set</title>
 ` + styleHTML + `
 ` + navHTML + `

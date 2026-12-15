@@ -572,7 +572,7 @@ func handleDomainTTL(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var domEditorTmpl = template.Must(template.New("domains").Parse(pagerBarDefineHTML + `<!doctype html>
+var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTML + `<!doctype html>
 <title>dnshived-web — DNS domains</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `

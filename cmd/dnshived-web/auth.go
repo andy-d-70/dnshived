@@ -378,7 +378,7 @@ func requirePermission(store *webauth.Store, perm webauth.Permission, next http.
 // requirePermissionQuiet is requirePermission for a poll the page makes by itself:
 // the same checks, but it does not count as the operator using the UI.
 func requirePermissionQuiet(store *webauth.Store, perm webauth.Permission, next http.HandlerFunc) http.HandlerFunc {
-	return authenticate(store, permitted(perm, false, next))
+	return authenticateAs(store, false, permitted(perm, false, next))
 }
 
 func requirePermissionOrToken(store *webauth.Store, perm webauth.Permission, ref *configRef, next http.HandlerFunc) http.HandlerFunc {

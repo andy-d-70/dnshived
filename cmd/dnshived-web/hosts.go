@@ -540,7 +540,7 @@ func handleHosts(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var hostsTmpl = template.Must(template.New("hosts").Parse(`<!doctype html>
+var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
 <title>dnshived-web — hosts</title>
 ` + styleHTML + `
 ` + navHTML + `

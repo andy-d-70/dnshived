@@ -15,7 +15,8 @@ simulator, default options, option sets), DNS, Security (users, API tokens,
 mail and reset, password policy), Maintenance (backup, restore, export and
 import), Cluster settings (nodes, interfaces, addresses, access list) and Logs
 (general, audit, daemons, daemon logs), plus the Pending changes button, a
-Theme button and the account menu (your name, change password, log out). Long
+Theme button and the account menu (your name, change password, language, log
+out). The menu and the login page are also available in German. Long
 pages are split into tabs. Node colours are the same everywhere: core-1 purple,
 core-2 teal, core-3 brown. The footer line shows the cluster state, per-core uptime and load, the DHCP readout (active clients in the scopes the cores serve, then reservations), the configuration revision and the newest event; fields drop out at narrower widths.
 

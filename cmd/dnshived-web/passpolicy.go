@@ -70,6 +70,35 @@ func handleUsersPolicyPost(store *webauth.Store, repl *authSync, ref *configRef)
 	}
 }
 
+// handleUsersIdlePost (POST /users/idle) sets after how long without input a session ends.
+func handleUsersIdlePost(store *webauth.Store, repl *authSync, ref *configRef) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, _ := userFromContext(r)
+		fail := func(status int, msg string) {
+			data := usersData(store, actor.Name)
+			data.Policy, data.Error = true, msg
+			renderUsers(w, status, data)
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(r.FormValue("minutes")))
+		if err != nil || n < webauth.MinIdleMinutes || n > webauth.MaxIdleMinutes {
+			fail(http.StatusBadRequest, fmt.Sprintf("the idle time must be a number from %d to %d minutes", webauth.MinIdleMinutes, webauth.MaxIdleMinutes))
+			return
+		}
+		if err := repl.change(func(d *webauth.Store) error {
+			d.IdleMinutes = n
+			if n == webauth.DefaultIdleMinutes {
+				d.IdleMinutes = 0
+			}
+			return nil
+		}); err != nil {
+			fail(http.StatusInternalServerError, "save: "+err.Error())
+			return
+		}
+		auditAll(ref.Load(), actor.Name, "session.idle", fmt.Sprintf("web-UI logout without input set to %d minutes", n))
+		http.Redirect(w, r, "/users/policy?done="+url.QueryEscape(fmt.Sprintf("Logout after %d minutes without input.", n)), http.StatusSeeOther)
+	}
+}
+
 // passwordBarScriptHTML adds a fixed-width strength bar after every input marked data-pwbar. The
 // optional data-pwbar-name and data-pwbar-email name other fields of the same form that are
 // sent along, so the server can reject a password that contains them.

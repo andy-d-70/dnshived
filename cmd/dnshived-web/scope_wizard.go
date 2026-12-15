@@ -166,7 +166,7 @@ func templateJS(s string) string {
 	return string(b)
 }
 
-var wizardTmpl = template.Must(template.New("wizard").Funcs(template.FuncMap{
+var wizardTmpl = template.Must(newTemplate("wizard").Funcs(template.FuncMap{
 	"dhcpButtons": func(id string, rows []templateRow) template.HTML {
 		return wizardTemplateButtonsHTML(TemplateKindDHCP, id, rows)
 	},

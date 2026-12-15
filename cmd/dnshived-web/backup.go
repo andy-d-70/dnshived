@@ -82,7 +82,7 @@ type backupPageData struct {
 	CreateFailed    []string
 }
 
-var backupTmpl = template.Must(template.New("backup").Parse(`<!doctype html>
+var backupTmpl = template.Must(newTemplate("backup").Parse(`<!doctype html>
 <title>dnshived-web — maintenance</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -625,7 +625,7 @@ const reliabilityRestoreFieldHTML = `<p><label><input type="checkbox" name="rest
 	`Also restore trunk reliability history</label> ` +
 	`<span class="info-ico" title="off by default: a restored trust-index history is a stale snapshot from whenever the backup was taken — bringing it back only matters if you specifically want old flap history to keep influencing failover grace periods; most restores don't need this.">ⓘ</span></p>`
 
-var restoreTmpl = template.Must(template.New("restore").Parse(`<!doctype html>
+var restoreTmpl = template.Must(newTemplate("restore").Parse(`<!doctype html>
 <title>dnshived-web — restore from backup</title>
 ` + styleHTML + `
 ` + navHTML + `

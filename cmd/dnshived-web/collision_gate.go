@@ -169,7 +169,7 @@ func applyLinksWithCollisionGate(
 	pushCandidateAndRenderResult(w, cfg, payload, user, backLink, backText)
 }
 
-var collisionConfirmTmpl = template.Must(template.New("collision-confirm").Parse(`<!doctype html>
+var collisionConfirmTmpl = template.Must(newTemplate("collision-confirm").Parse(`<!doctype html>
 <title>dnshived-web — existing content found</title>
 ` + styleHTML + `
 ` + navHTML + `

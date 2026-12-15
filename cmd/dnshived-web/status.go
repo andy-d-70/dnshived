@@ -1249,7 +1249,7 @@ func interfaceHealthStatus(rows []statusRow) (text, class string) {
 	return fmt.Sprintf("%d issue(s) — %s", len(issues), strings.Join(issues, "; ")), "crit"
 }
 
-var statusTmpl = template.Must(template.New("status").Funcs(template.FuncMap{
+var statusTmpl = template.Must(newTemplate("status").Funcs(template.FuncMap{
 	"coherenceTitle": coherenceWarningTitle,
 }).Parse(`<!doctype html>
 <title>dnshived-web — overview</title>

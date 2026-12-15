@@ -192,7 +192,7 @@ func formatBytesIEC(b int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(b)/float64(div), "KMGTPE"[exp])
 }
 
-var daemonsTmpl = template.Must(template.New("daemons").Parse(`<!doctype html>
+var daemonsTmpl = template.Must(newTemplate("daemons").Parse(`<!doctype html>
 <title>dnshived-web — daemons</title>
 ` + styleHTML + `
 ` + navHTML + `
@@ -369,7 +369,7 @@ type restartConfirmData struct {
 	Node, Unit, Label string
 }
 
-var restartConfirmTmpl = template.Must(template.New("restart-confirm").Parse(`<!doctype html>
+var restartConfirmTmpl = template.Must(newTemplate("restart-confirm").Parse(`<!doctype html>
 <title>dnshived-web — confirm restart</title>
 ` + styleHTML + `
 ` + navHTML + `

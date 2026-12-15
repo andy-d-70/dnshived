@@ -128,7 +128,7 @@ document.addEventListener('DOMContentLoaded', function(){
 </script>`
 
 // scopesConfigFormTmpl is the compact text-mode scope editor.
-var scopesConfigFormTmpl = template.Must(template.New("config-scopes").Parse(`<!doctype html>
+var scopesConfigFormTmpl = template.Must(newTemplate("config-scopes").Parse(`<!doctype html>
 <title>dnshived-web — scope editor</title>
 ` + styleHTML + scopeEditorStyleHTML + `
 ` + navHTML + pendingBannerHTML + `

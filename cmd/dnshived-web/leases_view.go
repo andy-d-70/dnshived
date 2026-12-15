@@ -126,7 +126,7 @@ document.addEventListener('click',function(e){
 {{else}}<h2>Dynamic leases (0)</h2><p class="dim">(no active leases on {{$target}})</p>{{end}}
 ` + selectionHTML + clientListHTML + rowMenuScriptHTML + `{{end}}`
 
-var scopeNoticeTmpl = template.Must(template.New("scope-notice").Parse(`<!doctype html>
+var scopeNoticeTmpl = template.Must(newTemplate("scope-notice").Parse(`<!doctype html>
 <title>dnshived-web — {{.Scope}}</title>
 ` + styleHTML + navHTML + `
 <div class="pagehead"><h1>{{.Title}}</h1></div>

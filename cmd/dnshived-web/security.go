@@ -12,7 +12,7 @@ import (
 )
 
 // securityFormTmpl renders the API tokens section of the Security tab.
-var securityFormTmpl = template.Must(template.New("security").Parse(`<!doctype html>
+var securityFormTmpl = template.Must(newTemplate("security").Parse(`<!doctype html>
 <title>dnshived-web — security</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `

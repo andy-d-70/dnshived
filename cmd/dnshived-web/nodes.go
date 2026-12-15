@@ -386,7 +386,7 @@ func addProbeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — probe onboarding staged</title>\n"+styleHTML+navHTML+"\n")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — probe onboarding staged</title>\n"+styleHTML+navFor(w)+"\n")
 		fmt.Fprintf(w, "<h1 class=\"ok\">Staged — nothing applied yet</h1><p>%s is now a pending change. Review and commit (or discard) from <a href=\"/pending\">Pending changes</a>.</p>",
 			template.HTMLEscapeString(op.Describe()))
 	}
@@ -685,7 +685,7 @@ func replaceNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — replace staged</title>\n"+styleHTML+navHTML+"\n")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — replace staged</title>\n"+styleHTML+navFor(w)+"\n")
 		fmt.Fprintf(w, "<h1 class=\"ok\">Staged — nothing applied yet</h1><p>%s is now a pending change. Review and commit (or discard) from <a href=\"/pending\">Pending changes</a>.</p>",
 			template.HTMLEscapeString(op.Describe()))
 	}
@@ -983,7 +983,7 @@ func offboardNodeFormHandler(ref *configRef, cfgPath string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — offboard staged</title>\n"+styleHTML+navHTML+"\n")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — offboard staged</title>\n"+styleHTML+navFor(w)+"\n")
 		fmt.Fprintf(w, "<h1 class=\"ok\">Staged — nothing applied yet</h1><p>Offboarding %s is now a pending change. Review and commit (or discard) from <a href=\"/pending\">Pending changes</a>.</p>",
 			template.HTMLEscapeString(role))
 		if leavesZero {
@@ -1162,7 +1162,7 @@ func renameNodeFormHandler(cfgPath string, ref *configRef) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		fmt.Fprint(w, "<!doctype html><title>dnshived-web — node renamed</title>"+styleHTML+navHTML+"<h1>Display name saved</h1>")
+		fmt.Fprint(w, "<!doctype html><title>dnshived-web — node renamed</title>"+styleHTML+navFor(w)+"<h1>Display name saved</h1>")
 		fmt.Fprintf(w, "<p><strong>Warning:</strong> the other core node(s) may not show this rename yet — retry there directly: %s</p>", template.HTMLEscapeString(fmt.Sprint(fanoutErrs)))
 		fmt.Fprintf(w, `<p><a href="%s">back</a></p>`, back)
 	}

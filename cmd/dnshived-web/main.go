@@ -148,7 +148,10 @@ func main() {
 
 	mux.HandleFunc("GET /login", handleLoginGet(store))
 	mux.HandleFunc("POST /login", handleLoginPost(store, ref))
+	idleTimeout = store.IdleTimeout
 	mux.HandleFunc("POST /logout", handleLogout)
+	mux.HandleFunc("GET /language", handleLanguage)
+	mux.HandleFunc("POST /session/touch", authenticate(store, handleSessionTouch))
 	mux.HandleFunc("GET /forgot", handleForgotGet(store, ref))
 	mux.HandleFunc("POST /forgot", handleForgotPost(store, repl, ref))
 	mux.HandleFunc("GET /reset", handleResetGet(store))
@@ -312,6 +315,7 @@ func main() {
 	// Users and mail settings (users.go, mail.go), replicated by authsync.go.
 	mux.HandleFunc("GET /users", requirePermission(store, webauth.PermViewStatus, handleUsersGet(store)))
 	mux.HandleFunc("GET /users/policy", requirePermission(store, webauth.PermEditConfig, handleUsersPolicyGet(store)))
+	mux.HandleFunc("POST /users/idle", requirePermission(store, webauth.PermEditConfig, handleUsersIdlePost(store, repl, ref)))
 	mux.HandleFunc("POST /users/policy", requirePermission(store, webauth.PermEditConfig, handleUsersPolicyPost(store, repl, ref)))
 	mux.HandleFunc("POST /users/new", requirePermission(store, webauth.PermEditConfig, handleUserCreate(store, repl, ref)))
 	mux.HandleFunc("GET /users/{name}", requirePermission(store, webauth.PermEditConfig, handleUserEditGet(store)))
@@ -377,7 +381,7 @@ func main() {
 		handler = vipHostMiddleware(liveVIPHost, cfg.ExternalHosts, scheme, port, mux, floating)
 	}
 	allowedOrigins := func() []string { return append([]string{ref.Load().VIPHost}, cfg.ExternalHosts...) }
-	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(handler)))))
+	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(withLanguage(handler))))))
 	primeAccess(ref)
 	go runAccessRefresh(context.Background(), ref)
 	go runProbeNodesCheck(context.Background(), ref)

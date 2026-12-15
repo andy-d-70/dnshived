@@ -163,7 +163,7 @@ func ifaceRows(node, class, query string, dns statsDNS, dhcp statsDHCP) []statsI
 	return out
 }
 
-var statsTmpl = template.Must(template.New("stats").Parse(`<!doctype html>
+var statsTmpl = template.Must(newTemplate("stats").Parse(`<!doctype html>
 <title>dnshived-web — statistics</title>
 ` + styleHTML + `
 ` + navHTML + `

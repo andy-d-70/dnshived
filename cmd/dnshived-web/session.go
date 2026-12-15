@@ -23,7 +23,7 @@ import (
 
 const (
 	sessionCookieName = "dnshived_session"
-	sessionIdle       = 30 * time.Minute
+	sessionIdle       = webauth.DefaultIdleMinutes * time.Minute
 	sessionMax        = 12 * time.Hour
 	// sessionRefresh bounds how often a sliding session cookie is re-issued.
 	sessionRefresh = time.Minute
@@ -47,7 +47,7 @@ func signSession(key []byte, c sessionClaims) string {
 	return enc.EncodeToString(payload) + "." + enc.EncodeToString(mac.Sum(nil))
 }
 
-func parseSession(key []byte, value string, now time.Time) (sessionClaims, bool) {
+func parseSession(key []byte, value string, now time.Time, idle time.Duration) (sessionClaims, bool) {
 	if len(key) == 0 {
 		return sessionClaims{}, false
 	}
@@ -71,7 +71,7 @@ func parseSession(key []byte, value string, now time.Time) (sessionClaims, bool)
 		return sessionClaims{}, false
 	}
 	issued, seen := time.Unix(c.Issued, 0), time.Unix(c.Seen, 0)
-	if now.Sub(issued) > sessionMax || now.Sub(seen) > sessionIdle || seen.After(now.Add(time.Minute)) {
+	if now.Sub(issued) > sessionMax || now.Sub(seen) > idle || seen.After(now.Add(time.Minute)) {
 		return sessionClaims{}, false
 	}
 	return c, true
@@ -79,7 +79,7 @@ func parseSession(key []byte, value string, now time.Time) (sessionClaims, bool)
 
 // sessionUser resolves a session cookie to the current user record.
 func sessionUser(store *webauth.Store, value string, now time.Time) (webauth.User, sessionClaims, bool) {
-	c, ok := parseSession(store.SessionKeyBytes(), value, now)
+	c, ok := parseSession(store.SessionKeyBytes(), value, now, store.IdleTimeout())
 	if !ok {
 		return webauth.User{}, c, false
 	}
@@ -107,11 +107,16 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 // authenticate accepts a session cookie, or HTTP Basic credentials sent
 // unprompted by scripts; a browser without a session goes to /login.
 func authenticate(store *webauth.Store, next http.HandlerFunc) http.HandlerFunc {
+	return authenticateAs(store, true, next)
+}
+
+// authenticateAs is authenticate; only a request that is activity renews the session.
+func authenticateAs(store *webauth.Store, activity bool, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		now := time.Now()
 		if ck, err := r.Cookie(sessionCookieName); err == nil {
 			if user, claims, ok := sessionUser(store, ck.Value, now); ok {
-				if now.Sub(time.Unix(claims.Seen, 0)) > sessionRefresh {
+				if activity && !backgroundFetch(r) && now.Sub(time.Unix(claims.Seen, 0)) > sessionRefresh {
 					claims.Seen = now.Unix()
 					setSessionCookie(w, r, signSession(store.SessionKeyBytes(), claims))
 				}
@@ -143,8 +148,8 @@ type loginData struct {
 	CanMail bool
 }
 
-var loginTmpl = template.Must(template.New("login").Parse(`<!doctype html>
-<title>dnshived-web — log in</title>
+var loginTmpl = template.Must(newTemplate("login").Parse(`<!doctype html>
+<title>{{t "login.pagetitle"}}</title>
 ` + styleHTML + `
 <h1>dnshived</h1>
 <div style="max-width:24rem">
@@ -152,12 +157,14 @@ var loginTmpl = template.Must(template.New("login").Parse(`<!doctype html>
 {{if .Error}}<p class="crit">{{.Error}}</p>{{end}}
 <form method="post" action="/login">
 <input type="hidden" name="next" value="{{.Next}}">
-<p><label>User name<br><input name="username" value="{{.User}}" autocomplete="username" autofocus required style="width:100%"></label></p>
-<p><label>Password<br><input type="password" name="password" autocomplete="current-password" required style="width:100%"></label></p>
-<p><button type="submit" class="btn-success">Log in</button></p>
+<p><label>{{t "login.user"}}<br><input name="username" value="{{.User}}" autocomplete="username" autofocus required style="width:100%"></label></p>
+<p><label>{{t "login.password"}}<br><input type="password" name="password" autocomplete="current-password" required style="width:100%"></label></p>
+<p><button type="submit" class="btn-success">{{t "login.submit"}}</button></p>
 </form>
-{{if .CanMail}}<p class="dim"><a href="/forgot">Forgot password?</a></p>{{else}}<p class="dim" title="Password reset by email needs mail settings (Cluster config → Mail). Without them, an admin resets the password on the Users page, or on a core: dnshived-web -reset-user &lt;name&gt;.">Forgot password? Ask an admin.</p>{{end}}
+{{if .CanMail}}<p class="dim"><a href="/forgot">{{t "login.forgot"}}</a></p>{{else}}<p class="dim" title="{{t "login.forgot.title"}}">{{t "login.forgot.ask"}}</p>{{end}}
+<p class="dim">{{range $i, $l := languages}}{{if $i}} · {{end}}{{if eq $l.Code lang}}{{$l.Name}}{{else}}<a href="/language?lang={{$l.Code}}&amp;next=/login">{{$l.Name}}</a>{{end}}{{end}}</p>
 </div>
+<script>try{localStorage.removeItem('dnshived-active')}catch(e){}</script>
 `))
 
 func safeNext(next string) string {
@@ -184,11 +191,13 @@ func handleLoginGet(store *webauth.Store) http.HandlerFunc {
 		data := loginData{Next: next, CanMail: mailConfigured(store)}
 		switch r.URL.Query().Get("msg") {
 		case "logout":
-			data.Notice = "Logged out."
+			data.Notice = tr(w, "login.loggedout")
+		case "idle":
+			data.Notice = tr(w, "login.idle", int(store.IdleTimeout()/time.Minute))
 		case "reset":
-			data.Notice = "Password changed — log in with the new password."
+			data.Notice = tr(w, "login.reset")
 		case "expired":
-			data.Notice = "Your session ended — log in again."
+			data.Notice = tr(w, "login.expired")
 		}
 		renderTemplate(w, loginTmpl, data, "login")
 	}
@@ -207,7 +216,7 @@ func handleLoginPost(store *webauth.Store, ref *configRef) http.HandlerFunc {
 		if loginWaitsForSync() {
 			w.Header().Set("Retry-After", "5")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			data.Error = "Starting up: the users are being synchronised with the other cores. Try again in a few seconds."
+			data.Error = tr(w, "login.starting")
 			renderTemplate(w, loginTmpl, data, "login")
 			return
 		}
@@ -219,14 +228,14 @@ func handleLoginPost(store *webauth.Store, ref *configRef) http.HandlerFunc {
 				w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
 			}
 			w.WriteHeader(http.StatusTooManyRequests)
-			data.Error = "Too many failed logins from this address — try again later."
+			data.Error = tr(w, "login.limited")
 			renderTemplate(w, loginTmpl, data, "login")
 			return
 		case verifyBad:
 			log.Printf("[AUTH] failed login for %q from %s", name, client)
 			auditAll(ref.Load(), name, "login.failed", "failed web-UI login from "+client)
 			w.WriteHeader(http.StatusUnauthorized)
-			data.Error = "Wrong user name or password."
+			data.Error = tr(w, "login.wrong")
 			renderTemplate(w, loginTmpl, data, "login")
 			return
 		}
@@ -245,7 +254,11 @@ func handleLoginPost(store *webauth.Store, ref *configRef) http.HandlerFunc {
 
 func handleLogout(w http.ResponseWriter, r *http.Request) {
 	clearSessionCookie(w, r)
-	http.Redirect(w, r, "/login?msg=logout", http.StatusSeeOther)
+	to := "/login?msg=logout"
+	if r.FormValue("reason") == "idle" {
+		to = "/login?msg=idle&next=" + url.QueryEscape(safeNext(r.FormValue("next")))
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
 // auditAll records one event in the background: on the first core that keeps the shared audit log (the cores copy

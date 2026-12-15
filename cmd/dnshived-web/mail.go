@@ -207,7 +207,7 @@ type mailPageData struct {
 	Notice      string
 }
 
-var mailTmpl = template.Must(template.New("mail").Parse(`<!doctype html>
+var mailTmpl = template.Must(newTemplate("mail").Parse(`<!doctype html>
 <title>dnshived-web — mail</title>
 ` + styleHTML + `
 ` + navHTML + `

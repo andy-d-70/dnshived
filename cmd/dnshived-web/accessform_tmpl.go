@@ -18,7 +18,7 @@ const accessPageStyle = `<style>
 .acok{color:var(--ok)}.acbad{color:var(--crit)}.acwarn{color:var(--warn)}
 </style>`
 
-var accessPageTmpl = template.Must(template.New("access").Parse(`<!doctype html>
+var accessPageTmpl = template.Must(newTemplate("access").Parse(`<!doctype html>
 <title>dnshived-web — access list</title>
 ` + styleHTML + accessPageStyle + `
 ` + navHTML + `

@@ -7,7 +7,7 @@ import "html/template"
 
 // configFormTmpl is the cluster-wide settings editor; scopes have their
 // own editor.
-var configFormTmpl = template.Must(template.New("config").Parse(`<!doctype html>
+var configFormTmpl = template.Must(newTemplate("config").Parse(`<!doctype html>
 <title>dnshived-web — cluster settings</title>
 ` + styleHTML + logModalScriptHTML + `
 ` + navHTML + `
