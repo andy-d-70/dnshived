@@ -177,6 +177,7 @@ func main() {
 	mux.HandleFunc("POST /reservations/import", requirePermission(store, webauth.PermEditScopes, handleResImportPost(ref)))
 	mux.HandleFunc("GET /scopes/{name}/import", requirePermission(store, webauth.PermEditScopes, handleResImportForm(ref)))
 	mux.HandleFunc("POST /scopes/{name}/import", requirePermission(store, webauth.PermEditScopes, handleResImportPost(ref)))
+	mux.HandleFunc("POST /reservations/import/stage", requirePermission(store, webauth.PermEditScopes, handleResImportStage(ref)))
 	mux.HandleFunc("POST /scopes/{name}/import/stage", requirePermission(store, webauth.PermEditScopes, handleResImportStage(ref)))
 	mux.HandleFunc("GET /scopes/{name}/reservations/export", requirePermission(store, webauth.PermViewStatus, handleReservationsExport(ref)))
 	mux.HandleFunc("POST /scopes/{name}/reservations/bulk", requirePermission(store, webauth.PermEditScopes, handleReservationsBulk(ref)))

@@ -440,3 +440,48 @@ switch_release 0.9.10`, "bash", script, clone, self)
 		t.Errorf("HEAD at %s", got)
 	}
 }
+
+func TestInstallOptionalSetupWritersAndChecks(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	run := func(snippet string) (string, error) {
+		cmd := exec.Command("bash", "-c", `source "$1"; DNS_STORE_FILE=$2/etc/dns-store.enable SYSLOG_DROPIN=$2/rsyslog.d/50.conf SNMP_CONF=$2/snmp/snmpd.conf; `+snippet,
+			"bash", script, dir)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := run(`enable_dns_store; write_syslog_forward logs.example.org 6514 tcp; write_syslog_forward 192.0.2.9 514 udp`); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "etc", "dns-store.enable")); err != nil {
+		t.Fatal("the switch file was not created")
+	}
+	conf, _ := os.ReadFile(filepath.Join(dir, "rsyslog.d", "50.conf"))
+	if !strings.Contains(string(conf), "startswith 'dnshived' then @192.0.2.9:514") || strings.Contains(string(conf), "@@") {
+		t.Fatalf("syslog drop-in:\n%s", conf)
+	}
+	os.MkdirAll(filepath.Join(dir, "snmp"), 0o755)
+	os.WriteFile(filepath.Join(dir, "snmp", "snmpd.conf"), []byte("agentaddress udp:161\n"), 0o644)
+	if out, err := run(`write_snmp_v2c Abcdefgh1 192.0.2.0/24; write_snmp_v3 mon-user Authpass1 Privpass1 192.0.2.0/24`); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	snmp, _ := os.ReadFile(filepath.Join(dir, "snmp", "snmpd.conf"))
+	text := string(snmp)
+	if strings.Count(text, "BEGIN dnshived") != 1 || !strings.Contains(text, "agentaddress udp:161") || strings.Contains(text, "rocommunity") || !strings.Contains(text, "rouser mon-user priv") {
+		t.Fatalf("a second write replaces the managed block and keeps the rest:\n%s", text)
+	}
+	if st, _ := os.Stat(filepath.Join(dir, "snmp", "snmpd.conf")); st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v", st.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(dir, "snmp", "snmpd.conf.dnshived-orig")); err != nil {
+		t.Fatal("the original file must be kept once")
+	}
+	for _, bad := range []string{`write_snmp_v2c "a b" 192.0.2.0/24`, `write_snmp_v2c short 192.0.2.0/24`, `write_snmp_v3 mon-user "pass word1" Privpass1 192.0.2.0/24`, `write_snmp_v2c Abcdefgh1 "any;"`, `write_syslog_forward "bad host" 514 udp`, `write_syslog_forward host 70000 udp`} {
+		if _, err := run(bad); err == nil {
+			t.Errorf("%s must be refused", bad)
+		}
+	}
+}

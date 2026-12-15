@@ -453,7 +453,7 @@ var dsTmpl = template.Must(newTemplate("dnsstore").Parse(`<!doctype html>
 {{if .Err}}<p class="crit">{{.Err}}</p>{{end}}
 {{if .Msg}}<p class="ok">{{.Msg}}</p>{{end}}
 {{if not .Enabled}}
-<p class="dim">The DNS store is not running on any core. Create the file <code>/etc/dnshived/dns-store.enable</code> on every core and restart the daemons to switch it on.</p>
+<p class="dim">The DNS store is dnshived's own database for bulk DNS data (zones, hosts and records). It is off by default and is not running on any core. Your records stay where they are until a separate, guarded cutover moves them. To start the store, run <code>sudo ./install.sh</code> on each core and answer yes to the DNS store question, or create the file <code>/etc/dnshived/dns-store.enable</code> on every core and restart the daemons.</p>
 {{else}}
 <p class="dim" title="Overlay keeps dnsmasq answering everything the store does not hold; the cutover makes the store answer for its whole domains and needs the records imported first.">Mode: <b>{{.Mode}}</b>{{if .Leader}} · leader: <b>{{.Leader}}</b>{{end}} · revision {{.Status.Rev}}{{if not .Status.Serving}} · <span class="warn" title="The last attempt to build and publish the answer table on this core failed">this core cannot serve</span>{{end}}{{with .Status.Published}} · table {{.Names}} names, {{.Records}} records{{end}}</p>
 {{with .Status.Published}}{{if .Error}}<p class="crit" title="The last attempt to publish the answer table failed; the relays keep serving the previous one.">Publishing failed: {{.Error}}</p>{{end}}

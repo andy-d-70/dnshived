@@ -956,6 +956,7 @@ func tabLinksHTML(items [][2]string, active string) string {
 func dnsTabs(active string) string {
 	return tabLinksHTML([][2]string{
 		{"/config/domains", "Domains"},
+		{"/config/domains/import", "Import"},
 		{"/config/dns#tab-dns", "DNS records &amp; checks"},
 		{"/config/dns#tab-templates", "Templates"},
 		{"/dns/store", "DNS store"},

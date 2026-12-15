@@ -309,3 +309,17 @@ func TestServeCheckNewScopeWithoutNodeIP(t *testing.T) {
 		t.Fatal("the check must not change the configuration")
 	}
 }
+
+func TestServeScope_Option252WithTheOptionPrefixIsTheURLByteForByte(t *testing.T) {
+	c := servingCluster(func(sc *config.ScopeConfig, _ *config.Cluster) {
+		sc.DHCPOptions = []string{"option:252,http://wpad.example.lan/wpad.dat"}
+	})
+	s, why := serveScope(c, "office", Options{})
+	if s == nil || len(s.Options) != 1 {
+		t.Fatalf("refused or dropped: %v %q", s, why)
+	}
+	want := "687474703a2f2f777061642e6578616d706c652e6c616e2f777061642e646174"
+	if s.Options[0].Code != 252 || s.Options[0].Hex != want {
+		t.Fatalf("option %d = %s, want %s", s.Options[0].Code, s.Options[0].Hex, want)
+	}
+}

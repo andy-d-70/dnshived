@@ -531,6 +531,148 @@ uninstall_all() {
     ((app_gone)) || echo "The app folder is still there: $APP_DIR"
 }
 
+# --- optional: DNS store, syslog, SNMP ---------------------------------------
+# Asked on a terminal only, and only for what is not set up yet. Secrets are read without echo, held in shell
+# variables, written to root-only files, and never part of any command line, of this log or of the repository.
+DNS_STORE_FILE=${DNS_STORE_FILE:-/etc/dnshived/dns-store.enable}
+SYSLOG_DROPIN=${SYSLOG_DROPIN:-/etc/rsyslog.d/50-dnshived-forward.conf}
+SNMP_CONF=${SNMP_CONF:-/etc/snmp/snmpd.conf}
+MARK_BEGIN="# BEGIN dnshived (managed by install.sh)"
+MARK_END="# END dnshived"
+
+valid_host() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]]; }
+valid_port() { [[ $1 =~ ^[0-9]{1,5}$ ]] && (($1 >= 1 && $1 <= 65535)); }
+valid_source() { [[ $1 =~ ^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$ ]]; }
+valid_community() { [[ $1 =~ ^[A-Za-z0-9._@%+-]{8,64}$ ]]; }
+valid_snmp_user() { [[ $1 =~ ^[A-Za-z][A-Za-z0-9_-]{2,31}$ ]]; }
+valid_snmp_pass() { [[ $1 =~ ^[^[:space:]\"\'#\\]{8,64}$ ]]; }
+
+# replace_block FILE: the lines on stdin become the managed block of FILE, root-only, the old file kept once
+replace_block() {
+    local file=$1 tmp
+    mkdir -p "$(dirname "$file")"
+    [[ ! -f $file || -f $file.dnshived-orig ]] || cp -p "$file" "$file.dnshived-orig"
+    tmp=$(umask 077; mktemp "$file.XXXXXX")
+    if [[ -f $file ]]; then
+        sed "/^$MARK_BEGIN\$/,/^$MARK_END\$/d" "$file" >"$tmp"
+    fi
+    { echo "$MARK_BEGIN"; cat; echo "$MARK_END"; } >>"$tmp"
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$file"
+}
+
+enable_dns_store() {
+    mkdir -p "$(dirname "$DNS_STORE_FILE")"
+    : >"$DNS_STORE_FILE"
+    chmod 644 "$DNS_STORE_FILE"
+}
+
+# write_syslog_forward HOST PORT PROTO: every message of a dnshived program goes to the syslog server
+write_syslog_forward() {
+    local host=$1 port=$2 proto=$3 at='@'
+    valid_host "$host" && valid_port "$port" || die "not a valid syslog target"
+    [[ $proto == tcp ]] && at='@@'
+    mkdir -p "$(dirname "$SYSLOG_DROPIN")"
+    (umask 022; printf '%s\n' "# written by install.sh: all dnshived logs to a syslog server" \
+        "if \$programname startswith 'dnshived' then ${at}${host}:${port}" "& stop" >"$SYSLOG_DROPIN")
+}
+
+# write_snmp_v2c COMMUNITY SOURCE: read-only, from that address or network only
+write_snmp_v2c() {
+    valid_community "$1" && valid_source "$2" || die "not a valid SNMP community or source"
+    printf 'rocommunity %s %s\n' "$1" "$2" | replace_block "$SNMP_CONF"
+}
+
+# write_snmp_v3 USER AUTHPASS PRIVPASS SOURCE: a read-only user with authentication and privacy (SHA, AES)
+write_snmp_v3() {
+    valid_snmp_user "$1" && valid_snmp_pass "$2" && valid_snmp_pass "$3" && valid_source "$4" || die "not a valid SNMPv3 user, password or source"
+    { printf 'createUser %s SHA %s AES %s\n' "$1" "$2" "$3"; printf 'rouser %s priv\n' "$1"; } | replace_block "$SNMP_CONF"
+}
+
+ask_secret() {   # ask_secret PROMPT VAR: no echo; asked twice
+    local a b
+    read -r -s -p "$1: " a || die "no input"; echo
+    read -r -s -p "Again: " b || die "no input"; echo
+    [[ $a == "$b" ]] || return 1
+    printf -v "$2" '%s' "$a"
+}
+
+ask_dns_store() {
+    is_core || return 0
+    [[ ! -e $DNS_STORE_FILE ]] || return 0
+    echo
+    echo "The DNS store is a database for bulk DNS data (zones, hosts, records), off by default."
+    echo "Switching it on only starts the store; your records move at a separate, guarded step."
+    if no_yes "Switch the DNS store on for this core?"; then
+        enable_dns_store
+        echo "Created $DNS_STORE_FILE; the daemon needs one restart to use it (systemctl restart dnshived)."
+    fi
+}
+
+ask_syslog() {
+    local host port proto
+    [[ ! -e $SYSLOG_DROPIN ]] || return 0
+    echo
+    if no_yes "Send all dnshived logs to a syslog server?"; then
+        read -r -p "Syslog server (host name or address): " host || die "no input"
+        read -r -p "Port [514]: " port || die "no input"; port=${port:-514}
+        read -r -p "Protocol udp or tcp [udp]: " proto || die "no input"; proto=${proto:-udp}
+        if valid_host "$host" && valid_port "$port" && [[ $proto == udp || $proto == tcp ]]; then
+            command -v rsyslogd >/dev/null || {
+                yes_no "rsyslog is not installed. Install it now?" || { echo "Skipped."; return 0; }
+                if [[ $(family) == deb ]]; then apt-get install -y -q rsyslog; else dnf install -y rsyslog; fi
+            }
+            write_syslog_forward "$host" "$port" "$proto"
+            systemctl enable --now rsyslog >/dev/null 2>&1 || true
+            systemctl restart rsyslog || echo "WARNING: rsyslog did not restart"
+            echo "Logs of every dnshived program now also go to $host:$port ($proto)."
+        else
+            echo "Not a valid target; skipped. Run the installer again to retry."
+        fi
+    fi
+}
+
+ask_snmp() {
+    local ver community source user auth priv
+    grep -qs "^$MARK_BEGIN\$" "$SNMP_CONF" && return 0
+    echo
+    no_yes "Enable SNMP so a monitoring system can read this host (net-snmp, read only)?" || return 0
+    read -r -p "SNMP version 2c or 3 [3]: " ver || die "no input"; ver=${ver:-3}
+    read -r -p "Allowed source address or network, e.g. 192.0.2.0/24: " source || die "no input"
+    valid_source "$source" || { echo "Not a valid source; skipped."; return 0; }
+    command -v snmpd >/dev/null || {
+        yes_no "snmpd is not installed. Install it now?" || { echo "Skipped."; return 0; }
+        if [[ $(family) == deb ]]; then apt-get install -y -q snmpd; else dnf install -y net-snmp; fi
+    }
+    case $ver in
+        2c)
+            echo "A community is a shared password sent in clear text; version 3 is the safer choice."
+            ask_secret "Community (8 to 64 of letters, digits . _ @ % + -)" community && valid_community "$community" || { echo "Not valid or not equal; skipped."; return 0; }
+            write_snmp_v2c "$community" "$source"
+            ;;
+        3)
+            read -r -p "SNMPv3 user name: " user || die "no input"
+            valid_snmp_user "$user" || { echo "Not a valid user name; skipped."; return 0; }
+            ask_secret "Authentication password (8 to 64 characters, no blanks or quotes)" auth && valid_snmp_pass "$auth" || { echo "Not valid or not equal; skipped."; return 0; }
+            ask_secret "Privacy password" priv && valid_snmp_pass "$priv" || { echo "Not valid or not equal; skipped."; return 0; }
+            write_snmp_v3 "$user" "$auth" "$priv" "$source"
+            ;;
+        *) echo "Unknown version; skipped."; return 0 ;;
+    esac
+    unset community auth priv
+    systemctl enable --now snmpd >/dev/null 2>&1 || true
+    systemctl restart snmpd || echo "WARNING: snmpd did not restart"
+    echo "SNMP is on for $source. The host firewall is not changed: open UDP 161 yourself if needed."
+}
+
+optional_setup() {
+    ((interactive)) || return 0
+    step "Optional: DNS store, syslog, SNMP"
+    ask_dns_store
+    ask_syslog
+    ask_snmp
+}
+
 # --- run ---------------------------------------------------------------------
 parse_args() {
     uninstall=0 purge=0 interactive=1 list=0 setup= want_version= want_branch=
@@ -589,6 +731,7 @@ install_or_update() {
         install_package
     fi
     check_running
+    optional_setup
     echo
     echo "RUNNING: dnshived $(installed_version)"
 }

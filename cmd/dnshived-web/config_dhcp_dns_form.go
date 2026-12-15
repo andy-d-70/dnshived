@@ -11,7 +11,7 @@ var dhcpDNSConfigFormTmpl = template.Must(newTemplate("config-dhcp-dns").Parse(`
 ` + navHTML + pendingBannerHTML + `
 <div class="pagehead"><h1>{{.Title}}</h1></div>
 {{if .ShowDNS}}<script>if(/^#(tab-)?(dhcp|dhcp-templates)$/.test(location.hash))location.replace("/config/dhcp"+location.hash);if(/^#(tab-)?domains$/.test(location.hash))location.replace("/config/domains");</script>{{end}}
-<div class="tab-host"{{if .ShowDNS}} data-extra-tabs='[["Domains","/config/domains","DNS records &amp; checks"]]'{{end}}>
+<div class="tab-host"{{if .ShowDNS}} data-extra-tabs='[["Domains","/config/domains","DNS records &amp; checks"],["Import","/config/domains/import","DNS records &amp; checks"]]'{{else if .ShowDHCP}} data-extra-tabs='[["Hosts","/hosts","Default DHCP options"],["Vendors","/hosts/vendors","Default DHCP options"]]'{{end}}>
 <p>Snapshot from node: <strong>{{.SourceNode}}</strong>. Any save below
 stages a <a href="/pending">pending change</a> — nothing applies until
 you commit it. Elsewhere: <a href="/hosts">hosts</a>, <a href="/config">cluster settings</a>,

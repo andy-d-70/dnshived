@@ -8,13 +8,15 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 
 	"dnshived/internal/config"
 )
 
 const shelfMaxOptions = 1024
+
+// shelfMaxDests bounds how many scopes one copy goes to.
+const shelfMaxDests = 200
 
 // shelfEntry is one shelved reservation. The shelf belongs to the cluster, not to a scope.
 type shelfEntry struct {
@@ -254,8 +256,8 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <span class="grow"></span>
 <form class="selform" data-sel="shelf" method="post" action="/shelf/action" hidden>
 <span class="sel-count"></span>
-<select name="dest" class="js-combo" aria-label="Copy to scope" required><option value="" selected disabled>copy to scope…</option>{{range .Scopes}}<option value="{{.}}">{{.}}</option>{{end}}</select>
-<button class="lbtn primary" type="submit" name="action" value="copy" data-keep>Copy to scope…</button>
+<details class="destpick"><summary class="lbtn">Scopes…</summary><div class="card" style="position:absolute;z-index:20;max-height:18rem;overflow:auto;padding:.5rem .7rem"><input type="search" placeholder="Filter scopes…" aria-label="Filter the scopes" oninput="var q=this.value.toLowerCase();this.parentNode.querySelectorAll('label').forEach(function(l){l.hidden=l.textContent.toLowerCase().indexOf(q)<0})">{{range .Scopes}}<label style="display:block"><input type="checkbox" name="dest" value="{{.}}"> {{.}}</label>{{end}}</div></details>
+<button class="lbtn primary" type="submit" name="action" value="copy" data-keep>Copy to the ticked scopes…</button>
 <button class="lbtn caution" type="submit" name="action" value="delete" data-confirm="Delete %d shelved reservation(s) for good? A backup is taken first.">Delete&hellip;</button>
 <button class="lbtn sel-clear" type="button">Clear</button>
 </form>
@@ -273,26 +275,34 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 </section>
 `))
 
+type shelfCopyPage struct {
+	Keys  []string
+	Dests []shelfCopyData
+}
+
 var shelfCopyTmpl = template.Must(newTemplate("shelf-copy").Parse(`<!doctype html>
 <title>dnshived-web — copy from the shelf</title>
 ` + styleHTML + navHTML + `
-<div class="pagehead"><h1>Copy to {{.Dest}}</h1><span class="dim">network {{.Net}}</span></div>
-<section class="card pend-card">
+<div class="pagehead"><h1>Copy to {{len .Dests}} scope(s)</h1></div>
 <form method="post" action="/shelf/stage">
-<input type="hidden" name="dest" value="{{.Dest}}">
+{{range .Keys}}<input type="hidden" name="key" value="{{.}}">{{end}}
+{{range $di, $d := .Dests}}<section class="card pend-card">
+<h3>{{$d.Dest}} <span class="dim">network {{$d.Net}}</span></h3>
+<input type="hidden" name="dest" value="{{$d.Dest}}">
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4" cellspacing="0">
 <colgroup><col style="width:3rem"><col style="width:15%"><col style="width:16%"><col style="width:14%"><col style="width:20%"><col></colgroup>
-<thead><tr><th>Take</th><th>MAC</th><th>Hostname</th><th>Was</th><th>Address in {{.Dest}}</th><th>Note</th></tr></thead><tbody>
-{{range .Rows}}<tr><td style="text-align:center"><input type="hidden" name="key" value="{{.Key}}">{{if .Unavailable}}—{{else}}<input type="checkbox" name="take" value="{{.Index}}" checked aria-label="Take {{.MAC}}">{{end}}</td>
+<thead><tr><th>Take</th><th>MAC</th><th>Hostname</th><th>Was</th><th>Address in {{$d.Dest}}</th><th>Note</th></tr></thead><tbody>
+{{range $d.Rows}}<tr><td style="text-align:center">{{if .Unavailable}}—{{else}}<input type="checkbox" name="take" value="{{$di}}:{{.Index}}" checked aria-label="Take {{.MAC}} into {{$d.Dest}}">{{end}}</td>
 <td class="mono">{{.MAC}}</td><td title="{{.Descr}}">{{or .Host "—"}}</td><td class="mono">{{.Old}}</td>
-<td>{{if .Unavailable}}<span class="crit">no free address</span>{{else}}<select name="ip_{{.Index}}" class="js-combo" aria-label="Address for {{.MAC}}">{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{end}}</td>
+<td>{{if .Unavailable}}<span class="crit">no free address</span>{{else}}<select name="ip_{{$di}}_{{.Index}}" class="js-combo" aria-label="Address for {{.MAC}}">{{range .Choices}}<option value="{{.Value}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}</select>{{end}}</td>
 <td class="dim">{{if .Unavailable}}the network has no free address left{{else if .Changed}}the old address does not fit here; the same host part or the lowest free one is offered{{else}}keeps its address{{end}}</td></tr>
-{{end}}</tbody></table></div>
-<p><label><input type="checkbox" name="remove" value="1"> take the copied entries off the shelf (a move)</label></p>
-<p class="dim">Nothing is overwritten: an entry whose MAC address is reserved in {{.Dest}} already is left out and reported. The copies wait on Pending changes.</p>
+{{end}}</tbody></table></div></section>{{end}}
+<section class="card pend-card">
+<p><label><input type="checkbox" name="remove" value="1"> take the copied entries off the shelf (a move: only entries that went into every selected scope leave)</label></p>
+<p class="dim">Nothing is overwritten: an entry whose MAC address is reserved in a scope already is left out of that scope and reported. The same MAC address in several scopes is allowed and only noted. The copies wait on Pending changes.</p>
 <p class="form-actions"><a href="/shelf" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Stage the copy</button></p>
-</form>
 </section>
+</form>
 `))
 
 func shelfSelected(c config.Cluster, keys []string) []shelfEntry {
@@ -346,12 +356,24 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 		}
 		switch r.PostForm.Get("action") {
 		case "copy":
-			data, err := shelfCopyRows(c, r.PostForm.Get("dest"), entries)
-			if err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+			dests := slices.Compact(slices.Sorted(slices.Values(r.PostForm["dest"])))
+			if len(dests) == 0 || len(dests) > shelfMaxDests {
+				http.Error(w, fmt.Sprintf("choose between 1 and %d scopes", shelfMaxDests), http.StatusBadRequest)
 				return
 			}
-			renderTemplate(w, shelfCopyTmpl, data, "shelf")
+			page := shelfCopyPage{}
+			for _, e := range entries {
+				page.Keys = append(page.Keys, e.Key())
+			}
+			for _, dest := range dests {
+				data, err := shelfCopyRows(c, dest, entries)
+				if err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+				page.Dests = append(page.Dests, data)
+			}
+			renderTemplate(w, shelfCopyTmpl, page, "shelf")
 		case "delete":
 			if c.BackupPassword == "" {
 				http.Error(w, "no backup password is set: set one on the Backup page first, a delete from the shelf always takes a backup", http.StatusConflict)
@@ -373,79 +395,116 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 	}
 }
 
-// handleShelfStage (POST /shelf/stage) copies the ticked entries into the destination scope as one pending change.
+// handleShelfStage (POST /shelf/stage) copies the ticked entries into the destination scopes as one pending change.
 func handleShelfStage(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		if err := r.ParseForm(); err != nil {
 			http.Error(w, "bad form: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		dest, keys := r.PostForm.Get("dest"), r.PostForm["key"]
+		dests, keys := r.PostForm["dest"], r.PostForm["key"]
+		if len(dests) == 0 || len(dests) > shelfMaxDests || len(keys) == 0 || len(keys) > config.MaxShelfEntries {
+			http.Error(w, "nothing to copy", http.StatusBadRequest)
+			return
+		}
 		cfg := ref.Load()
 		c, _, _, err := currentEditableConfig(nodesIncludingSelf(cfg))
 		if err != nil {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		sc, ok := c.Scopes[dest]
-		if !ok {
-			http.Error(w, "scope not present in cluster config: "+dest, http.StatusNotFound)
-			return
-		}
-		take := map[int]bool{}
+		take := map[string]bool{}
 		for _, v := range r.PostForm["take"] {
-			if i, err := strconv.Atoi(v); err == nil && i >= 0 && i < len(keys) {
-				take[i] = true
-			}
+			take[v] = true
 		}
-		entries := shelfSelected(c, keys)
 		byKey := map[string]shelfEntry{}
-		for _, e := range entries {
+		for _, e := range shelfSelected(c, keys) {
 			byKey[e.Key()] = e
 		}
-		var rows []resImportRow
-		var rowEntries []shelfEntry
-		for i, k := range keys {
-			e, ok := byKey[k]
-			ip := r.PostForm.Get("ip_" + strconv.Itoa(i))
-			if !ok || !take[i] || ip == "" {
-				continue
-			}
-			rows = append(rows, resImportRow{Line: len(rows) + 1, IP: ip, MAC: e.Res.MAC, Host: e.Res.Hostname,
-				Descr: e.Res.Description, CID: e.Res.ClientID, Names: strings.Join(e.Res.Names, ","), Lease: e.Res.LeaseTime})
-			rowEntries = append(rowEntries, e)
-		}
-		if len(rows) == 0 {
-			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: dest, Title: "Nothing staged", Note: "No entry was ticked."}, "shelf")
+		out := shelfStageCopy(c, dests, keys, byKey, func(di, i int) (string, bool) {
+			return r.PostForm.Get(fmt.Sprintf("ip_%d_%d", di, i)), take[fmt.Sprintf("%d:%d", di, i)]
+		}, r.PostForm.Get("remove") == "1")
+		if out.added == 0 {
+			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: strings.Join(dests, ", "), Title: "Nothing staged", Note: "Nothing could be copied. " + strings.Join(out.left, "; ")}, "shelf")
 			return
 		}
-		checked := resCheckImport(c, dest, rows)
-		takeAll := map[int]bool{}
-		for i := range rows {
-			takeAll[i] = true
-		}
-		next, added, left := resApplyImport(sc, checked, takeAll, config.NewReservationID)
-		if added == 0 {
-			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: dest, Title: "Nothing staged", Note: "Nothing could be copied. " + strings.Join(left, "; ")}, "shelf")
-			return
-		}
-		base := c
-		if r.PostForm.Get("remove") == "1" {
-			var done []shelfEntry
-			for i := range shelfApplied(checked, takeAll) {
-				done = append(done, rowEntries[i])
-			}
-			base = shelfRemove(c, done)
-		}
-		payload := clusterPushPayloadFrom(base)
-		payload.Scopes = maps.Clone(base.Scopes)
-		payload.Scopes[dest] = next
+		payload := clusterPushPayloadFrom(out.cluster)
+		payload.Scopes = out.cluster.Scopes
 		user, _ := userFromContext(r)
-		id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) copied from the shelf", added), Skipped: left})
+		id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) copied from the shelf to %d scope(s)", out.added, len(dests)), Skipped: out.left})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		pushCandidateAndRenderResult(w, cfg, payload, user, "/scopes/"+url.PathEscape(dest)+"?bulk="+id, "back to the scope")
+		back, label := "/shelf?bulk="+id, "back to the shelf"
+		if len(dests) == 1 {
+			back, label = "/scopes/"+url.PathEscape(dests[0])+"?bulk="+id, "back to the scope"
+		}
+		pushCandidateAndRenderResult(w, cfg, payload, user, back, label)
 	}
+}
+
+type shelfStageResult struct {
+	cluster config.Cluster
+	added   int
+	left    []string
+}
+
+// shelfStageCopy puts the picked entries into every destination scope. pick returns the chosen address and whether the
+// row is ticked for destination di and entry i. A scope is checked on its own; the same MAC address in several scopes
+// is allowed. With move set an entry leaves the shelf only when every destination took it.
+func shelfStageCopy(c config.Cluster, dests, keys []string, byKey map[string]shelfEntry, pick func(di, i int) (string, bool), move bool) shelfStageResult {
+	res := shelfStageResult{cluster: c}
+	res.cluster.Scopes = maps.Clone(c.Scopes)
+	tookIn := map[string]int{}
+	for di, dest := range dests {
+		sc, ok := c.Scopes[dest]
+		if !ok {
+			res.left = append(res.left, dest+": scope not present in the cluster configuration")
+			continue
+		}
+		var rows []resImportRow
+		var rowKeys []string
+		for i, k := range keys {
+			e, ok := byKey[strings.ToLower(k)]
+			ip, ticked := pick(di, i)
+			if !ok || !ticked || ip == "" {
+				continue
+			}
+			rows = append(rows, resImportRow{Line: len(rows) + 1, IP: ip, MAC: e.Res.MAC, Host: e.Res.Hostname,
+				Descr: e.Res.Description, CID: e.Res.ClientID, Names: strings.Join(e.Res.Names, ","), Lease: e.Res.LeaseTime})
+			rowKeys = append(rowKeys, e.Key())
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		checked := resCheckImport(c, dest, rows)
+		all := map[int]bool{}
+		for i := range rows {
+			all[i] = true
+		}
+		next, n, left := resApplyImport(sc, checked, all, config.NewReservationID)
+		for _, l := range left {
+			res.left = append(res.left, dest+": "+l)
+		}
+		if n == 0 {
+			continue
+		}
+		res.cluster.Scopes[dest] = next
+		res.added += n
+		for i := range shelfApplied(checked, all) {
+			tookIn[rowKeys[i]]++
+		}
+	}
+	if move && len(dests) > 0 {
+		var done []shelfEntry
+		for k, n := range tookIn {
+			if n == len(dests) {
+				done = append(done, byKey[k])
+			}
+		}
+		res.cluster = shelfRemove(res.cluster, done)
+	}
+	return res
 }

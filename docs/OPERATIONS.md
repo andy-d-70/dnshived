@@ -237,8 +237,9 @@ extra names), Remove reservation…, Release, Block and Simulate.
     removed. The import onto the shelf needs no scope. Entries older versions
     kept with a scope are still listed, and move into the cluster shelf with
     the next change to the shelf.
-  - **Taking them out.** On the shelf page select entries, choose a scope and
-    **Copy to scope…**. Each entry gets an address of that scope's network: its
+  - **Taking them out.** On the shelf page select entries, tick one or more
+    scopes under **Scopes…** and choose **Copy to the ticked scopes…**; each
+    scope gets its own table. Each entry gets an address of that scope's network: its
     old address when that fits and is free, else the same host part in the new
     network (a /24 keeps the last octet), else the lowest free address. A
     dropdown per entry lists the free addresses; those inside the dynamic range

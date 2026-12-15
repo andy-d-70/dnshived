@@ -77,6 +77,23 @@ It needs internet access to the package mirrors, github.com, go.dev and
 proxy.golang.org, directly or through an HTTP proxy (it asks on a first
 install; `--setup proxy` asks again).
 
+On a terminal the script then offers three optional things, each off unless
+you say yes, and each asked only while it is not set up yet:
+
+- **DNS store.** Creates `/etc/dnshived/dns-store.enable` on a core. The store
+  is a database for bulk DNS data; switching it on only starts it, your records
+  move at a separate, guarded step. The daemon needs one restart.
+- **Syslog.** Forwards the log of every dnshived program to a syslog server
+  (host, port, UDP or TCP) through an rsyslog drop-in. It offers to install
+  rsyslog when it is missing.
+- **SNMP.** Installs and configures net-snmp read only, for one source address
+  or network: version 3 (user, authentication and privacy password) or 2c (a
+  community). Passwords are read without echo, written only to the root-only
+  `/etc/snmp/snmpd.conf` inside a marked block, and never appear on a command
+  line or in the install log. The original file is kept as
+  `snmpd.conf.dnshived-orig`. The host firewall is not changed: open UDP 161
+  yourself if you need it.
+
 **Update:** run `sudo /opt/dnshived/install.sh` again. It lists newer
 releases and installs the one you pick, after writing a copy of
 configuration and data to `/var/backups/dnshived`. That copy holds the

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ type allImportGroup struct {
 	Linked    string
 	Rows      []importRow
 	New       int
+	Notes     []string
 }
 
 type allImportPlan struct {
@@ -40,24 +42,37 @@ func allImportDomain(known []string, name, def string) (domain, host string, ok 
 		}
 		return def, name, true
 	}
-	best := ""
-	for _, d := range known {
-		if (lname == d || strings.HasSuffix(lname, "."+d)) && len(d) > len(best) {
-			best = d
-		}
-	}
+	best := allImportMatches(known, name)
 	if best == "" {
-		labels := strings.Split(lname, ".")
-		best = lname
-		if len(labels) >= 3 {
-			best = strings.Join(labels[1:], ".")
-		}
+		best = derivedDomain(name)
 	}
 	if lname == best {
 		return best, "@", true
 	}
 	trimmed := strings.TrimSuffix(name, ".")
-	return best, trimmed[:len(trimmed)-len(best)-1], true
+	cut := len(trimmed) - len(best) - 1
+	if cut <= 0 || !strings.EqualFold(trimmed[cut+1:], best) {
+		return "", "", false
+	}
+	return best, trimmed[:cut], true
+}
+
+type allImportLine struct {
+	trim string
+	f    []string
+	// domain is set when the line has a column of its own for it: the domain is then exactly that, whatever dots the
+	// host holds.
+	domain string
+}
+
+// derivedDomain is the domain a name below no known domain would create.
+func derivedDomain(name string) string {
+	lname := strings.ToLower(strings.TrimSuffix(name, "."))
+	labels := strings.Split(lname, ".")
+	if len(labels) >= 3 {
+		return strings.Join(labels[1:], ".")
+	}
+	return lname
 }
 
 func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan {
@@ -69,11 +84,10 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		existing[n] = d
 		known = append(known, n)
 	}
-	lines := map[string][]string{}
-	var order []string
 	skip := func(raw, note string) {
 		plan.Skipped = append(plan.Skipped, importRow{Raw: raw, Status: "skipped", Note: note})
 	}
+	var parsed []allImportLine
 	for n, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
 		if n >= importMaxLines {
 			skip("", fmt.Sprintf("only the first %d lines are read", importMaxLines))
@@ -94,26 +108,74 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		if f == nil {
 			f = splitZoneFields(raw)
 		}
+		if host, domain, rest, ok := explicitHostDomain(f); ok {
+			if !config.ValidDomainName(domain) {
+				skip(trim, fmt.Sprintf("%q is not a usable domain name", domain))
+				continue
+			}
+			parsed = append(parsed, allImportLine{trim: trim, f: append([]string{host}, rest...), domain: domain})
+			continue
+		}
 		if len(f) < 2 {
 			skip(trim, "no record found in this line")
 			continue
 		}
-		domain, host, ok := allImportDomain(known, f[0], def)
+		if !isASCII(f[0]) {
+			skip(trim, "use the punycode form (xn--…) for a name with other characters than ASCII")
+			continue
+		}
+		parsed = append(parsed, allImportLine{trim: trim, f: f})
+	}
+	// Names below no known domain create one. The shortest of the candidates wins wherever the lines are, so
+	// hostname.x.foo.bar and a.foo.bar both go into foo.bar, never into two domains depending on their order.
+	var derived []string
+	for _, l := range parsed {
+		if l.domain != "" {
+			if !slices.Contains(known, l.domain) {
+				known = append(known, l.domain)
+			}
+		}
+	}
+	for _, l := range parsed {
+		if l.domain != "" {
+			continue
+		}
+		if _, _, ok := allImportDomain(known, l.f[0], def); ok && allImportMatches(known, l.f[0]) == "" && strings.Contains(l.f[0], ".") {
+			if d := derivedDomain(l.f[0]); !slices.Contains(derived, d) {
+				derived = append(derived, d)
+			}
+		}
+	}
+	for _, d := range derived {
+		minimal := true
+		for _, o := range derived {
+			if o != d && strings.HasSuffix(d, "."+o) {
+				minimal = false
+			}
+		}
+		if minimal && !slices.Contains(known, d) {
+			known = append(known, d)
+		}
+	}
+	lines := map[string][]string{}
+	var order []string
+	for _, l := range parsed {
+		domain, host, ok := l.domain, l.f[0], true
+		if l.domain == "" {
+			domain, host, ok = allImportDomain(known, l.f[0], def)
+		}
 		switch {
 		case !ok:
-			skip(trim, "the name has no domain: choose a default domain")
+			skip(l.trim, "the name has no domain: choose a default domain")
 			continue
 		case !config.ValidDomainName(domain):
-			skip(trim, fmt.Sprintf("%q is not a usable domain name", domain))
+			skip(l.trim, fmt.Sprintf("%q is not a usable domain name", domain))
 			continue
 		}
-		if !slices.Contains(known, domain) {
-			known = append(known, domain)
-		}
-		if _, ok := lines[domain]; !ok {
+		if _, seen := lines[domain]; !seen {
 			order = append(order, domain)
 		}
-		lines[domain] = append(lines[domain], host+" "+strings.Join(f[1:], " "))
+		lines[domain] = append(lines[domain], withOwner(host, l.f[1:]))
 	}
 	for _, domain := range order {
 		d, had := existing[domain]
@@ -125,14 +187,88 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		} else {
 			g.Rows = parseImport(domain, d.Records, strings.Join(lines[domain], "\n"))
 		}
+		plan.Groups = append(plan.Groups, g)
+	}
+	checkAllImport(&plan, domains)
+	return plan
+}
+
+// checkAllImport is the check before anything is staged. A new domain below another domain is noted, since its names
+// are then answered from that separate domain; a name that would exist in two domains at once is a conflict.
+func checkAllImport(plan *allImportPlan, domains []config.LocalDomain) {
+	fqdn := func(host, domain string) string {
+		if host == "@" || host == "" {
+			return strings.ToLower(domain)
+		}
+		return strings.ToLower(host + "." + domain)
+	}
+	owner := map[string]string{}
+	all := map[string]bool{}
+	for _, d := range domains {
+		all[strings.ToLower(d.Name)] = true
+		for _, r := range d.Records {
+			owner[fqdn(domHostLabel(r.Host), d.Name)+"|"+strings.ToUpper(r.Type)] = d.Name
+		}
+	}
+	for _, g := range plan.Groups {
+		all[g.Domain] = true
+	}
+	for _, g := range plan.Groups {
+		if g.NewDomain {
+			for _, parent := range slices.Sorted(maps.Keys(all)) {
+				if parent != g.Domain && strings.HasSuffix(g.Domain, "."+parent) {
+					g.Notes = append(g.Notes, fmt.Sprintf("%s lies below %s: its names are answered from this separate domain, not from %s", g.Domain, parent, parent))
+					break
+				}
+			}
+		}
+		for i := range g.Rows {
+			row := &g.Rows[i]
+			if row.Status != "new" {
+				continue
+			}
+			parts := strings.SplitN(row.Line, "|", 3)
+			if len(parts) < 3 {
+				continue
+			}
+			key := fqdn(parts[1], g.Domain) + "|" + strings.ToUpper(parts[0])
+			if other, ok := owner[key]; ok && !strings.EqualFold(other, g.Domain) {
+				row.Status, row.Note = "conflict", "the same name and type is also in "+other
+				continue
+			}
+			owner[key] = g.Domain
+		}
 		for _, row := range g.Rows {
 			if row.Status == "new" {
 				g.New++
 			}
 		}
-		plan.Groups = append(plan.Groups, g)
 	}
-	return plan
+}
+
+// withOwner builds a zone line that names its owner and class, so a host called a or mx is not taken for a record type.
+func withOwner(host string, rest []string) string {
+	out := []string{host}
+	if len(rest) > 0 && isZoneTTL(rest[0]) {
+		out = append(out, rest[0])
+		rest = rest[1:]
+	}
+	if len(rest) > 0 && strings.EqualFold(rest[0], "IN") {
+		rest = rest[1:]
+	}
+	return strings.Join(append(append(out, "IN"), rest...), " ")
+}
+
+// allImportMatches is the longest known domain the name lies in, or "".
+func allImportMatches(known []string, name string) string {
+	lname := strings.ToLower(strings.TrimSuffix(name, "."))
+	best := ""
+	for _, d := range known {
+		if (lname == d || strings.HasSuffix(lname, "."+d)) && len(d) > len(best) {
+			best = d
+		}
+	}
+	return best
 }
 
 type allImportPage struct {
@@ -150,10 +286,12 @@ var allImportTmpl = template.Must(newTemplate("import-all").Parse(`<!doctype htm
 <title>dnshived-web — import DNS records</title>
 ` + styleHTML + navHTML + pendingBannerHTML + `
 <div class="pagehead"><h1>Import DNS records</h1></div>
+` + dnsTabs("/config/domains/import") + `
 {{if .Plan}}
 <p class="dim">Nothing is staged yet. {{.New}} new record(s) in {{len .Plan.Groups}} domain(s), {{.NewDoms}} of them new domains. Duplicates, conflicts and skipped lines are left out.</p>
 <form method="post" action="/config/domains/import/stage">
-{{range .Plan.Groups}}{{$g := .Domain}}<h3>{{.Domain}} {{if .NewDomain}}<span class="chip warn" title="this domain does not exist yet and is created with the import">new domain</span>{{end}}</h3>
+{{range .Plan.Groups}}{{$g := .Domain}}<h3>{{.Domain}} {{if .NewDomain}}<span class="chip warn" title="this domain does not exist yet and is created with the import">new domain</span> <label class="dim" style="font-weight:400"><input type="checkbox" name="create" value="{{.Domain}}" checked> create this domain (untick to leave its lines out)</label>{{end}}</h3>
+{{range .Notes}}<p class="dim" title="Both ways of writing a subdomain exist: in the host column or in the domain column. The domain column is taken as written.">&#9432; {{.}}</p>{{end}}
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4">
 <colgroup><col style="width:8rem"><col><col style="width:40%"></colgroup>
 <tr><th>Result</th><th>Record</th><th>Note</th></tr>
@@ -283,7 +421,10 @@ func handleDomainImportAllStage(ref *configRef) http.HandlerFunc {
 			index[strings.ToLower(domains[i].Name)] = i
 		}
 		touched := map[string]bool{}
-		var created []string
+		create := map[string]bool{}
+		for _, v := range r.PostForm["create"] {
+			create[strings.ToLower(strings.TrimSpace(v))] = true
+		}
 		for i, name := range ds {
 			name = strings.ToLower(strings.TrimSpace(name))
 			h, err := parseDomainHostLine(strings.TrimSpace(ls[i]))
@@ -293,6 +434,9 @@ func handleDomainImportAllStage(ref *configRef) http.HandlerFunc {
 			}
 			idx, ok := index[name]
 			if !ok {
+				if !create[name] {
+					continue
+				}
 				if !config.ValidDomainName(name) {
 					http.Error(w, fmt.Sprintf("%q is not a usable domain name", name), http.StatusBadRequest)
 					return
@@ -300,7 +444,6 @@ func handleDomainImportAllStage(ref *configRef) http.HandlerFunc {
 				domains = append(domains, config.LocalDomain{Name: name})
 				idx = len(domains) - 1
 				index[name] = idx
-				created = append(created, name)
 			}
 			if domains[idx].ForkedFrom != "" {
 				http.Error(w, fmt.Sprintf("domain %q is linked to %s; import into the original", name, domains[idx].ForkedFrom), http.StatusConflict)
@@ -322,4 +465,27 @@ func handleDomainImportAllStage(ref *configRef) http.HandlerFunc {
 		user, _ := userFromContext(r)
 		pushCandidateAndRenderResult(w, cfg, payload, user, "/config/domains", "back to the domains")
 	}
+}
+
+// explicitHostDomain reads "host domain address" (the domain in a column of its own, anything after the address is a
+// description). The host may hold dots: in Unbound a subdomain is part of either column, and the domain column is
+// taken as it is written.
+func explicitHostDomain(f []string) (host, domain string, rest []string, ok bool) {
+	if len(f) < 3 || !strings.Contains(f[1], ".") || isImportType(f[1]) || isZoneTTL(f[1]) || strings.EqualFold(f[1], "IN") {
+		return "", "", nil, false
+	}
+	t, isAddr := addrType(f[2])
+	if !isAddr {
+		return "", "", nil, false
+	}
+	return f[0], strings.ToLower(strings.TrimSuffix(f[1], ".")), []string{t, f[2]}, true
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }

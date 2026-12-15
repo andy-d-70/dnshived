@@ -158,7 +158,9 @@ func TestShelfKeysAndPagesRender(t *testing.T) {
 			renderTemplate(w, shelfPageTmpl, shelfPageData{Entries: shelfEntries(c), Scopes: []string{"lab", "office"}}, "t")
 		},
 		"empty": func(w *httptest.ResponseRecorder) { renderTemplate(w, shelfPageTmpl, shelfPageData{}, "t") },
-		"copy":  func(w *httptest.ResponseRecorder) { renderTemplate(w, shelfCopyTmpl, data, "t") },
+		"copy": func(w *httptest.ResponseRecorder) {
+			renderTemplate(w, shelfCopyTmpl, shelfCopyPage{Keys: []string{"k"}, Dests: []shelfCopyData{data}}, "t")
+		},
 	} {
 		w := httptest.NewRecorder()
 		run(w)
@@ -225,5 +227,68 @@ func TestShelfChangesAreWithinScopeRightsAndListedOnPending(t *testing.T) {
 	}
 	if d := diffClusterFields(live, cand); len(d) != 1 || d[0].Label != "reservation_shelf" || !strings.Contains(d[0].Detail, "02:00:5e:00:00:c1") {
 		t.Fatalf("%+v", d)
+	}
+}
+
+func TestShelfCopyToSeveralScopes(t *testing.T) {
+	c := shelfCluster()
+	c.Scopes["third"] = func() config.ScopeConfig {
+		sc := c.Scopes["lab"]
+		sc.VIP, sc.Gateway = "10.20.50.1/24", "10.20.50.254"
+		sc.DHCPRange = [2]string{"10.20.50.100", "10.20.50.200"}
+		sc.Reservations = nil
+		return sc
+	}()
+	entries := shelfSelected(c, []string{"02:00:5e:00:00:a1", "02:00:5E:00:00:A2"})
+	keys := []string{entries[0].Key(), entries[1].Key()}
+	byKey := map[string]shelfEntry{entries[0].Key(): entries[0], entries[1].Key(): entries[1]}
+	dests := []string{"lab", "third"}
+	pickAll := func(di, i int) (string, bool) {
+		return []string{"10.20.40.60", "10.20.40.61", "10.20.50.60", "10.20.50.61"}[di*2+i], true
+	}
+	out := shelfStageCopy(c, dests, keys, byKey, pickAll, true)
+	if out.added != 4 {
+		t.Fatalf("each entry goes into both scopes: %d %v", out.added, out.left)
+	}
+	if len(out.cluster.Scopes["lab"].Reservations) != 3 {
+		t.Fatalf("lab: %+v", out.cluster.Scopes["lab"].Reservations)
+	}
+	if len(shelfAll(out.cluster)) != 1 {
+		t.Fatalf("a move takes both entries off the shelf, the third stays: %d", len(shelfAll(out.cluster)))
+	}
+	partial := func(di, i int) (string, bool) {
+		return []string{"10.20.40.60", "10.20.40.61", "10.20.50.60", "10.20.50.61"}[di*2+i], di == 1 || i == 0
+	}
+	out = shelfStageCopy(c, dests, keys, byKey, partial, true)
+	left := shelfAll(out.cluster)
+	found := false
+	for _, r := range left {
+		if strings.EqualFold(r.MAC, "02:00:5e:00:00:a2") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("an entry that did not go into every scope must stay on the shelf")
+	}
+	if len(c.Scopes["lab"].Reservations) != 1 {
+		t.Fatal("the original was changed")
+	}
+}
+
+func TestShelfImportPreviewPostsToAnAddressThatExists(t *testing.T) {
+	c := shelfCluster()
+	rows := []resImportRow{{Line: 1, IP: "172.16.5.9", MAC: "02:00:5e:00:00:b1"}}
+	pv := resImportPreviewData{Rows: resCheckImportTo(c, "", rows, true), Shelf: true}
+	w := httptest.NewRecorder()
+	renderTemplate(w, resImportPreviewTmpl, pv, "import")
+	body := w.Body.String()
+	if !strings.Contains(body, `action="/reservations/import/stage"`) || strings.Contains(body, "/scopes//") {
+		t.Fatalf("the stage form must not name an empty scope:\n%s", body)
+	}
+	pv = resImportPreviewData{Scope: "lab", Rows: resCheckImportTo(c, "lab", rows, false)}
+	w = httptest.NewRecorder()
+	renderTemplate(w, resImportPreviewTmpl, pv, "import")
+	if !strings.Contains(w.Body.String(), `action="/scopes/lab/import/stage"`) {
+		t.Fatal("a scope import keeps its own address")
 	}
 }

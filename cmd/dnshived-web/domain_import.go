@@ -96,12 +96,25 @@ func zoneHost(name, domain string) (string, bool) {
 
 var zoneTypes = map[string]bool{"A": true, "AAAA": true, "CNAME": true, "PTR": true, "MX": true, "SRV": true, "TXT": true, "CAA": true}
 
+// ownerNamedLikeAType tells a host called a, mx or txt from a record type: it is the owner when what follows is
+// "IN", a type, or a TTL and then one of them.
+func ownerNamedLikeAType(f []string) bool {
+	isClass := func(s string) bool { return strings.EqualFold(s, "IN") || zoneTypes[strings.ToUpper(s)] }
+	switch {
+	case len(f) >= 3 && isClass(f[1]):
+		return true
+	case len(f) >= 4 && isZoneTTL(f[1]) && isClass(f[2]):
+		return true
+	}
+	return false
+}
+
 // parseZoneRecord reads one zone-file record line (owner [ttl] [IN] TYPE data).
 func parseZoneRecord(domain, last string, fields []string, defTTL int) (config.LocalDomainHost, string, error) {
 	var h config.LocalDomainHost
 	owner := last
 	i := 0
-	if len(fields) > 0 && !isZoneTTL(fields[0]) && !strings.EqualFold(fields[0], "IN") && !zoneTypes[strings.ToUpper(fields[0])] {
+	if len(fields) > 0 && !isZoneTTL(fields[0]) && !strings.EqualFold(fields[0], "IN") && (!zoneTypes[strings.ToUpper(fields[0])] || ownerNamedLikeAType(fields)) {
 		owner = fields[0]
 		i = 1
 	}
