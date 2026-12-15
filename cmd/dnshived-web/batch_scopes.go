@@ -197,6 +197,17 @@ func batchBuild(c config.Cluster, in batchInput) ([]batchRow, error) {
 		return nil, fmt.Errorf("unknown mode")
 	}
 	batchCheck(c, cand, rows)
+	if in.Mode != "edit" {
+		for i := range rows {
+			var keep []string
+			for _, w := range rows[i].Warnings {
+				if !strings.HasPrefix(w, "node_ip is not set") {
+					keep = append(keep, w)
+				}
+			}
+			rows[i].Warnings = keep
+		}
+	}
 	return rows, nil
 }
 
@@ -319,9 +330,7 @@ var batchPageTmpl = template.Must(newTemplate("scopes-batch").Parse(`<!doctype h
 ` + styleHTML + `
 ` + navHTML + `
 <h1>Batch scopes</h1>
-<p><a class="lbtn{{if eq .Mode "add"}} primary{{end}}" href="/scopes/batch?mode=add">Add many</a>
-<a class="lbtn{{if eq .Mode "copy"}} primary{{end}}" href="/scopes/batch?mode=copy">Copy a scope</a>
-<a class="lbtn{{if eq .Mode "edit"}} primary{{end}}" href="/scopes/batch?mode=edit">Edit many</a></p>
+<div class="tabs" role="tablist"><a class="tab-link" href="/scopes/batch?mode=add" aria-selected="{{if eq .Mode "add"}}true{{else}}false{{end}}">Add many</a><a class="tab-link" href="/scopes/batch?mode=copy" aria-selected="{{if eq .Mode "copy"}}true{{else}}false{{end}}">Copy a scope</a><a class="tab-link" href="/scopes/batch?mode=edit" aria-selected="{{if eq .Mode "edit"}}true{{else}}false{{end}}">Edit many</a></div>
 <p class="dim">{{if eq .Mode "add"}}Creates a row of new scopes from a VLAN range and a network range.{{else if eq .Mode "copy"}}Copies one scope to a VLAN range and a network range; every address in it moves to the new network by its host part.{{else}}Changes the VLAN, the network or the sets of every scope in a VLAN range. Everything that depends on the network moves with it. Nothing is applied before you commit the pending change.{{end}}</p>
 {{if .Err}}<p class="warn">{{.Err}}</p>{{end}}
 <form method="post" action="/scopes/batch">
@@ -343,6 +352,7 @@ var batchPageTmpl = template.Must(newTemplate("scopes-batch").Parse(`<!doctype h
 <p><button class="lbtn primary" name="action" value="preview">Preview</button></p>
 {{if .ShowResults}}
 <h3>{{len .Rows}} scopes: {{.Good}} without problems{{if .Bad}}, {{.Bad}} with problems{{end}}</h3>
+{{if ne .Mode "edit"}}<p class="dim">The node address of each core is derived when the change is committed, as for a scope made in the wizard.</p>{{end}}
 <input type="hidden" name="digest" value="{{.Digest}}">
 <table class="list" style="width:100%;table-layout:fixed">
 <colgroup><col style="width:12rem"><col style="width:6rem"><col style="width:16rem"><col style="width:14rem"><col></colgroup>
