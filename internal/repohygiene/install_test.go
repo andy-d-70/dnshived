@@ -254,6 +254,27 @@ func TestInstallDevBuilds(t *testing.T) {
 			t.Errorf("%v: %s", err, out)
 		}
 	})
+	t.Run("menu also offers older versions, a downgrade needs the typed word", func(t *testing.T) {
+		menu, err := choose("0\n", "0.9.11", "", 1)
+		if err != nil || !strings.Contains(menu, "there is no newer release") || !strings.Contains(menu, "older versions") ||
+			!regexp.MustCompile(`(?m)^\s+\d+\) v0\.9\.10$`).MatchString(menu) {
+			t.Fatalf("%v: %s", err, menu)
+		}
+		m := regexp.MustCompile(`(?m)^\s+(\d+)\) v0\.9\.10$`).FindStringSubmatch(menu)
+		if out, _ := choose(m[1]+"\nnope\n", "0.9.11", "", 1); !strings.HasSuffix(out, "chosen= stay=1") {
+			t.Errorf("not confirmed: %s", out)
+		}
+		out, _ := run(m[1]+"\ndowngrade\n", `interactive=1 want_version= want_branch=; choose_release "$1"; echo "chosen=$chosen stay=$stay downgrade=$downgrade"`, "0.9.11")
+		if !strings.HasSuffix(out, "chosen=v0.9.10 stay=0 downgrade=1") {
+			t.Errorf("confirmed: %s", out)
+		}
+	})
+	t.Run("a newer choice needs no confirmation", func(t *testing.T) {
+		out, _ := run("1\n", `interactive=1 want_version= want_branch=; choose_release "$1"; echo "chosen=$chosen downgrade=$downgrade"`, "0.9.8.11.1")
+		if !strings.HasSuffix(out, "chosen=v0.9.10 downgrade=0") {
+			t.Errorf("%s", out)
+		}
+	})
 	t.Run("menu picks a build by number", func(t *testing.T) {
 		menu, _ := choose("0\n", "0.9.8.11.1", "", 1)
 		m := regexp.MustCompile(`(?m)^\s+(\d+)\) work/0\.9\.11 `).FindStringSubmatch(menu)
@@ -392,4 +413,30 @@ func TestInstallRefreshesItself(t *testing.T) {
 			t.Errorf("%s", out)
 		}
 	})
+}
+
+func TestInstallDowngradeRunsACopyOfThisInstaller(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := buildRepo(t)
+	self := filepath.Join(t.TempDir(), "self.sh")
+	cmd := exec.Command("bash", "-c", `source "$1"; APP_DIR=$2 SELF_COPY=$3 interactive=1 want_version= want_branch= args=(--non-interactive)
+exec() { echo "EXEC DOWN=${DNSHIVED_DOWNGRADE-} SELF=${DNSHIVED_SELF-} $*"; }
+switch_release 0.9.10`, "bash", script, clone, self)
+	cmd.Stdin = strings.NewReader("2\ndowngrade\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "EXEC DOWN=1 SELF=1 bash "+self) {
+		t.Errorf("%s", out)
+	}
+	if st, err := os.Stat(self); err != nil || st.Mode().Perm() != 0o700 {
+		t.Errorf("no private copy of the installer: %v", err)
+	}
+	if got := strings.TrimSpace(gitOut(t, clone, "describe", "--tags", "--exact-match", "HEAD")); got != "v0.9.8.12" {
+		t.Errorf("HEAD at %s", got)
+	}
 }

@@ -6,6 +6,7 @@
 #   --non-interactive    ask nothing
 #   --setup proxy        ask for the outbound HTTP proxy again
 #   --version TAG        switch to this release (not older than the installed one), then install it
+#                        (the interactive menu also offers older versions, after a typed confirmation)
 #   --list               list every release, subrelease and branch version of the git server, then stop
 #   --branch NAME        install the development build on this branch of the git server (newer than the installed one)
 #   --uninstall          remove the package; asks before deleting anything else
@@ -22,6 +23,8 @@ PROXY_ENV=/etc/dnshived-install.env
 INSTALL_LOG=/var/log/dnshived-install.log
 CODE_FILE=/run/dnshived-bootstrap/otp
 KEEP_COPIES=5
+SELF_COPY=/run/dnshived-install-self.sh
+downgrade=0
 
 # The toolchain releases are built with; distributions ship older ones.
 GO_VERSION=1.26.12
@@ -172,7 +175,7 @@ refresh_installer() {
 # development builds: branches on the git server that carry this installer and a version newer than HAVE, newest
 # first, as "branch version date commit" lines; at most LIMIT (default 5)
 dev_builds() {
-    local have=$1 limit=${2:-5} ref b ver n=0
+    local have=$1 limit=${2:-5} all=${3-} ref b ver n=0
     while read -r ref; do
         b=${ref#refs/remotes/origin/}
         [[ $b != HEAD && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
@@ -180,7 +183,8 @@ dev_builds() {
         ! repo describe --exact-match --tags "origin/$b" >/dev/null 2>&1 || continue
         ver=$(repo show "origin/$b:debian/changelog" 2>/dev/null | sed -n '1s/^dnshived (\([^)]*\)).*/\1/p')
         [[ -n $ver ]] || continue
-        [[ -z $have ]] || version_gt "$ver" "$have" || continue
+        [[ -n $all || -z $have ]] || version_gt "$ver" "$have" || continue
+        [[ -z $all || $ver != "$have" ]] || continue
         printf '%s\t%s\t%s\t%s\n' "$b" "$ver" "$(repo log -1 --format=%cs "origin/$b")" "$(repo rev-parse --short "origin/$b")"
         ((++n < limit)) || break
     done < <(repo for-each-ref --sort=-committerdate --format='%(refname)' refs/remotes/origin)
@@ -188,7 +192,7 @@ dev_builds() {
 
 # choose_release INSTALLED: sets chosen to a tag or origin/BRANCH, or leaves it empty to stay
 choose_release() {
-    local have=$1 tags=() newer=() builds=() names=() tag ver date commit n choice default line
+    local have=$1 tags=() newer=() older=() builds=() olderbuilds=() names=() tag ver date commit n choice default line first_older
     chosen= stay=0
     if [[ -n ${want_branch-} ]]; then
         line=$(dev_builds "$have" 1000 | awk -F'\t' -v b="$want_branch" '$1 == b') || true
@@ -212,26 +216,48 @@ choose_release() {
         return 0
     fi
     mapfile -t builds < <(dev_builds "$have")
-    if ((!${#newer[@]} && !${#builds[@]})); then
-        echo "installed: $have - there is no newer release"
-        return 0
-    fi
     if ((!interactive)); then
+        if ((!${#newer[@]} && !${#builds[@]})); then
+            echo "installed: $have - there is no newer release"
+            return 0
+        fi
         echo "installed: $have"
         ((!${#newer[@]})) || echo "newest release: ${newer[0]} (use --version ${newer[0]})"
         ((!${#builds[@]})) || echo "development builds: use --branch NAME (${builds[0]%%$'\t'*} and others)"
         stay=1
         return 0
     fi
+    for tag in ${tags[@]+"${tags[@]}"}; do
+        if version_gt "$have" "${tag#v}"; then older=("$tag" "${older[@]}"); fi
+    done
+    while IFS=$'\t' read -r line ver date commit; do
+        [[ -n $line ]] || continue
+        if version_gt "$have" "$ver"; then olderbuilds+=("$line"$'\t'"$ver"$'\t'"$date"$'\t'"$commit"); fi
+    done < <(dev_builds "$have" 30 all)
     echo "installed: $have"
     if ((${#newer[@]})); then
         echo "newer releases (notes: on the project's GitHub page):"
         for n in "${!newer[@]}"; do echo "  $((n + 1))) ${newer[n]}"; done
         names=("${newer[@]}")
+    else
+        echo "there is no newer release"
     fi
     if ((${#builds[@]})); then
         echo "development builds (not released, for testing):"
         for line in "${builds[@]}"; do
+            names+=("origin/${line%%$'\t'*}")
+            IFS=$'\t' read -r tag ver date commit <<<"$line"
+            printf '  %d) %s  %s  %s  %s\n' "${#names[@]}" "$tag" "$ver" "$date" "$commit"
+        done
+    fi
+    first_older=${#names[@]}
+    if ((${#older[@]} || ${#olderbuilds[@]})); then
+        echo "older versions (installing one of these is a downgrade, which is not tested):"
+        for tag in ${older[@]+"${older[@]}"}; do
+            names+=("$tag")
+            printf '  %d) %s\n' "${#names[@]}" "$tag"
+        done
+        for line in ${olderbuilds[@]+"${olderbuilds[@]}"}; do
             names+=("origin/${line%%$'\t'*}")
             IFS=$'\t' read -r tag ver date commit <<<"$line"
             printf '  %d) %s  %s  %s  %s\n' "${#names[@]}" "$tag" "$ver" "$date" "$commit"
@@ -245,7 +271,15 @@ choose_release() {
         choice=${choice:-$default}
         [[ $choice =~ ^(0|[1-9][0-9]?)$ ]] && ((choice <= ${#names[@]})) && break
     done
-    if ((choice)); then chosen=${names[choice - 1]}; else stay=1; fi
+    if ((!choice)); then stay=1; return 0; fi
+    chosen=${names[choice - 1]}
+    if ((choice > first_older)); then
+        echo "${chosen#origin/} is older than the installed $have. The configuration and data of the newer version stay as they are;"
+        echo "a version that does not know them may ignore or drop settings. A copy is taken first."
+        read -r -p "Type 'downgrade' to continue: " choice || die "no input"
+        if [[ $choice != downgrade ]]; then chosen= stay=1; return 0; fi
+        downgrade=1
+    fi
 }
 
 switch_release() {
@@ -267,6 +301,12 @@ switch_release() {
     [[ $(repo rev-parse HEAD) != "$(repo rev-parse "$chosen^{commit}")" ]] || return 0
     [[ -z $(repo status --porcelain --untracked-files=no) ]] \
         || die "files in $APP_DIR were changed by hand (see: git -C $APP_DIR status)"
+    if ((downgrade)); then
+        install -m 0700 "$APP_DIR/install.sh" "$SELF_COPY"
+        repo checkout --quiet --detach "$chosen"
+        echo "switched to $chosen; continuing with this installer"
+        DNSHIVED_SWITCHED=1 DNSHIVED_DOWNGRADE=1 DNSHIVED_SELF=1 exec bash "$SELF_COPY" ${args[@]+"${args[@]}"}
+    fi
     repo checkout --quiet --detach "$chosen"
     echo "switched to $chosen; starting its installer"
     DNSHIVED_SWITCHED=1 exec bash "$APP_DIR/install.sh" ${args[@]+"${args[@]}"}
@@ -278,7 +318,7 @@ tree_version() { sed -n '1s/^dnshived (\([^)]*\)).*/\1/p' "$APP_DIR/debian/chang
 # install only what is new: never the same version again, never an older one
 needs_install() {
     local have=$1
-    ((!stay)) && { [[ -z $have ]] || version_gt "$(tree_version)" "$have"; }
+    ((!stay)) && { [[ -z $have ]] || version_gt "$(tree_version)" "$have" || { [[ -n ${DNSHIVED_DOWNGRADE-} ]] && [[ $(tree_version) != "$have" ]]; }; }
 }
 
 # --- copy before an update ---------------------------------------------------
@@ -374,7 +414,11 @@ build_package() {
 
 install_package() {
     local cmd=(apt-get install -y -q)
-    [[ $(family) == deb ]] || cmd=(dnf install -y)
+    [[ -z ${DNSHIVED_DOWNGRADE-} ]] || cmd+=(--allow-downgrades)
+    if [[ $(family) != deb ]]; then
+        cmd=(dnf install -y)
+        [[ -z ${DNSHIVED_DOWNGRADE-} ]] || cmd=(dnf downgrade -y)
+    fi
     step "Install $(basename -- "$package")"
     "${cmd[@]}" "$package" || die "NOT RUNNING: the package did not install (see above)"
 }
@@ -555,7 +599,7 @@ main() {
     [[ $EUID -eq 0 ]] || die "run with sudo: sudo ./install.sh"
     local src
     src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-    [[ $src == "$APP_DIR" ]] || die "the repo must be cloned to $APP_DIR (found: $src)"
+    [[ $src == "$APP_DIR" || -n ${DNSHIVED_SELF-} ]] || die "the repo must be cloned to $APP_DIR (found: $src)"
     family >/dev/null
     cd "$APP_DIR"
 
