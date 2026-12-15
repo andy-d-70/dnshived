@@ -64,6 +64,8 @@ var (
 )
 
 // normalizeMAC returns mac as lower-case, colon-separated hex bytes, or "" when it is not one.
+var resImportDottedMACRe = regexp.MustCompile(`^[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}$`)
+
 func normalizeMAC(s string) string {
 	s = strings.TrimSpace(s)
 	var b strings.Builder
@@ -81,6 +83,9 @@ func normalizeMAC(s string) string {
 		return ""
 	}
 	if strings.ContainsAny(s, ":-") && !resImportSixHexRe.MatchString(s) {
+		return ""
+	}
+	if strings.Contains(s, ".") && !resImportDottedMACRe.MatchString(s) {
 		return ""
 	}
 	parts := make([]string, 6)

@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-11) unstable; urgency=medium
+
+  * Development build: reservation import no longer reads a twelve-digit address as a MAC.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 08:00:00 +0100
+
 dnshived (0.9.8.13~dev-10) unstable; urgency=medium
 
   * Development build: VLANs seen links our own DHCP servers to their scope.

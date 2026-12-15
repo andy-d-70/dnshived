@@ -262,3 +262,25 @@ func TestResImportWarnsAboutAWrongNetwork(t *testing.T) {
 		t.Fatalf("no warning: %s", b)
 	}
 }
+
+func TestResImportAnIPWithTwelveDigitsIsNotAMAC(t *testing.T) {
+	for _, ip := range []string{"192.168.120.130", "172.100.100.100", "192.168.100.100"} {
+		if normalizeMAC(ip) != "" || looksLikeMAC(ip) {
+			t.Errorf("%s was taken for a MAC", ip)
+		}
+	}
+	if normalizeMAC("0200.5e10.2030") != "02:00:5e:10:20:30" {
+		t.Error("the dotted Cisco form must still work")
+	}
+	in := "    192.168.120.130        02:00:5e:10:20:30         \n192.168.120.141    host-02    02:00:5e:10:20:31    host-02 old store     \n"
+	rows, err := parseResImportText(in)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("%v %v", rows, err)
+	}
+	if rows[0].IP != "192.168.120.130" || rows[0].MAC != "02:00:5e:10:20:30" || rows[0].Host != "" {
+		t.Fatalf("%+v", rows[0])
+	}
+	if rows[1].IP != "192.168.120.141" || rows[1].Host != "host-02" || rows[1].MAC != "02:00:5e:10:20:31" || rows[1].Descr != "host-02 old store" {
+		t.Fatalf("%+v", rows[1])
+	}
+}

@@ -15,6 +15,7 @@
 - Translations: texts can come from `languages/`, with English as master and default. The menu and the login page are translated so far (German); everything else is still English.
 
 **Fixed**
+- Reservation import: an address such as 192.168.120.130, whose four parts add up to twelve digits, was read as a MAC address and the line was refused. A MAC written with dots now has to be in the form 0200.5e10.2030.
 
 - With `own_servers` on, the scope page no longer offers to restart a dnsmasq or shows its log.
 - Removing the package also removes the VLAN interfaces dnshived created. Those created by an earlier version go at the next reboot.
