@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/csv"
 	"fmt"
 	"net/http"
 	"strings"
@@ -95,8 +96,12 @@ func handleDomainExport(ref *configRef) http.HandlerFunc {
 				continue
 			}
 			body, ext := domainZoneText(d), ".zone"
-			if r.URL.Query().Get("format") == "lines" {
+			switch r.URL.Query().Get("format") {
+			case "lines":
 				body, ext = formatDomainHostLines(d.Records)+"\n", ".txt"
+			case "csv":
+				writeDomainCSV(w, d)
+				return
 			}
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			w.Header().Set("Content-Disposition", `attachment; filename="`+strings.NewReplacer(`"`, "", "/", "_").Replace(name)+ext+`"`)
@@ -106,4 +111,21 @@ func handleDomainExport(ref *configRef) http.HandlerFunc {
 		}
 		http.Error(w, fmt.Sprintf("domain %q not found", name), http.StatusNotFound)
 	}
+}
+
+func writeDomainCSV(w http.ResponseWriter, d config.LocalDomain) {
+	rows := domainCSVRows(d)
+	for _, r := range rows {
+		for i := range r {
+			r[i] = zoneCSVField(r[i])
+		}
+	}
+	var b strings.Builder
+	cw := csv.NewWriter(&b)
+	_ = cw.Write([]string{"name", "ttl", "type", "data"})
+	_ = cw.WriteAll(rows)
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+strings.NewReplacer(`"`, "", "/", "_").Replace(d.Name)+`.csv"`)
+	w.Header().Set("Cache-Control", "no-store")
+	fmt.Fprint(w, b.String())
 }

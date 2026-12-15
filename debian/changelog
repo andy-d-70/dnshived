@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-7) unstable; urgency=medium
+
+  * Development build: domain export as CSV, domain import of CSV rows, bare host names and hosts-file lines.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Tue, 15 Dec 2026 20:00:00 +0100
+
 dnshived (0.9.8.13~dev-6) unstable; urgency=medium
 
   * Development build: batch scopes (add many, copy, edit many).

@@ -205,7 +205,13 @@ func parseImport(domain string, existing []config.LocalDomainHost, text string) 
 			continue
 		default:
 			var owner string
-			f := splitZoneFields(raw)
+			f, header := importLineFields(raw, domain)
+			if header {
+				continue
+			}
+			if f == nil {
+				f = splitZoneFields(raw)
+			}
 			if len(f) == 0 {
 				continue
 			}
