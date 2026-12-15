@@ -285,6 +285,8 @@ type ScopeConfig struct {
 	// Reservations are this scope's static DHCP reservations (dhcp-host
 	// entries — a fixed MAC->IP mapping, with an optional DNS hostname).
 	Reservations []Reservation `json:"reservations,omitempty"`
+	// Shelved are reservations kept for later: nothing serves them. They sit with the scope they came from and can be copied to any scope.
+	Shelved []Reservation `json:"shelved_reservations,omitempty"`
 
 	// DNSRecords are this scope's custom static DNS records.
 	DNSRecords []DNSRecord `json:"dns_records,omitempty"`
@@ -1578,6 +1580,9 @@ func (c *Cluster) validate() error {
 			return err
 		}
 		if err := validateReservations(sc.Reservations, fmt.Sprintf("scope %q", name)); err != nil {
+			return err
+		}
+		if err := validateReservations(sc.Shelved, fmt.Sprintf("scope %q shelf", name)); err != nil {
 			return err
 		}
 	}

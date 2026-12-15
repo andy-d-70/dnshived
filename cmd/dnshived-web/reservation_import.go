@@ -326,10 +326,11 @@ const (
 
 type checkedRow struct {
 	resImportRow
-	Index  int
-	Status resImportStatus
-	Notes  []string
-	Res    config.Reservation
+	Index   int
+	Outside bool
+	Status  resImportStatus
+	Notes   []string
+	Res     config.Reservation
 }
 
 func (c checkedRow) Note() string { return strings.Join(c.Notes, "; ") }
@@ -441,6 +442,9 @@ func resCheckImport(c config.Cluster, scope string, rows []resImportRow) []check
 			warn("%s is inside the dynamic range %s to %s", addr, poolLo, poolHi)
 		}
 
+		if pfx, perr := netip.ParsePrefix(sc.VIP); perr == nil && addr.IsValid() && in.IP != "" && !pfx.Masked().Contains(addr) {
+			cr.Outside = true
+		}
 		res := config.Reservation{MAC: mac, IP: addr.String()}
 		old, have := byMAC[mac]
 		if have {
@@ -571,6 +575,9 @@ type resImportPreviewData struct {
 	Rows                      []checkedRow
 	Ready, Notes, Same, Taken int
 	Replace, Refused          int
+	Outside                   int
+	Net                       string
+	Suggest                   []string
 }
 
 var resImportPageHead = `<!doctype html>
@@ -582,12 +589,12 @@ var resImportFormTmpl = template.Must(newTemplate("import-form").Parse(resImport
 <div class="pagehead"><h1>Import reservations</h1></div>
 <section class="card pend-card">
 {{with .Error}}<p class="crit">{{.}}</p>{{end}}
-<form method="post" action="/scopes/{{.Scope}}/import" enctype="multipart/form-data">
-<p><label>Import into scope <select name="scope" class="js-combo" aria-label="Target scope">{{$cur := .Scope}}{{range .Scopes}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label></p>
+<form method="post" action="{{if .Scope}}/scopes/{{.Scope}}/import{{else}}/reservations/import{{end}}" enctype="multipart/form-data">
+<p><label>Import into scope <select name="scope" class="js-combo" aria-label="Target scope" required>{{$cur := .Scope}}{{if not $cur}}<option value="" selected disabled>choose a scope</option>{{end}}{{range .Scopes}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label></p>
 <p><label>Paste lines<br><textarea name="text" rows="12" cols="110" class="mono" spellcheck="false" placeholder="192.168.1.20  printer-1  aa:bb:cc:dd:ee:01"></textarea></label></p>
 <p><label>or choose a file <input type="file" name="file" accept=".csv,.txt,.xml,text/csv,text/plain,text/xml"></label></p>
 <p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. A pfSense or OPNsense config.xml is read for its DHCP static mappings only; nothing else of the file is kept. Nothing is changed by this step: you see every line checked first, and the accepted ones wait on Pending changes.</p>
-<p class="form-actions"><a href="/scopes/{{.Scope}}" class="btn-cancel">Cancel</a><button type="submit">Check the lines</button></p>
+<p class="form-actions"><a href="{{if .Scope}}/scopes/{{.Scope}}{{else}}/scopes{{end}}" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the lines</button></p>
 </form>
 </section>
 `))
@@ -597,15 +604,17 @@ var resImportPickTmpl = template.Must(newTemplate("import-pick").Parse(resImport
 <section class="card pend-card">
 <p>The file holds static mappings for several interfaces. Choose the one to import into scope <b>{{.Target}}</b>.</p>
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4"><tr><th>Interface</th><th>Mappings</th><th></th></tr>
-{{$s := .Scope}}{{$t := .Target}}{{range .Groups}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td><form method="post" action="/scopes/{{$s}}/import"><input type="hidden" name="scope" value="{{$t}}"><input type="hidden" name="iface" value="{{.Name}}"><input type="hidden" name="rows" value="{{.RowsJSON}}"><button type="submit">Use this one</button></form></td></tr>
+{{$s := .Scope}}{{$t := .Target}}{{range .Groups}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td><form method="post" action="/reservations/import"><input type="hidden" name="scope" value="{{$t}}"><input type="hidden" name="iface" value="{{.Name}}"><input type="hidden" name="rows" value="{{.RowsJSON}}"><button type="submit">Use this one</button></form></td></tr>
 {{end}}</table></div>
-<p class="form-actions"><a href="/scopes/{{.Scope}}/import" class="btn-cancel">Back</a></p>
+<p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a></p>
 </section>
 `))
 
 var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(resImportPageHead + `
 <div class="pagehead"><h1>Import into {{.Scope}}{{with .Iface}} <span class="dim">from {{.}}</span>{{end}}</h1></div>
 <section class="card pend-card">
+{{if .Outside}}<div class="crit" role="alert" title="An address outside the network of the scope is refused. Reservations are matched to a scope by its network, so this is most likely the wrong scope or the wrong file."><b>Warning:</b> {{.Outside}} of {{len .Rows}} lines have an address outside the network {{.Net}} of scope {{.Scope}}.
+{{range .Suggest}}<form method="post" action="/reservations/import" style="display:inline"><input type="hidden" name="scope" value="{{.}}"><input type="hidden" name="iface" value="{{$.Iface}}"><input type="hidden" name="rows" value="{{$.RowsJSON}}"><button type="submit">Check against {{.}}</button></form> {{end}}</div>{{end}}
 <p>{{len .Rows}} line(s): <span class="ok">{{.Ready}} ready</span>{{if .Notes}}, <span class="warn" title="ready, but see the note of the row">{{.Notes}} with a note</span>{{end}}{{if .Replace}}, <span class="warn" title="the MAC address is reserved already; tick the row to replace the reservation">{{.Replace}} already reserved</span>{{end}}{{if .Same}}, {{.Same}} unchanged{{end}}{{if .Refused}}, <span class="crit" title="refused rows are never imported; the note says why">{{.Refused}} refused</span>{{end}}.</p>
 <form method="post" action="/scopes/{{.Scope}}/import/stage">
 <input type="hidden" name="scope" value="{{.Scope}}"><input type="hidden" name="iface" value="{{.Iface}}"><input type="hidden" name="rows" value="{{.RowsJSON}}">
@@ -615,7 +624,7 @@ var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(res
 {{range .Rows}}<tr><td style="text-align:center">{{if .Takeable}}<input type="checkbox" name="take" value="{{.Index}}"{{if .DefaultTake}} checked{{end}} aria-label="Take line {{.Line}}">{{end}}</td><td>{{.Line}}</td><td class="mono">{{.IP}}</td><td class="mono">{{.MAC}}</td><td title="{{.Descr}}">{{.Host}}</td><td class="{{.Class}}">{{.Label}}</td><td title="{{.Note}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Note}}</td></tr>
 {{end}}</tbody></table></div>
 <p class="dim">The description is kept with the reservation. Staging changes nothing yet; review and commit on Pending changes.</p>
-<p class="form-actions"><a href="/scopes/{{.Scope}}/import" class="btn-cancel">Back</a><button type="submit">Stage the ticked lines</button></p>
+<p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a><button type="submit" class="btn-primary">Stage the ticked lines</button></p>
 </form>
 </section>
 `))
@@ -712,7 +721,14 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 		js, _ := json.Marshal(g.Rows)
 		checked := resCheckImport(c, target, g.Rows)
 		pv := resImportPreviewData{Scope: target, Iface: g.Name, RowsJSON: string(js), Rows: checked}
+		if pfx, err := netip.ParsePrefix(c.Scopes[target].VIP); err == nil {
+			pv.Net = pfx.Masked().String()
+		}
+		pv.Suggest = resSuggestScopes(c, target, checked)
 		for _, cr := range checked {
+			if cr.Outside {
+				pv.Outside++
+			}
 			switch cr.Status {
 			case resOK:
 				pv.Ready++
@@ -836,4 +852,42 @@ func cleanDescription(s string) string {
 		r = r[:config.MaxReservationDescription]
 	}
 	return string(r)
+}
+
+// resSuggestScopes names the other scopes whose network holds at least half of the addresses in the rows, best first.
+func resSuggestScopes(c config.Cluster, target string, rows []checkedRow) []string {
+	type hit struct {
+		name string
+		n    int
+	}
+	var hits []hit
+	for name, sc := range c.Scopes {
+		pfx, err := netip.ParsePrefix(sc.VIP)
+		if err != nil || name == target {
+			continue
+		}
+		n := 0
+		for _, r := range rows {
+			if a, err := netip.ParseAddr(r.IP); err == nil && pfx.Masked().Contains(a) {
+				n++
+			}
+		}
+		if n > 0 && n*2 >= len(rows) {
+			hits = append(hits, hit{name, n})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].n != hits[j].n {
+			return hits[i].n > hits[j].n
+		}
+		return hits[i].name < hits[j].name
+	})
+	var out []string
+	for i, h := range hits {
+		if i == 3 {
+			break
+		}
+		out = append(out, h.name)
+	}
+	return out
 }

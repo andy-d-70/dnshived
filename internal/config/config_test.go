@@ -2181,3 +2181,17 @@ func TestReservationDescription(t *testing.T) {
 		t.Fatalf("a reader without the field must still parse: %v", err)
 	}
 }
+
+func TestShelvedReservationsAreValidated(t *testing.T) {
+	ok := []Reservation{{MAC: "02:00:5e:00:00:01", IP: "10.20.30.10", Description: "kept"}}
+	if err := validateReservations(ok, "shelf"); err != nil {
+		t.Fatal(err)
+	}
+	var sc ScopeConfig
+	if err := json.Unmarshal([]byte(`{"shelved_reservations":[{"mac":"02:00:5e:00:00:01","ip":"10.20.30.10"}]}`), &sc); err != nil || len(sc.Shelved) != 1 {
+		t.Fatalf("%v %+v", err, sc)
+	}
+	if b, _ := json.Marshal(ScopeConfig{}); strings.Contains(string(b), "shelved") {
+		t.Fatalf("an empty shelf must not change the document: %s", b)
+	}
+}

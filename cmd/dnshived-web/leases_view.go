@@ -57,13 +57,14 @@ func (d scopeDetailData) DynamicLeases() []leaseRow {
 const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with .ReservationRows}}
 <h2>Static reservations ({{len .}})</h2>
 <div class="listbar">
-<a class="lbtn" href="/scopes/{{$scope}}/import">Import&hellip;</a><a class="lbtn" href="/scopes/{{$scope}}/reservations/export" title="all reservations of this scope as CSV, in the layout the import reads">Export CSV</a>
+<a class="lbtn primary" href="/scopes/{{$scope}}/import" title="add reservations from pasted lines, a CSV file or a pfSense export">Import reservations&hellip;</a><a class="lbtn" href="/scopes/{{$scope}}/reservations/export" title="all reservations of this scope as CSV, in the layout the import reads">Export CSV</a>
 <input type="search" data-list-q="res-{{$scope}}" placeholder="Filter: name, IP, MAC…" aria-label="Filter reservations">
 <span class="grow"></span>
 <form class="selform" data-sel="res-{{$scope}}" method="post" action="/scopes/{{$scope}}/reservations/bulk" hidden>
 <span class="sel-count"></span>
 <button class="lbtn" type="submit" name="action" value="ping" data-keep>Ping</button>
 <button class="lbtn caution" type="submit" name="action" value="delete" data-confirm="Stage deleting %d reservation(s)? A backup is taken first.">Delete&hellip;</button>
+<button class="lbtn" type="submit" name="action" value="shelve" data-confirm="Move %d reservation(s) to the shelf? They stop working until copied back to a scope." title="keeps them on the reservation shelf; one pending change">Shelve&hellip;</button>
 <button class="lbtn" type="submit" name="action" value="export" data-keep>Export</button>
 <button class="lbtn sel-clear" type="button">Clear</button>
 </form>
@@ -83,7 +84,7 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 </div></details></td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-res-{{$scope}}">[]</script>
-{{else}}<h2>Static reservations (0)</h2><p><a class="lbtn" href="/scopes/{{$scope}}/import">Import&hellip;</a></p><p class="dim">(no static reservations for this scope)</p>{{end}}
+{{else}}<h2>Static reservations (0)</h2><p class="listbar"><a class="lbtn primary" href="/scopes/{{$scope}}/import" title="add reservations from pasted lines, a CSV file or a pfSense export">Import reservations&hellip;</a></p><p class="dim">(no static reservations for this scope)</p>{{end}}
 {{$target := .TargetNode}}{{with .DynamicLeases}}
 <h2>Dynamic leases ({{len .}})</h2>
 <div class="listbar">
@@ -456,6 +457,18 @@ func handleReservationsBulk(ref *configRef) http.HandlerFunc {
 				return
 			}
 			renderTemplate(w, scopeNoticeTmpl, notice, "reservations")
+		case "shelve":
+			next, n := shelve(sc, ips)
+			payload := clusterPushPayloadFrom(c)
+			payload.Scopes = maps.Clone(c.Scopes)
+			payload.Scopes[scope] = next
+			user, _ := userFromContext(r)
+			id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) moved to the shelf", n)})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			pushCandidateAndRenderResult(w, cfg, payload, user, "/scopes/"+url.PathEscape(scope)+"?bulk="+id, "back to the scope")
 		case "delete":
 			if c.BackupPassword == "" {
 				http.Error(w, "no backup password is set: set one on the Backup page first, a delete of several reservations always takes a backup", http.StatusConflict)

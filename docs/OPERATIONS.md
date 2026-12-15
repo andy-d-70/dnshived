@@ -219,6 +219,15 @@ extra names), Remove reservation…, Release, Block and Simulate.
   to replace). The ticked lines become one pending change; nothing changes
   before you commit it. **Export CSV** writes the scope's reservations in the
   same layout.
+- **Reservation shelf** (tab next to Scopes): reservations kept for later, not
+  served. **Shelve…** on a scope's reservation list moves the selected ones
+  there as one pending change. On the shelf, select entries, choose a scope and
+  **Copy to scope…**: each entry gets an address of that scope's network (kept
+  when it fits, else the same host part, else the lowest free one) and a
+  dropdown of the free addresses; a MAC address that is reserved there already
+  is left out. Tick "take the copied entries off the shelf" to move instead of
+  copy. **Delete…** removes entries for good after a backup. Shelved entries are
+  kept with the scope they came from; removing that scope removes its shelf.
 - **What's new** (account menu, or the update window in the footer) shows the
   changes shipped with the installed version from
   `/usr/share/doc/dnshived/CHANGELOG.md`. With the update check on (footer,

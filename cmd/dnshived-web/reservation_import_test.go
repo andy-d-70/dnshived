@@ -238,3 +238,27 @@ func TestResImportKeepsDescription(t *testing.T) {
 		t.Fatalf("a changed description must count as a change: %+v", got[2])
 	}
 }
+
+func TestResImportWarnsAboutAWrongNetwork(t *testing.T) {
+	c := importTestCluster()
+	rows := resCheckImport(c, "lab", []resImportRow{
+		{Line: 1, IP: "10.20.30.31", MAC: "02:00:5e:00:00:31"},
+		{Line: 2, IP: "10.20.30.32", MAC: "02:00:5e:00:00:32"},
+		{Line: 3, IP: "10.20.40.33", MAC: "02:00:5e:00:00:33"},
+	})
+	if !rows[0].Outside || !rows[1].Outside || rows[2].Outside {
+		t.Fatalf("outside flags: %v %v %v", rows[0].Outside, rows[1].Outside, rows[2].Outside)
+	}
+	if got := resSuggestScopes(c, "lab", rows); len(got) != 1 || got[0] != "office" {
+		t.Fatalf("suggest %v", got)
+	}
+	if got := resSuggestScopes(c, "office", resCheckImport(c, "office", []resImportRow{{Line: 1, IP: "10.20.30.31", MAC: "02:00:5e:00:00:31"}})); len(got) != 0 {
+		t.Fatalf("a matching scope must not be warned about: %v", got)
+	}
+	js, _ := json.Marshal([]resImportRow{{Line: 1}})
+	w := httptest.NewRecorder()
+	renderTemplate(w, resImportPreviewTmpl, resImportPreviewData{Scope: "lab", Net: "10.20.40.0/24", RowsJSON: string(js), Rows: rows, Outside: 2, Suggest: []string{"office"}}, "t")
+	if b := w.Body.String(); !strings.Contains(b, "outside the network 10.20.40.0/24") || !strings.Contains(b, "Check against office") {
+		t.Fatalf("no warning: %s", b)
+	}
+}
