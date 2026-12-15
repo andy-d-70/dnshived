@@ -6,6 +6,7 @@
 #   --non-interactive    ask nothing
 #   --setup proxy        ask for the outbound HTTP proxy again
 #   --version TAG        switch to this release (not older than the installed one), then install it
+#   --list               list every release, subrelease and branch version of the git server, then stop
 #   --branch NAME        install the development build on this branch of the git server (newer than the installed one)
 #   --uninstall          remove the package; asks before deleting anything else
 #   --uninstall --purge  remove package, configuration, data and the clone; encrypted backups stay
@@ -27,7 +28,7 @@ GO_VERSION=1.26.12
 GO_SHA256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 GO_SHA256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 
-usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME] | --uninstall [--purge]"
+usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME | --list] | --uninstall [--purge]"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
@@ -111,10 +112,41 @@ version_gt() { [[ $1 != "$2" && $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -
 # release tags that carry this installer, oldest first
 release_tags() {
     local tag
-    repo tag --list 'v[0-9]*' | { grep -E '^v[0-9]+(\.[0-9]+){2,3}$' || true; } | sed 's/^v//' | sort -V \
+    repo tag --list 'v[0-9]*' | { grep -E '^v[0-9]+(\.[0-9]+){2,4}([~-][0-9A-Za-z.]+)?$' || true; } | sed 's/^v//' | sort -V \
         | while read -r tag; do
             if repo cat-file -e "v$tag:install.sh" 2>/dev/null; then echo "v$tag"; fi
         done
+}
+
+# list_versions HAVE: every release tag (also subreleases and pre-releases, also those without the installer) and
+# every branch with a package version, each compared with the installed version
+list_versions() {
+    local have=$1 tag ver ref b mark inst
+    mark() {
+        if [[ -z $have ]]; then echo ""
+        elif [[ $1 == "$have" ]]; then echo "installed"
+        elif version_gt "$1" "$have"; then echo "newer"
+        else echo "older"; fi
+    }
+    echo "installed: ${have:-nothing}"
+    echo "releases:"
+    while read -r tag; do
+        [[ -n $tag ]] || continue
+        inst="installer"
+        repo cat-file -e "$tag:install.sh" 2>/dev/null || inst="no installer"
+        printf '  %-18s %-9s %s  %s\n' "$tag" "$(mark "${tag#v}")" "$(repo log -1 --format=%cs "$tag^{commit}")" "$inst"
+    done < <(repo tag --list 'v[0-9]*' | { grep -E '^v[0-9]+(\.[0-9]+){2,4}([~-][0-9A-Za-z.]+)?$' || true; } | sed 's/^v//' | sort -V | sed 's/^/v/')
+    echo "branches (development builds, not released):"
+    while read -r ref; do
+        b=${ref#refs/remotes/origin/}
+        [[ $b != HEAD && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
+        ver=$(repo show "origin/$b:debian/changelog" 2>/dev/null | sed -n '1s/^dnshived (\([^)]*\)).*/\1/p') || true
+        [[ -n $ver ]] || continue
+        inst="installer"
+        repo cat-file -e "origin/$b:install.sh" 2>/dev/null || inst="no installer"
+        printf '  %-28s %-18s %-9s %s  %s\n' "$b" "$ver" "$(mark "$ver")" "$(repo log -1 --format=%cs "origin/$b")" "$inst"
+    done < <(repo for-each-ref --sort=-committerdate --format='%(refname)' refs/remotes/origin)
+    echo "install one with --version TAG or --branch NAME (only versions newer than the installed one)"
 }
 
 # development builds: branches on the git server that carry this installer and a version newer than HAVE, newest
@@ -437,13 +469,14 @@ uninstall_all() {
 
 # --- run ---------------------------------------------------------------------
 parse_args() {
-    uninstall=0 purge=0 interactive=1 setup= want_version= want_branch=
+    uninstall=0 purge=0 interactive=1 list=0 setup= want_version= want_branch=
     [[ -t 0 ]] || interactive=0
     while (($#)); do
         case $1 in
             --non-interactive) interactive=0 ;;
             --setup) [[ ${2-} == proxy ]] || die "$usage"; setup=$2; shift ;;
-            --version) [[ ${2-} =~ ^v[0-9][0-9.]*$ ]] || die "$usage"; want_version=$2; shift ;;
+            --list) list=1 ;;
+            --version) [[ ${2-} =~ ^v[0-9][0-9.]*([~-][0-9A-Za-z.]+)?$ ]] || die "$usage"; want_version=$2; shift ;;
             --branch) [[ ${2-} =~ ^[A-Za-z0-9._/-]+$ ]] || die "$usage"; want_branch=$2; shift ;;
             --uninstall) uninstall=1 ;;
             --purge) purge=1 ;;
@@ -453,12 +486,20 @@ parse_args() {
     done
     ((uninstall || !purge)) || die "$usage"
     [[ -z $want_version || -z $want_branch ]] || die "$usage"
+    ((!list || (!uninstall && !purge && !${#want_version} && !${#want_branch}))) || die "$usage"
 }
 
 install_or_update() {
     local have
     stay=0
     [[ -z $setup ]] || ((interactive)) || die "--setup needs a terminal"
+    if ((list)); then
+        load_proxy
+        step "Versions"
+        repo fetch --quiet --tags origin "+refs/heads/*:refs/remotes/origin/*" || die "cannot get the release list"
+        list_versions "$(installed_version)"
+        return 0
+    fi
     if [[ -n ${DNSHIVED_SWITCHED-} ]]; then
         load_proxy
         have=$(installed_version)
@@ -506,7 +547,7 @@ main() {
         DNSHIVED_LOGGING=1 bash "$APP_DIR/install.sh" "$@" 2>&1 | tee -ia "$INSTALL_LOG"
         rc=${PIPESTATUS[0]}
         set -e
-        ((rc == 0 && !uninstall)) && show_code
+        ((rc == 0 && !uninstall && !list)) && show_code
         return "$rc"
     fi
 

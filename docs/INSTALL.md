@@ -87,7 +87,8 @@ a time and wait until it is stable again. Without questions:
 The list also shows development builds: branches on the git server with a
 version newer than the installed one, marked as not released and meant for
 testing. The default answer is the newest release, or staying where you are
-when there is no newer release. `install.sh --branch <name>` installs one
+when there is no newer release. `install.sh --list` shows every release, subrelease and branch version
+with its date, compared with the installed one; `install.sh --branch <name>` installs one
 without the menu. A first install always takes the newest release.
 
 Every run is logged in `/var/log/dnshived-install.log`, without the login

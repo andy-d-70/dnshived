@@ -215,6 +215,24 @@ func TestInstallDevBuilds(t *testing.T) {
 			t.Errorf("%d lines, want 1", n)
 		}
 	})
+	t.Run("every version is listed", func(t *testing.T) {
+		out, err := run("", `list_versions "$1"`, "0.9.8.12")
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		for _, want := range []string{"installed: 0.9.8.12", "v0.9.8.11.1", "older", "v0.9.8.12 ", "installed", "v0.9.10", "newer",
+			"work/0.9.9", "0.9.9~dev-3", "work/old", "work/bare", "no installer"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("list lacks %q:\n%s", want, out)
+			}
+		}
+	})
+	t.Run("subreleases are releases", func(t *testing.T) {
+		out, err := run("", `release_tags`)
+		if err != nil || !strings.Contains(out, "v0.9.8.11.1") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
 	choose := func(stdin, have, branch string, interactive int) (string, error) {
 		return run(stdin, `interactive=$1 want_version= want_branch=$2; choose_release "$3"; echo "chosen=$chosen stay=$stay"`, fmt.Sprint(interactive), branch, have)
 	}
