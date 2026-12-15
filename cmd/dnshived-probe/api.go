@@ -117,6 +117,22 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 
 	mux.HandleFunc("GET /api/v1/history", historyHandler)
 
+	// GET /api/v1/vlans-seen lists the VLANs the helper heard on the trunk interfaces, with the DHCP servers and
+	// networks they point to. Passive: nothing is sent to find them.
+	mux.HandleFunc("GET /api/v1/vlans-seen", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.ProbeHelperSocket == "" {
+			http.Error(w, "no probe helper is configured on this host", http.StatusServiceUnavailable)
+			return
+		}
+		seen, err := probehelper.NewClient(cfg.ProbeHelperSocket).GetVLANsSeen()
+		if err != nil {
+			http.Error(w, "vlans seen: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]interface{}{"vlans": seen})
+	})
+
 	mux.HandleFunc("GET /api/v1/watch", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"manual_probes": watchResults.list(cfg.manualProbeList())})

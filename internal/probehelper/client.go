@@ -4,6 +4,7 @@
 package probehelper
 
 import (
+	"dnshived/internal/vlanseen"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -28,6 +29,8 @@ type Response struct {
 	Error        string   `json:"error,omitempty"`
 	Throttled    bool     `json:"throttled,omitempty"`
 	JournalLines []string `json:"journal_lines,omitempty"`
+	// VLANsSeen answers vlans-seen.
+	VLANsSeen []vlanseen.Seen `json:"vlans_seen,omitempty"`
 }
 
 // Client communicates with dnshived-probe-helper over a Unix socket.
@@ -186,4 +189,26 @@ func (c *Client) Decommission() error {
 		return fmt.Errorf("probehelper: %s", resp.Error)
 	}
 	return nil
+}
+
+// GetVLANsSeen returns the VLANs the helper has seen on the trunk interfaces so far. The helper listens only; it
+// sends nothing.
+func (c *Client) GetVLANsSeen() ([]vlanseen.Seen, error) {
+	conn, err := net.DialTimeout("unix", c.socketPath, c.timeout)
+	if err != nil {
+		return nil, fmt.Errorf("probehelper connect: %w", err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(c.timeout))
+	if err := json.NewEncoder(conn).Encode(Request{Command: "vlans-seen"}); err != nil {
+		return nil, fmt.Errorf("probehelper send: %w", err)
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("probehelper recv: %w", err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("probehelper: %s", resp.Error)
+	}
+	return resp.VLANsSeen, nil
 }

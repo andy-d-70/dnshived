@@ -149,3 +149,42 @@ func TestShelfKeysAndPagesRender(t *testing.T) {
 		}
 	}
 }
+
+func TestImportOntoTheShelfSkipsNetworkChecks(t *testing.T) {
+	c := shelfCluster()
+	rows := []resImportRow{
+		{Line: 1, IP: "172.16.5.9", MAC: "02:00:5e:00:00:b1", Host: "far", Descr: "other site"},
+		{Line: 2, IP: "10.20.30.254", MAC: "02:00:5e:00:00:b2"},
+		{Line: 3, IP: "10.20.30.50", MAC: "02:00:5e:00:00:b1"},
+		{Line: 4, IP: "10.20.30.51", MAC: "02:00:5e:00:00:01"},
+		{Line: 5, IP: "10.20.30.52", MAC: "02:00:5e:00:00:a1", Host: "ap-1", Descr: "roof"},
+		{Line: 6, IP: "nonsense", MAC: "02:00:5e:00:00:b6"},
+	}
+	live := resCheckImportTo(c, "office", rows, false)
+	if live[0].Status != resErr {
+		t.Fatalf("the list must refuse an address outside the network: %v", live[0].Status)
+	}
+	got := resCheckImportTo(c, "office", rows, true)
+	want := []resImportStatus{resOK, resOK, resErr, resWarn, resExists, resErr}
+	for i, g := range got {
+		if g.Status != want[i] || g.Outside {
+			t.Errorf("line %d: %s outside=%v (%s), want %s", g.Line, g.Status, g.Outside, g.Note(), want[i])
+		}
+	}
+	if !strings.Contains(got[3].Note(), "in use as a reservation of scope office") {
+		t.Errorf("no in-use note: %s", got[3].Note())
+	}
+	next, n, _ := resApplyImportTo(c.Scopes["office"], got, map[int]bool{0: true, 1: true, 3: true}, func() string { return "new-id" }, true)
+	if n != 3 || len(next.Shelved) != 6 || len(next.Reservations) != len(c.Scopes["office"].Reservations) {
+		t.Fatalf("added %d, shelved %d, reservations %d", n, len(next.Shelved), len(next.Reservations))
+	}
+	if next.Shelved[len(next.Shelved)-3].Description != "other site" {
+		t.Errorf("description lost: %+v", next.Shelved)
+	}
+	if best := resBestScope(c, rows[1:2]); best != "office" {
+		t.Errorf("best scope %q", best)
+	}
+	if best := resBestScope(c, nil); best != "lab" {
+		t.Errorf("first scope by name expected, got %q", best)
+	}
+}

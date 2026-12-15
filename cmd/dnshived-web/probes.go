@@ -820,6 +820,8 @@ never accepts a second server.</p>
 <h3 id="history">Probe history</h3>
 <p class="dim">The probe host can keep what it finds: every result, or only failures (with a "recovered" line when a failing scope answers again), separately for DHCP and DNS. Manual probes follow the DHCP setting. Off by default. Each record is also written to the probe host's syslog (tag dnshived-probe-history) unless that is switched off here.
 <a href="/probes/history">Open the history</a>.</p>
+<h3 id="vlans">VLANs seen</h3>
+<p class="dim">VLANs, DHCP servers and networks the probe host hears on its trunk, without sending anything. <a href="/probes/vlans">Open the list</a> to turn a VLAN without a scope into one.</p>
 {{range .HistoryHosts}}
 <h4>{{.Name}}</h4>
 {{if .Err}}<p class="warn" title="The probe host did not answer GET /api/v1/history; it may run an older version.">History not available: {{.Err}}</p>{{else}}

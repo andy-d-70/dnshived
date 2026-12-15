@@ -9,6 +9,7 @@ import (
 	"html/template"
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"strings"
 
@@ -479,6 +480,18 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 		if r.Method != http.MethodPost {
 			if len(data.VLANIDOptions) > 0 {
 				data.VLANID = data.VLANIDOptions[0]
+			}
+			if v := r.URL.Query().Get("vlan_id"); v != "" {
+				for _, o := range data.VLANIDOptions {
+					if o == v {
+						data.VLANID = v
+					}
+				}
+			}
+			if p := r.URL.Query().Get("subnet"); p != "" {
+				if pfx, err := netip.ParsePrefix(p); err == nil && pfx.Addr().Is4() && len(p) <= 18 {
+					data.Subnet = pfx.Masked().String()
+				}
 			}
 			data.VRRPIDOptions = wizardVRRPIDs(c, data.VLANID)
 			if len(data.VRRPIDOptions) > 0 {

@@ -115,6 +115,7 @@ core-2 teal, core-3 brown. The footer line shows the cluster state, per-core upt
   generic user agent, no cookies and no cluster or user data; nothing is ever
   downloaded or installed, and a host without internet access shows "update: no
   answer" and carries on.
+- **VLANs seen.** *Probes, VLANs seen* lists what a probe host hears on its trunk interfaces without sending anything: the VLAN tags, DHCP servers whose replies pass by (with the offered network and router) and, without a DHCP server, a /24 guess from the ARP addresses. A VLAN that no scope uses has **Add a scope…**, which opens the scope wizard with the VLAN and network filled in; nothing is saved until the wizard is finished. Only traffic that reaches the trunk is heard, so a VLAN is listed once a client broadcasts on it; the list is kept in the helper's memory and restarts empty. The helper needs `CAP_NET_RAW` (shipped in its unit).
 - **Probes page.** The results refresh in place every 20 seconds while the
   Results tab is open and the page is visible; nothing else on the page
   reloads, so typed text and the open tab stay. On the Behavior tab,
@@ -219,15 +220,33 @@ extra names), Remove reservation…, Release, Block and Simulate.
   to replace). The ticked lines become one pending change; nothing changes
   before you commit it. **Export CSV** writes the scope's reservations in the
   same layout.
-- **Reservation shelf** (tab next to Scopes): reservations kept for later, not
-  served. **Shelve…** on a scope's reservation list moves the selected ones
-  there as one pending change. On the shelf, select entries, choose a scope and
-  **Copy to scope…**: each entry gets an address of that scope's network (kept
-  when it fits, else the same host part, else the lowest free one) and a
-  dropdown of the free addresses; a MAC address that is reserved there already
-  is left out. Tick "take the copied entries off the shelf" to move instead of
-  copy. **Delete…** removes entries for good after a backup. Shelved entries are
-  kept with the scope they came from; removing that scope removes its shelf.
+- **Reservation shelf** (tab next to Scopes): a place for reservations you want
+  to keep but not serve, for example the devices of a site that is closed for
+  now, or a list you want to move to another VLAN. Nothing on the shelf is
+  given to clients, answers DNS or counts against the scope's addresses.
+  - **Putting entries on it.** On a scope's reservation list, select entries
+    and choose **Shelve…**: they leave the scope (and stop working) and appear
+    on the shelf, with all their fields, in one pending change. Or use
+    **Import…** with the box "put them on the reservation shelf" ticked: the
+    lines are checked for syntax, repeats and MAC addresses that are in use or
+    shelved already, but not against any network.
+  - **Filed under a scope.** Every shelved entry is stored with one scope: the
+    one it was shelved from, or the one chosen at import (the scope whose
+    network fits best when none is chosen). The shelf page lists the entries of
+    all scopes together. Removing a scope also removes its shelf, so copy the
+    entries out first.
+  - **Taking them out.** On the shelf page select entries, choose a scope and
+    **Copy to scope…**. Each entry gets an address of that scope's network: its
+    old address when that fits and is free, else the same host part in the new
+    network (a /24 keeps the last octet), else the lowest free address. A
+    dropdown per entry lists the free addresses; those inside the dynamic range
+    are marked. A MAC address that is reserved in the scope already is left out
+    and reported; nothing is overwritten. Tick "take the copied entries off the
+    shelf" to move instead of copy. The result waits on Pending changes.
+  - **Deleting.** **Delete…** removes entries for good, after a backup.
+  - **Older versions.** A core older than this feature ignores shelved
+    entries and drops them when it rewrites the configuration: shelve only
+    when every core is updated.
 - **What's new** (account menu, or the update window in the footer) shows the
   changes shipped with the installed version from
   `/usr/share/doc/dnshived/CHANGELOG.md`. With the update check on (footer,

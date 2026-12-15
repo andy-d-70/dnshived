@@ -7,6 +7,8 @@
 package main
 
 import (
+	"context"
+	"dnshived/internal/vlanseen"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -53,10 +55,11 @@ type Request struct {
 
 // Response matches internal/probehelper.Client's wire shape.
 type Response struct {
-	OK           bool     `json:"ok"`
-	Error        string   `json:"error,omitempty"`
-	Throttled    bool     `json:"throttled,omitempty"`
-	JournalLines []string `json:"journal_lines,omitempty"`
+	OK           bool            `json:"ok"`
+	Error        string          `json:"error,omitempty"`
+	Throttled    bool            `json:"throttled,omitempty"`
+	JournalLines []string        `json:"journal_lines,omitempty"`
+	VLANsSeen    []vlanseen.Seen `json:"vlans_seen,omitempty"`
 }
 
 var connWG sync.WaitGroup
@@ -212,6 +215,7 @@ func main() {
 	} else {
 		log.Printf("[PROBE-HELPER:INIT] allowed trunk parents: %v", names)
 	}
+	startVLANWatchers()
 
 	socketDir := filepath.Dir(*socketPath)
 	os.MkdirAll(socketDir, 0o755)
@@ -288,6 +292,7 @@ func handleConn(conn net.Conn) {
 		if names := refreshAllowedTrunkParents(trunkParentsFromContent(req.Content)); len(names) > 0 {
 			log.Printf("[PROBE-HELPER:OK] trunk-parent allowlist refreshed from new config: %v", names)
 		}
+		startVLANWatchers()
 		respond(conn, Response{OK: true})
 
 	case "create-interface":
@@ -317,6 +322,10 @@ func handleConn(conn net.Conn) {
 		}
 		log.Printf("[PROBE-HELPER:OK] delete-interface %s.%d", req.Parent, req.VLANID)
 		respond(conn, Response{OK: true})
+
+	case "vlans-seen":
+		startVLANWatchers()
+		respond(conn, Response{OK: true, VLANsSeen: vlanAgg.Snapshot()})
 
 	case "journal-tail":
 		lines, err := getJournalTail(req)
@@ -555,4 +564,43 @@ func restartSelf() (throttled bool, err error) {
 	}
 	lastRestartAt = time.Now()
 	return false, nil
+}
+
+var (
+	vlanAgg      = vlanseen.NewAggregator()
+	vlanWatchMu  sync.Mutex
+	vlanWatching = map[string]bool{}
+)
+
+// startVLANWatchers makes sure every allowed trunk parent is listened on: passive, nothing is sent. A parent that
+// cannot be opened is retried every 30 seconds and logged once a few minutes, not every time.
+func startVLANWatchers() {
+	allowedTrunkParentsMu.RLock()
+	names := make([]string, 0, len(allowedTrunkParents))
+	for n := range allowedTrunkParents {
+		names = append(names, n)
+	}
+	allowedTrunkParentsMu.RUnlock()
+	vlanWatchMu.Lock()
+	defer vlanWatchMu.Unlock()
+	for _, n := range names {
+		if vlanWatching[n] {
+			continue
+		}
+		vlanWatching[n] = true
+		go func(iface string) {
+			var lastLog time.Time
+			for isTrunkParentAllowed(iface) {
+				err := vlanseen.Sniff(context.Background(), iface, vlanAgg)
+				if err != nil && time.Since(lastLog) > 10*time.Minute {
+					log.Printf("[PROBE-HELPER:VLANS] cannot listen on %s: %v", iface, err)
+					lastLog = time.Now()
+				}
+				time.Sleep(30 * time.Second)
+			}
+			vlanWatchMu.Lock()
+			delete(vlanWatching, iface)
+			vlanWatchMu.Unlock()
+		}(n)
+	}
 }

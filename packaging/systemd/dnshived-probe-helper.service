@@ -25,8 +25,9 @@ ProtectKernelTunables=yes
 ProtectKernelModules=yes
 # ip link/addr (NET_ADMIN); writes probe.json and sweeps /etc/dnshived and
 # /var/lib/dnshived-probe, both owned by dnshived (DAC_OVERRIDE, CHOWN,
-# FOWNER). systemctl and journalctl need none.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
+# FOWNER). systemctl and journalctl need none. NET_RAW: the passive VLAN
+# listener on the trunk (packet socket, receive only).
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER
 NoNewPrivileges=yes
 
 [Install]
