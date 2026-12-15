@@ -3,6 +3,7 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- `install.sh` also offers the development builds on the git server, marked as not released, and `--branch NAME` installs one; the menu still defaults to the newest release.
 - The web UI logs out after a time without input and shows the login page again: 30 minutes unless changed under Security, Password policy (5 to 720). Pages that refresh themselves no longer keep a session alive.
 - Translations: texts can come from `languages/`, with English as master and default. The menu and the login page are translated so far (German); everything else is still English.
 

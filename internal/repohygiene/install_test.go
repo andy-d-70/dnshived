@@ -1,9 +1,11 @@
 package repohygiene
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -130,4 +132,183 @@ func TestInstallExpectedUnits(t *testing.T) {
 			}
 		})
 	}
+}
+
+func gitRun(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.org",
+		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// buildRepo is a clone of a git server with releases and branches: work/0.9.9 and work/0.9.11 are development builds,
+// work/old is older than any release, work/bare has no installer, and main stands on a release.
+func buildRepo(t *testing.T) string {
+	t.Helper()
+	up := releaseRepo(t, []string{"v0.9.8.11.1", "v0.9.8.12", "v0.9.10"}, "v0.9.8.11")
+	branch := func(name, from, version string, installer bool) {
+		gitRun(t, up, "checkout", "-q", "-b", name, from)
+		if err := os.MkdirAll(filepath.Join(up, "debian"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		log := "dnshived (" + version + ") unstable; urgency=medium\n"
+		if err := os.WriteFile(filepath.Join(up, "debian", "changelog"), []byte(log), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, up, "add", "debian/changelog")
+		gitRun(t, up, "commit", "-q", "-m", name)
+	}
+	branch("work/0.9.9", "v0.9.10", "0.9.9~dev-3", true)
+	branch("work/0.9.11", "v0.9.10", "0.9.11~dev-1", true)
+	branch("work/old", "v0.9.8.12", "0.9.8.1", true)
+	branch("work/bare", "v0.9.8.11", "0.9.12~dev-1", false)
+	gitRun(t, up, "checkout", "-q", "-B", "main", "v0.9.10")
+	clone := filepath.Join(t.TempDir(), "clone")
+	gitRun(t, up, "clone", "-q", up, clone)
+	return clone
+}
+
+func TestInstallDevBuilds(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := buildRepo(t)
+	run := func(stdin, snippet string, args ...string) (string, error) {
+		cmd := exec.Command("bash", append([]string{"-c", `source "$1"; APP_DIR=$2; shift 2; ` + snippet, "bash", script, repo}, args...)...)
+		cmd.Stdin = strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		return strings.TrimSpace(string(out)), err
+	}
+	branches := func(out string) string {
+		var names []string
+		for _, l := range strings.Split(out, "\n") {
+			if f := strings.Split(l, "\t"); len(f) == 4 {
+				names = append(names, f[0]+"="+f[1])
+			}
+		}
+		return strings.Join(names, " ")
+	}
+
+	t.Run("only newer builds that carry the installer", func(t *testing.T) {
+		out, err := run("", `dev_builds "$1"`, "0.9.8.12")
+		if err != nil {
+			t.Fatal(err, out)
+		}
+		if got := branches(out); !strings.Contains(got, "work/0.9.9=0.9.9~dev-3") || !strings.Contains(got, "work/0.9.11=0.9.11~dev-1") ||
+			strings.Contains(got, "old") || strings.Contains(got, "bare") || strings.Contains(got, "main") {
+			t.Errorf("builds = %q", got)
+		}
+	})
+	t.Run("a newer installed version hides them", func(t *testing.T) {
+		out, _ := run("", `dev_builds "$1"`, "0.9.11")
+		if got := branches(out); got != "" {
+			t.Errorf("builds = %q, want none", got)
+		}
+	})
+	t.Run("limit", func(t *testing.T) {
+		out, _ := run("", `dev_builds "$1" 1`, "0.9.8.12")
+		if n := len(strings.Split(out, "\n")); n != 1 {
+			t.Errorf("%d lines, want 1", n)
+		}
+	})
+	choose := func(stdin, have, branch string, interactive int) (string, error) {
+		return run(stdin, `interactive=$1 want_version= want_branch=$2; choose_release "$3"; echo "chosen=$chosen stay=$stay"`, fmt.Sprint(interactive), branch, have)
+	}
+	t.Run("asked for a branch", func(t *testing.T) {
+		if out, err := choose("", "0.9.8.12", "work/0.9.9", 0); err != nil || !strings.HasSuffix(out, "chosen=origin/work/0.9.9 stay=0") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	for _, bad := range []string{"work/old", "work/bare", "work/none", "main"} {
+		t.Run("refused "+bad, func(t *testing.T) {
+			if out, err := choose("", "0.9.8.12", bad, 0); err == nil {
+				t.Errorf("accepted: %s", out)
+			}
+		})
+	}
+	t.Run("menu lists releases then builds and takes the release by default", func(t *testing.T) {
+		out, err := choose("\n", "0.9.8.11.1", "", 1)
+		if err != nil || !strings.HasSuffix(out, "chosen=v0.9.10 stay=0") || !strings.Contains(out, "development builds (not released") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	t.Run("menu picks a build by number", func(t *testing.T) {
+		menu, _ := choose("0\n", "0.9.8.11.1", "", 1)
+		m := regexp.MustCompile(`(?m)^\s+(\d+)\) work/0\.9\.11 `).FindStringSubmatch(menu)
+		if m == nil {
+			t.Fatalf("no entry for work/0.9.11 in the menu:\n%s", menu)
+		}
+		out, err := choose(m[1]+"\n", "0.9.8.11.1", "", 1)
+		if err != nil || !strings.HasSuffix(out, "chosen=origin/work/0.9.11 stay=0") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	t.Run("only builds: staying is the default", func(t *testing.T) {
+		out, err := choose("\n", "0.9.10", "", 1)
+		if err != nil || !strings.HasSuffix(out, "chosen= stay=1") || !strings.Contains(out, "1) work/0.9.11") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	t.Run("without a terminal it stays and says how", func(t *testing.T) {
+		out, err := choose("", "0.9.10", "", 0)
+		if err != nil || !strings.HasSuffix(out, "chosen= stay=1") || !strings.Contains(out, "--branch") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	t.Run("a first install takes the newest release, never a build", func(t *testing.T) {
+		if out, err := choose("", "", "", 1); err != nil || !strings.HasSuffix(out, "chosen=v0.9.10 stay=0") {
+			t.Errorf("%v: %s", err, out)
+		}
+	})
+	t.Run("version and branch exclude each other", func(t *testing.T) {
+		if out, err := run("", `parse_args --version v0.9.10 --branch work/0.9.9`); err == nil {
+			t.Errorf("accepted: %s", out)
+		}
+	})
+}
+
+func TestInstallSwitchToABranch(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clone := buildRepo(t)
+	origin := strings.TrimSpace(gitOut(t, clone, "remote", "get-url", "origin"))
+	// pushed after the clone was made
+	gitRun(t, origin, "checkout", "-q", "-b", "work/0.9.12", "v0.9.10")
+	if err := os.MkdirAll(filepath.Join(origin, "debian"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(origin, "debian", "changelog"), []byte("dnshived (0.9.12~dev-1) unstable; urgency=medium\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun(t, origin, "add", "debian/changelog")
+	gitRun(t, origin, "commit", "-q", "-m", "new")
+	want := strings.TrimSpace(gitOut(t, origin, "rev-parse", "HEAD"))
+
+	out, err := exec.Command("bash", "-c", `source "$1"; APP_DIR=$2 interactive=0 want_version= want_branch=work/0.9.12 args=(--branch work/0.9.12); switch_release 0.9.8.12`, "bash", script, clone).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD")); got != want {
+		t.Errorf("HEAD = %s, want %s\n%s", got, want, out)
+	}
+	if !strings.Contains(string(out), "switched to origin/work/0.9.12") {
+		t.Errorf("output: %s", out)
+	}
+}
+
+func gitOut(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("git %v: %v", args, err)
+	}
+	return string(out)
 }

@@ -6,6 +6,7 @@
 #   --non-interactive    ask nothing
 #   --setup proxy        ask for the outbound HTTP proxy again
 #   --version TAG        switch to this release (not older than the installed one), then install it
+#   --branch NAME        install the development build on this branch of the git server (newer than the installed one)
 #   --uninstall          remove the package; asks before deleting anything else
 #   --uninstall --purge  remove package, configuration, data and the clone; encrypted backups stay
 set -euo pipefail
@@ -26,7 +27,7 @@ GO_VERSION=1.26.12
 GO_SHA256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 GO_SHA256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 
-usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG] | --uninstall [--purge]"
+usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME] | --uninstall [--purge]"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
@@ -116,10 +117,33 @@ release_tags() {
         done
 }
 
-# choose_release INSTALLED: sets chosen to a tag, or leaves it empty to stay
+# development builds: branches on the git server that carry this installer and a version newer than HAVE, newest
+# first, as "branch version date commit" lines; at most LIMIT (default 5)
+dev_builds() {
+    local have=$1 limit=${2:-5} ref b ver n=0
+    while read -r ref; do
+        b=${ref#refs/remotes/origin/}
+        [[ $b != HEAD && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
+        repo cat-file -e "origin/$b:install.sh" 2>/dev/null || continue
+        ! repo describe --exact-match --tags "origin/$b" >/dev/null 2>&1 || continue
+        ver=$(repo show "origin/$b:debian/changelog" 2>/dev/null | sed -n '1s/^dnshived (\([^)]*\)).*/\1/p')
+        [[ -n $ver ]] || continue
+        [[ -z $have ]] || version_gt "$ver" "$have" || continue
+        printf '%s\t%s\t%s\t%s\n' "$b" "$ver" "$(repo log -1 --format=%cs "origin/$b")" "$(repo rev-parse --short "origin/$b")"
+        ((++n < limit)) || break
+    done < <(repo for-each-ref --sort=-committerdate --format='%(refname)' refs/remotes/origin)
+}
+
+# choose_release INSTALLED: sets chosen to a tag or origin/BRANCH, or leaves it empty to stay
 choose_release() {
-    local have=$1 tags=() newer=() tag n choice
+    local have=$1 tags=() newer=() builds=() names=() tag ver date commit n choice default line
     chosen= stay=0
+    if [[ -n ${want_branch-} ]]; then
+        line=$(dev_builds "$have" 1000 | awk -F'\t' -v b="$want_branch" '$1 == b') || true
+        [[ -n $line ]] || die "$want_branch: no such branch with an installer and a version newer than the installed one"
+        chosen=origin/$want_branch
+        return 0
+    fi
     mapfile -t tags < <(release_tags)
     if [[ -n $want_version ]]; then
         [[ " ${tags[*]-} " == *" $want_version "* ]] || die "$want_version: no such release with an installer"
@@ -131,29 +155,45 @@ choose_release() {
     for tag in ${tags[@]+"${tags[@]}"}; do
         if [[ -z $have ]] || version_gt "${tag#v}" "$have"; then newer=("$tag" "${newer[@]}"); fi
     done
-    if ((!${#newer[@]})); then
-        [[ -z $have ]] || echo "installed: $have - there is no newer release"
+    if [[ -z $have ]]; then
+        ((!${#newer[@]})) || chosen=${newer[0]}
         return 0
     fi
-    if [[ -z $have ]]; then
-        chosen=${newer[0]}
+    mapfile -t builds < <(dev_builds "$have")
+    if ((!${#newer[@]} && !${#builds[@]})); then
+        echo "installed: $have - there is no newer release"
         return 0
     fi
     if ((!interactive)); then
-        echo "installed: $have, newest release: ${newer[0]} (use --version ${newer[0]})"
+        echo "installed: $have"
+        ((!${#newer[@]})) || echo "newest release: ${newer[0]} (use --version ${newer[0]})"
+        ((!${#builds[@]})) || echo "development builds: use --branch NAME (${builds[0]%%$'\t'*} and others)"
         stay=1
         return 0
     fi
     echo "installed: $have"
-    echo "newer releases (notes: on the project's GitHub page):"
-    for n in "${!newer[@]}"; do echo "  $((n + 1))) ${newer[n]}"; done
+    if ((${#newer[@]})); then
+        echo "newer releases (notes: on the project's GitHub page):"
+        for n in "${!newer[@]}"; do echo "  $((n + 1))) ${newer[n]}"; done
+        names=("${newer[@]}")
+    fi
+    if ((${#builds[@]})); then
+        echo "development builds (not released, for testing):"
+        for line in "${builds[@]}"; do
+            names+=("origin/${line%%$'\t'*}")
+            IFS=$'\t' read -r tag ver date commit <<<"$line"
+            printf '  %d) %s  %s  %s  %s\n' "${#names[@]}" "$tag" "$ver" "$date" "$commit"
+        done
+    fi
     echo "  0) stay on the installed one"
+    default=0
+    ((!${#newer[@]})) || default=1
     while true; do
-        read -r -p "Install which one [1]: " choice || die "no input"
-        choice=${choice:-1}
-        [[ $choice =~ ^(0|[1-9][0-9]?)$ ]] && ((choice <= ${#newer[@]})) && break
+        read -r -p "Install which one [$default]: " choice || die "no input"
+        choice=${choice:-$default}
+        [[ $choice =~ ^(0|[1-9][0-9]?)$ ]] && ((choice <= ${#names[@]})) && break
     done
-    if ((choice)); then chosen=${newer[choice - 1]}; else stay=1; fi
+    if ((choice)); then chosen=${names[choice - 1]}; else stay=1; fi
 }
 
 switch_release() {
@@ -162,8 +202,8 @@ switch_release() {
     if ! command -v git >/dev/null || ! repo rev-parse --verify --quiet HEAD >/dev/null; then
         die "cannot read $APP_DIR with git"
     fi
-    if ! repo fetch --quiet --tags origin; then
-        [[ -z $want_version ]] || die "cannot get the release list"
+    if ! repo fetch --quiet --tags origin "+refs/heads/*:refs/remotes/origin/*"; then
+        [[ -z $want_version && -z $want_branch ]] || die "cannot get the release list"
         echo "cannot get the release list; continuing with the code in $APP_DIR"
         return 0
     fi
@@ -397,13 +437,14 @@ uninstall_all() {
 
 # --- run ---------------------------------------------------------------------
 parse_args() {
-    uninstall=0 purge=0 interactive=1 setup= want_version=
+    uninstall=0 purge=0 interactive=1 setup= want_version= want_branch=
     [[ -t 0 ]] || interactive=0
     while (($#)); do
         case $1 in
             --non-interactive) interactive=0 ;;
             --setup) [[ ${2-} == proxy ]] || die "$usage"; setup=$2; shift ;;
             --version) [[ ${2-} =~ ^v[0-9][0-9.]*$ ]] || die "$usage"; want_version=$2; shift ;;
+            --branch) [[ ${2-} =~ ^[A-Za-z0-9._/-]+$ ]] || die "$usage"; want_branch=$2; shift ;;
             --uninstall) uninstall=1 ;;
             --purge) purge=1 ;;
             *) die "$usage" ;;
@@ -411,6 +452,7 @@ parse_args() {
         shift
     done
     ((uninstall || !purge)) || die "$usage"
+    [[ -z $want_version || -z $want_branch ]] || die "$usage"
 }
 
 install_or_update() {
