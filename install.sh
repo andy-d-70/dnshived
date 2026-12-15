@@ -149,6 +149,26 @@ list_versions() {
     echo "install one with --version TAG or --branch NAME (only versions newer than the installed one)"
 }
 
+# refresh_installer: when the clone is on a branch that has moved on the git server, move it forward and start the
+# newer installer, so that the versions it offers and the way it installs are the current ones. A clone on a release
+# tag, one with local commits or hand-made changes is left as it is.
+refresh_installer() {
+    local br
+    [[ -z ${DNSHIVED_REFRESHED-} ]] || return 0
+    br=$(repo symbolic-ref --quiet --short HEAD) || return 0
+    repo fetch --quiet --tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null || return 0
+    repo rev-parse --verify --quiet "origin/$br" >/dev/null || return 0
+    [[ $(repo rev-parse HEAD) != "$(repo rev-parse "origin/$br")" ]] || return 0
+    repo merge-base --is-ancestor HEAD "origin/$br" || return 0
+    if [[ -n $(repo status --porcelain --untracked-files=no) ]]; then
+        echo "the installer in $APP_DIR is behind the git server, but files there were changed by hand; not updating it"
+        return 0
+    fi
+    repo merge --quiet --ff-only "origin/$br" || return 0
+    echo "updated the installer from the git server ($br); starting it"
+    DNSHIVED_REFRESHED=1 exec bash "$APP_DIR/install.sh" ${args[@]+"${args[@]}"}
+}
+
 # development builds: branches on the git server that carry this installer and a version newer than HAVE, newest
 # first, as "branch version date commit" lines; at most LIMIT (default 5)
 dev_builds() {
@@ -507,6 +527,7 @@ install_or_update() {
         setup_proxy
         load_proxy
         build_requirements
+        refresh_installer
         have=$(installed_version)
         switch_release "$have"
     fi

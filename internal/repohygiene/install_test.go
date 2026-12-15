@@ -330,3 +330,66 @@ func gitOut(t *testing.T, dir string, args ...string) string {
 	}
 	return string(out)
 }
+
+func TestInstallRefreshesItself(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(clone string, pre string) string {
+		out, err := exec.Command("bash", "-c", `source "$1"; APP_DIR=$2; args=(--non-interactive); exec() { echo "EXEC $*"; }; `+pre+` refresh_installer`, "bash", script, clone).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return string(out)
+	}
+	push := func(origin string) string {
+		if err := os.WriteFile(filepath.Join(origin, "new.txt"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitRun(t, origin, "add", "new.txt")
+		gitRun(t, origin, "commit", "-q", "-m", "more")
+		return strings.TrimSpace(gitOut(t, origin, "rev-parse", "HEAD"))
+	}
+	t.Run("a clone that is behind moves forward and restarts", func(t *testing.T) {
+		clone := buildRepo(t)
+		want := push(strings.TrimSpace(gitOut(t, clone, "remote", "get-url", "origin")))
+		out := run(clone, "")
+		if got := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD")); got != want || !strings.Contains(out, "EXEC bash "+clone+"/install.sh --non-interactive") {
+			t.Errorf("HEAD %s want %s\n%s", got, want, out)
+		}
+	})
+	t.Run("up to date does nothing", func(t *testing.T) {
+		if out := run(buildRepo(t), ""); strings.Contains(out, "EXEC") {
+			t.Errorf("%s", out)
+		}
+	})
+	t.Run("changed files are left alone", func(t *testing.T) {
+		clone := buildRepo(t)
+		before := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD"))
+		push(strings.TrimSpace(gitOut(t, clone, "remote", "get-url", "origin")))
+		if err := os.WriteFile(filepath.Join(clone, "install.sh"), []byte("#!/bin/bash\n# changed\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out := run(clone, "")
+		if got := strings.TrimSpace(gitOut(t, clone, "rev-parse", "HEAD")); got != before || strings.Contains(out, "EXEC") || !strings.Contains(out, "changed by hand") {
+			t.Errorf("%s\n%s", got, out)
+		}
+	})
+	t.Run("a clone on a release tag is left alone", func(t *testing.T) {
+		clone := buildRepo(t)
+		push(strings.TrimSpace(gitOut(t, clone, "remote", "get-url", "origin")))
+		gitRun(t, clone, "checkout", "-q", "--detach", "v0.9.8.12")
+		if out := run(clone, ""); strings.Contains(out, "EXEC") {
+			t.Errorf("%s", out)
+		}
+	})
+	t.Run("local commits are left alone", func(t *testing.T) {
+		clone := buildRepo(t)
+		push(strings.TrimSpace(gitOut(t, clone, "remote", "get-url", "origin")))
+		gitRun(t, clone, "commit", "-q", "--allow-empty", "-m", "local")
+		if out := run(clone, ""); strings.Contains(out, "EXEC") {
+			t.Errorf("%s", out)
+		}
+	})
+}

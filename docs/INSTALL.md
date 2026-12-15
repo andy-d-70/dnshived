@@ -89,7 +89,7 @@ version newer than the installed one, marked as not released and meant for
 testing. The default answer is the newest release, or staying where you are
 when there is no newer release. `install.sh --list` shows every release, subrelease and branch version
 with its date, compared with the installed one; `install.sh --branch <name>` installs one
-without the menu. A first install always takes the newest release.
+without the menu. A first install always takes the newest release. Before it offers anything, the script moves a clone that sits on a branch up to the branch's state on the git server and restarts itself; a clone on a release tag, with local commits or with changed files is left as it is.
 
 Every run is logged in `/var/log/dnshived-install.log`, without the login
 code. A failed update can be undone only by installing the earlier package
