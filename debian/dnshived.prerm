@@ -18,6 +18,12 @@ fi
 # start the others again.
 if [ "$1" = "remove" ] && [ -z "$DPKG_ROOT" ] && [ -d /run/systemd/system ]; then
     systemctl stop 'dnshived*.service' >/dev/null 2>&1 || :
+    # The VLAN interfaces dnshived created, told apart by their alias; the admin's own have none.
+    for alias in /sys/class/net/*/ifalias; do
+        [ "$(cat "$alias" 2>/dev/null)" = dnshived ] || continue
+        dev=${alias%/ifalias}
+        ip link delete "${dev##*/}" >/dev/null 2>&1 || :
+    done
 fi
 
 if [ "$1" = "remove" ] || [ "$1" = "upgrade" ]; then

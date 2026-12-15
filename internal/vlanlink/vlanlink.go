@@ -21,6 +21,9 @@ type Spec struct {
 	Addr   netip.Prefix
 }
 
+// Alias is the interface alias of a VLAN interface dnshived created. Removing the package deletes those and no other.
+const Alias = "dnshived"
+
 // ErrGroupInUse means an interface outside the wanted set is in the group used for deleting, so deleting the group
 // would remove it too.
 var ErrGroupInUse = errors.New("vlanlink: the delete group holds another interface")
@@ -33,6 +36,7 @@ const (
 	iflaLink     = 5
 	iflaLinkinfo = 18
 	iflaGroup    = 27
+	iflaIfalias  = 20
 	infoKind     = 1
 	infoData     = 2
 	vlanID       = 1
@@ -79,7 +83,7 @@ func (c *conn) create(s Spec) error {
 	if err != nil {
 		return fmt.Errorf("look up %s: %w", s.Name, err)
 	}
-	if _, err := c.do(syscall.RTM_NEWLINK, 0, ifinfo(index, syscall.IFF_UP, syscall.IFF_UP)); err != nil {
+	if _, err := c.do(syscall.RTM_NEWLINK, 0, ifinfo(index, syscall.IFF_UP, syscall.IFF_UP, attr(iflaIfalias, []byte(Alias)))); err != nil {
 		return fmt.Errorf("link up %s: %w", s.Name, err)
 	}
 	if !s.Addr.IsValid() {

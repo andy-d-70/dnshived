@@ -68,7 +68,7 @@ func TestCreate(t *testing.T) {
 		t.Fatalf("second VLAN 10 on p0 must fail: %v", errs[2])
 	}
 	got := ip(t, "-d", "addr", "show", "dev", "p0.10")
-	for _, want := range []string{"UP", "vlan protocol 802.1Q id 10", "REORDER_HDR", "inet 10.0.10.2/24 scope global p0.10"} {
+	for _, want := range []string{"UP", "vlan protocol 802.1Q id 10", "REORDER_HDR", "alias " + Alias, "inet 10.0.10.2/24 scope global p0.10"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("p0.10 misses %q:\n%s", want, got)
 		}

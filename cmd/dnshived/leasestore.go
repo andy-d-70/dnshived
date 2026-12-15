@@ -302,7 +302,7 @@ func (l *leaseRuntime) syncLoop(ctx context.Context) {
 		rows, head = committedOnly(rows, head, l.store.CommitIndex())
 		resp, err := l.callRelay(dhcpserver.ExchangeIn{Accepted: accepted, Conflicts: conflicts, Rows: rows, Head: head, After: have})
 		if err != nil || !resp.Active {
-			if err != nil && relayStarting(err) && time.Since(start) < relayStartGrace {
+			if err != nil && relayStarting(err) && (time.Since(start) < relayStartGrace || l.ag != nil && l.ag.RelayIdle()) {
 				loglevel.Debugf("[LEASESTORE] the relay's lease socket is not up yet: %v", err)
 			} else if err != nil {
 				l.noteErr(fmt.Errorf("lease sync with the relay: %w", err))

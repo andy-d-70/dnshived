@@ -432,6 +432,8 @@ type Agent struct {
 
 	// relayReady is whether the node-wide dnshived-dhcp-relay instance has been
 	// successfully started at least once.
+	// relayIdle is true while no scope is served by the DHCP relay, which then is not running.
+	relayIdle  atomic.Bool
 	relayReady bool
 
 	coreDNSReady bool
@@ -1591,6 +1593,9 @@ func (a *Agent) constructKeepalivedPlane(extraReady map[string]bool) bool {
 // (cmd/dnshived-dhcp-relay/main.go).
 const RelayConfigPath = "/etc/dnshived/relay.json"
 
+// RelayIdle says whether the DHCP relay is not wanted, so its sockets are expected to be missing.
+func (a *Agent) RelayIdle() bool { return a.relayIdle.Load() }
+
 // constructRelayPlane renders relay.json and ensures the single node-wide
 // dnshived-dhcp-relay instance is running.
 func (a *Agent) constructRelayPlane() bool {
@@ -1598,6 +1603,7 @@ func (a *Agent) constructRelayPlane() bool {
 	allScopes := a.allScopes()
 	relayScopes := relayEligibleScopes(allScopes, a.batchedDnsmasqActiveChecker())
 
+	a.relayIdle.Store(len(relayScopes) == 0)
 	if len(relayScopes) == 0 {
 		loglevel.Infof("[AGENT:SKIP] dnshived-dhcp-relay not started — no scope is relay-eligible yet (0/%d, still on per-scope dnsmasq or missing node_ip)", len(allScopes))
 		return true

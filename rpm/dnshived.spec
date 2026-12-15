@@ -292,6 +292,12 @@ if [ "$1" -eq 0 ]; then
             systemctl disable "$unit" >/dev/null 2>&1 || :
         done
     done
+    # The VLAN interfaces dnshived created, told apart by their alias; the admin's own have none.
+    for alias in /sys/class/net/*/ifalias; do
+        [ "$(cat "$alias" 2>/dev/null)" = dnshived ] || continue
+        dev=${alias%%/ifalias}
+        ip link delete "${dev##*/}" >/dev/null 2>&1 || :
+    done
 fi
 exit 0
 

@@ -30,6 +30,7 @@ import (
 	"dnshived/internal/netsnap"
 	"dnshived/internal/rpfilter"
 	"dnshived/internal/unixsock"
+	"dnshived/internal/vlanlink"
 	"dnshived/internal/vrrpstate"
 )
 
@@ -778,6 +779,9 @@ func createInterface(req Request) error {
 	// Create fresh — admin-down until "ip link set up" below.
 	if err := run("ip", "link", "add", "link", req.Parent, "name", iface, "type", "vlan", "id", fmt.Sprintf("%d", req.VLANID)); err != nil {
 		return fmt.Errorf("create vlan: %w", err)
+	}
+	if err := run("ip", "link", "set", iface, "alias", vlanlink.Alias); err != nil {
+		log.Printf("[HELPER:WARN] %s stays when the package is removed: %v", iface, err)
 	}
 	if err := run("ip", "link", "set", iface, "up"); err != nil {
 		return fmt.Errorf("link up: %w", err)
