@@ -10,6 +10,7 @@ import (
 	"dnshived/internal/loglevel"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -316,11 +317,19 @@ func (s *Server) relayToPeer(addr string, document []byte) PeerResult {
 	}
 }
 
+// maxRelayBytes bounds a relayed configuration, which is read before its signature can be checked. A variable for the tests.
+var maxRelayBytes int64 = 64 << 20
+
 // handleRelay serves POST /api/v1/coord/config/relay — the node-to-node
 // leaf endpoint.
 func (s *Server) handleRelay(w http.ResponseWriter, r *http.Request) {
 	var env relayEnvelope
-	if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRelayBytes)).Decode(&env); err != nil {
+		if tooBig := new(http.MaxBytesError); errors.As(err, &tooBig) {
+			loglevel.Warnf("[COORDPLANE:DENY_SIZE] relay larger than %d bytes refused: remote_addr=%s", tooBig.Limit, r.RemoteAddr)
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("configuration larger than the limit of %d bytes", tooBig.Limit)})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 		return
 	}

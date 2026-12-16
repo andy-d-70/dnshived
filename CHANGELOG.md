@@ -3,6 +3,7 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- The lease sync, configuration relay and node adoption endpoints limit the size of the request they read.
 - Overview, Cluster nodes: node names get more room, and the columns can be resized by dragging the borders in the header row (remembered per browser, double-click resets).
 - Fixed: the status banner on the Overview kept its old colour until the page was reloaded, so "PRODUCTION ACTIVE" could stay amber.
 - Fixed: the option builder wrote options without a dnsmasq name (19, 252) as `option:19` and `option:252`, which dnsmasq refuses. They are written by number.

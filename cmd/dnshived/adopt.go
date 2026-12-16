@@ -9,6 +9,8 @@ import (
 	"dnshived/internal/datastore"
 	"dnshived/internal/loglevel"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -38,6 +40,10 @@ type bootstrapAdoptRequest struct {
 	DatabaseKeys   json.RawMessage `json:"database_keys,omitempty"`
 }
 
+// maxAdoptBytes bounds an adopt push (a sealed, base64-encoded configuration and its files), which is read before the
+// join code can be checked. A variable for the tests.
+var maxAdoptBytes int64 = 96 << 20
+
 // bootstrapAdoptHandler receives a real cluster.json pushed by a builder
 // session, validates it, writes it, and hands off to the real daemon.
 func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
@@ -46,7 +52,12 @@ func bootstrapAdoptHandler(otp, cfgPath string) http.HandlerFunc {
 			bootstrapAdoptRequest
 			bootstrap.Sealed
 		}
-		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAdoptBytes)).Decode(&env); err != nil {
+			if tooBig := new(http.MaxBytesError); errors.As(err, &tooBig) {
+				loglevel.Warnf("[BOOTSTRAP:ADOPT] push from %s refused: larger than the limit of %d bytes", r.RemoteAddr, tooBig.Limit)
+				http.Error(w, fmt.Sprintf("push larger than the limit of %d bytes", tooBig.Limit), http.StatusRequestEntityTooLarge)
+				return
+			}
 			http.Error(w, "invalid request body", http.StatusBadRequest)
 			return
 		}

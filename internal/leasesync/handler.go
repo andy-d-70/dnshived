@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"dnshived/internal/loglevel"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -94,6 +95,9 @@ func (h *Handler) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(h.mergedSnapshot())
 }
 
+// maxMessageBytes bounds a push, which carries one lease.
+const maxMessageBytes = 64 << 10
+
 func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 	if !h.trustedHosts.Allowed(r.RemoteAddr) {
 		loglevel.Warnf("[LEASESYNC:DENY_UNTRUSTED] request from untrusted host: remote_addr=%s", r.RemoteAddr)
@@ -105,7 +109,12 @@ func (h *Handler) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var msg wireMessage
-	if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxMessageBytes)).Decode(&msg); err != nil {
+		if tooBig := new(http.MaxBytesError); errors.As(err, &tooBig) {
+			loglevel.Warnf("[LEASESYNC:DENY_SIZE] request larger than %d bytes refused: remote_addr=%s", tooBig.Limit, r.RemoteAddr)
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		http.Error(w, "malformed body", http.StatusBadRequest)
 		return
 	}
