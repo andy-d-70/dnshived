@@ -262,6 +262,7 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <button class="lbtn sel-clear" type="button">Clear</button>
 </form>
 <a href="#" class="allsel" data-sel="shelf">select all shown</a>
+<a class="lbtn" href="/reservations/import?shelf=1">Import…</a>
 </div>
 <div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
 <colgroup><col class="sel-col"><col style="width:16%"><col style="width:18%"><col style="width:20%"><col style="width:22%"><col></colgroup>
@@ -272,7 +273,8 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-shelf">[]</script>
-{{else}}<p class="dim">The shelf is empty. Select reservations in a scope and choose Shelve.</p>{{end}}
+{{else}}<p class="dim">The shelf is empty. Import reservations, or select some in a scope and choose Shelve.</p>
+<p><a class="lbtn primary" href="/reservations/import?shelf=1">Import…</a></p>{{end}}
 </section>
 ` + selectionHTML + clientListHTML))
 

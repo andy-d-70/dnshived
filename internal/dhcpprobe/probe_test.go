@@ -329,3 +329,24 @@ func TestCollect_WithoutStopListensTheWholeWait(t *testing.T) {
 		t.Fatalf("offers=%d took=%v, want 0 offers after the full wait", len(offers), time.Since(start))
 	}
 }
+
+func TestBuildDiscover_RequestList(t *testing.T) {
+	p := buildDiscover(1, []byte{2, 0, 0, 0, 0, 1}, true, 1, 3, 6, 15, 42)
+	if want := []byte{53, 1, 1, 55, 5, 1, 3, 6, 15, 42, 255}; string(p[240:240+len(want)]) != string(want) {
+		t.Fatalf("options % x", p[240:260])
+	}
+}
+
+func TestParseOffer_KeepsAllOptionsAndJoinsSplitOnes(t *testing.T) {
+	chaddr := []byte{2, 0, 0, 0, 0, 1}
+	p := make([]byte, 240)
+	p[0] = bootReply
+	p[7] = 9
+	copy(p[28:34], chaddr)
+	copy(p[236:240], magicCookie)
+	p = append(p, 53, 1, 2, 15, 3, 'l', 'a', 'n', 43, 2, 1, 2, 43, 1, 3, 255)
+	o, ok := parseOffer(p, 9, chaddr)
+	if !ok || string(o.Options[15]) != "lan" || string(o.Options[43]) != "\x01\x02\x03" {
+		t.Fatalf("%v %+v", ok, o.Options)
+	}
+}

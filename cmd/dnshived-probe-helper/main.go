@@ -51,6 +51,8 @@ type Request struct {
 	Addr    string `json:"addr,omitempty"` // CIDR — create-interface always, delete-interface only for vlan_id 0
 	Unit    string `json:"unit,omitempty"` // journal-tail only — must be in allowedJournalUnits
 	Lines   int    `json:"lines,omitempty"`
+	// Addrs is for arp-check only.
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // Response matches internal/probehelper.Client's wire shape.
@@ -60,6 +62,7 @@ type Response struct {
 	Throttled    bool            `json:"throttled,omitempty"`
 	JournalLines []string        `json:"journal_lines,omitempty"`
 	VLANsSeen    []vlanseen.Seen `json:"vlans_seen,omitempty"`
+	InUse        []string        `json:"in_use,omitempty"`
 }
 
 var connWG sync.WaitGroup
@@ -322,6 +325,16 @@ func handleConn(conn net.Conn) {
 		}
 		log.Printf("[PROBE-HELPER:OK] delete-interface %s.%d", req.Parent, req.VLANID)
 		respond(conn, Response{OK: true})
+
+	case "arp-check":
+		inUse, err := arpCheck(req)
+		if err != nil {
+			log.Printf("[PROBE-HELPER:ERROR] arp-check %s.%d: %v", req.Parent, req.VLANID, err)
+			respond(conn, Response{OK: false, Error: err.Error()})
+			return
+		}
+		log.Printf("[PROBE-HELPER:OK] arp-check %s.%d (%d addresses, %d in use)", req.Parent, req.VLANID, len(req.Addrs), len(inUse))
+		respond(conn, Response{OK: true, InUse: inUse})
 
 	case "vlans-seen":
 		startVLANWatchers()

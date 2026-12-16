@@ -312,3 +312,18 @@ func TestResImportLeaseTimeAndNamesCountAsAChange(t *testing.T) {
 		})
 	}
 }
+
+func TestResImportCommentBeforeXMLOrJSON(t *testing.T) {
+	tests := []struct{ name, in string }{
+		{"pfSense XML", "# ---------- an example\n\n<pfsense><dhcpd><lan><staticmap><mac>02:00:5e:00:00:01</mac><ipaddr>192.168.58.11</ipaddr></staticmap></lan></dhcpd></pfsense>"},
+		{"Kea JSON", "# an example\n# second line\n{\"Dhcp4\":{\"subnet4\":[{\"reservations\":[{\"hw-address\":\"02:00:5e:00:00:01\",\"ip-address\":\"192.168.58.11\"}]}]}}"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			groups, err := resParseImport([]byte(tt.in))
+			if err != nil || len(groups) != 1 || len(groups[0].Rows) != 1 || groups[0].Rows[0].IP != "192.168.58.11" {
+				t.Fatalf("%+v %v", groups, err)
+			}
+		})
+	}
+}

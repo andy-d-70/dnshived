@@ -109,6 +109,14 @@ func looksLikeIP(s string) bool {
 }
 
 // resParseImport reads reservations in any of resImportFormats, detected from the content.
+func withoutLeadingComments(t []byte) []byte {
+	for len(t) > 0 && t[0] == '#' {
+		_, rest, _ := bytes.Cut(t, []byte("\n"))
+		t = bytes.TrimSpace(rest)
+	}
+	return t
+}
+
 func resParseImport(data []byte) ([]resImportGroup, error) { return resParseImportAs(data, "") }
 
 func resParseImportAs(data []byte, format string) ([]resImportGroup, error) {
@@ -119,6 +127,10 @@ func resParseImportAs(data []byte, format string) ([]resImportGroup, error) {
 	t := bytes.TrimSpace(data)
 	if len(t) == 0 {
 		return nil, errors.New("nothing to import: paste some lines or choose a file")
+	}
+	// A note in front of a pasted export would hide that it is XML or JSON.
+	if body := withoutLeadingComments(t); len(body) > 0 && (body[0] == '<' || body[0] == '{') {
+		t = body
 	}
 	if resImportFormatLabel(format) == "" {
 		format = resDetectFormat(t)
@@ -136,7 +148,7 @@ func resParseImportAs(data []byte, format string) ([]resImportGroup, error) {
 	case "isc":
 		rows, err = parseResImportISC(string(data))
 	case "kea":
-		rows, err = parseResImportKea(data)
+		rows, err = parseResImportKea(t)
 	case "mikrotik":
 		rows = parseResImportMikroTik(string(data))
 	default:
@@ -644,6 +656,7 @@ func resApplyImportTo(sc config.ScopeConfig, checked []checkedRow, take map[int]
 }
 
 type resImportFormData struct {
+	Shelf  bool
 	Scope  string
 	Scopes []string
 	Error  string
@@ -687,12 +700,12 @@ var resImportFormTmpl = template.Must(newTemplate("import-form").Parse(resImport
 {{with .Error}}<p class="crit">{{.}}</p>{{end}}
 <form method="post" action="{{if .Scope}}/scopes/{{.Scope}}/import{{else}}/reservations/import{{end}}" enctype="multipart/form-data">
 <p><label>Import into scope <select name="scope" class="js-combo" aria-label="Target scope">{{$cur := .Scope}}{{if not $cur}}<option value="" selected disabled>choose a scope</option>{{end}}{{range .Scopes}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label></p>
-<p><label><input type="checkbox" name="shelf" value="1"> put them on the reservation shelf instead of the scope's list</label> <span class="dim">no network checks, nothing is served; the shelf belongs to the whole cluster, so no scope is needed</span></p>
+<p><label><input type="checkbox" name="shelf" value="1"{{if .Shelf}} checked{{end}}> put them on the reservation shelf instead of the scope's list</label> <span class="dim">no network checks, nothing is served, saved at once; the shelf belongs to the whole cluster, so no scope is needed</span></p>
 <p><label>Paste lines<br><textarea name="text" rows="12" cols="110" class="mono" spellcheck="false" placeholder="192.168.1.20  printer-1  aa:bb:cc:dd:ee:01"></textarea></label></p>
 <p><label>or choose a file <input type="file" name="file" accept=".csv,.txt,.xml,.conf,.json,.rsc,text/csv,text/plain,text/xml,application/json"></label></p>
 <p><label>Format <select name="format" class="js-combo" aria-label="Format"><option value="">detect automatically</option>{{range .Formats}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label></p>
-<p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. Also read: dnsmasq, ISC dhcpd.conf, Kea, MikroTik lease exports, and the reservations in a pfSense, OPNsense or Windows DHCP XML export (nothing else of such a file is kept). Nothing is changed by this step: you see every line checked first, and the accepted ones wait on Pending changes.</p>
-<p class="form-actions"><a href="{{if .Scope}}/scopes/{{.Scope}}{{else}}/scopes{{end}}" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the lines</button></p>
+<p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. Also read: dnsmasq, ISC dhcpd.conf, Kea, MikroTik lease exports, and the reservations in a pfSense, OPNsense or Windows DHCP XML export (nothing else of such a file is kept). Nothing is changed by this step: you see every line checked first. Lines for a scope then wait on Pending changes.</p>
+<p class="form-actions"><a href="{{if .Scope}}/scopes/{{.Scope}}{{else if .Shelf}}/shelf{{else}}/scopes{{end}}" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the lines</button></p>
 </form>
 </section>
 `))
@@ -722,7 +735,7 @@ var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(res
 {{range .Rows}}<tr><td style="text-align:center">{{if .Takeable}}<input type="checkbox" name="take" value="{{.Index}}"{{if .DefaultTake}} checked{{end}} aria-label="Take line {{.Line}}">{{end}}</td><td>{{.Line}}</td><td class="mono">{{.IP}}</td><td class="mono">{{.MAC}}</td><td title="{{.Descr}}">{{.Host}}</td><td class="{{.Class}}">{{.Label}}</td><td title="{{.Note}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Note}}</td></tr>
 {{end}}</tbody></table></div>
 <p class="dim">The description is kept with the reservation. Staging changes nothing yet; review and commit on Pending changes.</p>
-<p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a><button type="submit" class="btn-primary">Stage the ticked lines</button></p>
+<p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a><button type="submit" class="btn-primary">{{if .Shelf}}Import the ticked lines{{else}}Stage the ticked lines{{end}}</button></p>
 </form>
 </section>
 `))
@@ -736,7 +749,7 @@ func handleResImportForm(ref *configRef) http.HandlerFunc {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		renderTemplate(w, resImportFormTmpl, resImportFormData{Scope: r.PathValue("name"), Scopes: resImportScopeNames(c)}, "import")
+		renderTemplate(w, resImportFormTmpl, resImportFormData{Scope: r.PathValue("name"), Shelf: r.URL.Query().Get("shelf") == "1", Scopes: resImportScopeNames(c)}, "import")
 	}
 }
 
@@ -885,6 +898,10 @@ func handleResImportStage(ref *configRef) http.HandlerFunc {
 			}
 		}
 		cfg := ref.Load()
+		if shelf && journalActive(nodesIncludingSelf(cfg)) {
+			importOntoShelfNow(w, r, cfg, rows, take)
+			return
+		}
 		c, _, _, err := currentEditableConfig(nodesIncludingSelf(cfg))
 		if err != nil {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)

@@ -202,6 +202,7 @@ func main() {
 	mux.HandleFunc("POST /probes/bulk/now", requirePermission(store, webauth.PermViewStatus, handleProbesBulkNow(ref)))
 	mux.HandleFunc("POST /probes/{scope}/toggle-probe", requirePermission(store, webauth.PermEditScopes, handleProbeToggle(ref)))
 	mux.HandleFunc("GET /probes/vlans", requirePermission(store, webauth.PermViewStatus, handleVLANsSeen(ref)))
+	mux.HandleFunc("POST /probes/vlans/scope", requirePermission(store, webauth.PermEditScopes, handleVLANScope(ref)))
 	mux.HandleFunc("GET /probes/history", requirePermission(store, webauth.PermViewStatus, handleProbeHistory(ref)))
 	mux.HandleFunc("POST /probes/history", requirePermission(store, webauth.PermEditConfig, handleProbeHistorySettings(ref)))
 	mux.HandleFunc("POST /probes/manual/add", requirePermission(store, webauth.PermEditConfig, handleManualProbeAdd(ref)))

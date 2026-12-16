@@ -18,6 +18,7 @@ type vlansSeenRow struct {
 	Used    string
 	Subnet  string
 	AddURL  string
+	Probe   bool
 	LastAge string
 	Servers []vlansSeenServer
 }
@@ -108,6 +109,9 @@ func vlansSeenRows(c config.Cluster, host string, seen []vlanseen.Seen, now time
 				q.Set("subnet", r.Subnet)
 			}
 			r.AddURL = "/scopes/wizard?" + q.Encode()
+			for _, sv := range r.Servers {
+				r.Probe = r.Probe || (sv.Ours == "" && s.VLAN >= 2)
+			}
 		}
 		rows = append(rows, r)
 	}
@@ -140,7 +144,7 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`<!doctype htm
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{range .Servers}}{{.IP}}{{if .Ours}} is this cluster (scope {{.Ours}}){{end}}{{if .Router}} router {{.Router}}{{end}}; {{end}}">{{range .Servers}}{{if .Ours}}<a href="/scopes/{{.Ours}}" title="Served by this cluster: scope {{.Ours}}">{{.IP}}</a>{{else}}{{.IP}}{{end}} {{else}}<span class="dim">none heard</span>{{end}}</td>
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Used}}">{{if .Used}}{{.Used}}{{else}}<span class="dim">no scope yet</span>{{end}}</td>
 <td style="white-space:nowrap">{{.LastAge}}</td>
-<td>{{if .AddURL}}<a class="lbtn primary" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
+<td>{{if .Probe}}<form method="post" action="/probes/vlans/scope"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit" class="btn-primary" title="Sends one DHCPDISCOVER on this VLAN and fills a new scope in from the answer. No lease is taken.">Probe and create…</button></form>{{else if .AddURL}}<a class="lbtn primary" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
 </tr>{{end}}</tbody></table>
 {{else if not .NoHosts}}<p class="dim">Nothing heard yet. The probe host listens on the trunk interfaces it is configured with; give it a few minutes of traffic.</p>{{end}}
 `))

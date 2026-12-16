@@ -78,6 +78,8 @@ type Offer struct {
 	DNS      []net.IP
 	Lease    uint32
 	At       time.Duration
+	// Options holds every option of the reply by code; a split option is joined (RFC 3396).
+	Options map[uint8][]byte
 }
 
 // Verdict classifies a Result the same way the CLI tool's exit codes do.
@@ -109,6 +111,9 @@ type Options struct {
 	// the first offer so a second server answering at about the same time is
 	// still seen.
 	FirstOfferGrace time.Duration
+
+	// Request is the parameter request list (option 55); nil asks for mask, router, DNS and lease time.
+	Request []byte
 }
 
 func DefaultOptions() Options {
@@ -142,7 +147,7 @@ func ProbeWithOptions(iface string, wait time.Duration, opts Options) (Result, e
 	}
 	defer pc.Close()
 
-	discover := buildDiscover(xid, chaddr, opts.Broadcast)
+	discover := buildDiscover(xid, chaddr, opts.Broadcast, opts.Request...)
 	start := time.Now()
 
 	dst := &net.UDPAddr{IP: net.IPv4bcast, Port: 67}
@@ -205,7 +210,10 @@ func randomMAC() ([]byte, error) {
 // buildDiscover assembles a BOOTP/DHCP DISCOVER with the broadcast flag
 // set, so replies come back to 255.255.255.255:68 and we can see every one
 // of them.
-func buildDiscover(xid uint32, chaddr []byte, bcast bool) []byte {
+func buildDiscover(xid uint32, chaddr []byte, bcast bool, request ...byte) []byte {
+	if len(request) == 0 || len(request) > 255 {
+		request = []byte{optSubnetMask, optRouter, optDNS, optLeaseTime}
+	}
 	p := make([]byte, 240, 300)
 	p[0] = bootRequest
 	p[1] = htypeEther
@@ -222,7 +230,8 @@ func buildDiscover(xid uint32, chaddr []byte, bcast bool) []byte {
 	copy(p[236:240], magicCookie)
 
 	p = append(p, optMessageType, 1, dhcpDiscover)
-	p = append(p, optParamReqList, 4, optSubnetMask, optRouter, optDNS, optLeaseTime)
+	p = append(p, optParamReqList, byte(len(request)))
+	p = append(p, request...)
 	p = append(p, optEnd)
 
 	// BOOTP minimum payload is 300 bytes; pad it out.
@@ -304,6 +313,10 @@ func parseOffer(p []byte, xid uint32, chaddr []byte) (Offer, bool) {
 			break
 		}
 		v := p[i+2 : i+2+l]
+		if o.Options == nil {
+			o.Options = map[uint8][]byte{}
+		}
+		o.Options[code] = append(o.Options[code], v...)
 		switch code {
 		case optMessageType:
 			if l == 1 && v[0] == dhcpOffer {

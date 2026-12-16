@@ -133,6 +133,8 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 		json.NewEncoder(w).Encode(map[string]interface{}{"vlans": seen})
 	})
 
+	mux.HandleFunc("POST /api/v1/vlan-probe", authMw.RequireAdmin(vlanProbeHandler(cfg)))
+
 	mux.HandleFunc("GET /api/v1/watch", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]interface{}{"manual_probes": watchResults.list(cfg.manualProbeList())})

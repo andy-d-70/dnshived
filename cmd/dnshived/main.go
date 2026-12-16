@@ -1377,6 +1377,14 @@ func main() {
 		}
 		j.handleDocChange(w, r)
 	}))
+	mux.HandleFunc("POST /api/v1/shelf/import", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "the configuration journal is off on this core"})
+			return
+		}
+		j.handleShelfImport(w, r)
+	}))
 	mux.HandleFunc("POST /api/v1/pending/stage", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		j := cfgJournal.Load()
 		if j == nil {

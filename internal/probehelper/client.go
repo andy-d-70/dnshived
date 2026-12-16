@@ -21,6 +21,8 @@ type Request struct {
 	// Unit/Lines (journal-tail only).
 	Unit  string `json:"unit,omitempty"`
 	Lines int    `json:"lines,omitempty"`
+	// Addrs (arp-check only).
+	Addrs []string `json:"addrs,omitempty"`
 }
 
 // Response matches dnshived-probe-helper's output.
@@ -31,6 +33,7 @@ type Response struct {
 	JournalLines []string `json:"journal_lines,omitempty"`
 	// VLANsSeen answers vlans-seen.
 	VLANsSeen []vlanseen.Seen `json:"vlans_seen,omitempty"`
+	InUse     []string        `json:"in_use,omitempty"`
 }
 
 // Client communicates with dnshived-probe-helper over a Unix socket.
@@ -211,4 +214,27 @@ func (c *Client) GetVLANsSeen() ([]vlanseen.Seen, error) {
 		return nil, fmt.Errorf("probehelper: %s", resp.Error)
 	}
 	return resp.VLANsSeen, nil
+}
+
+// ARPCheck returns those of addrs that a host on parent.vlanID answers for.
+func (c *Client) ARPCheck(parent string, vlanID int, addrs []string) ([]string, error) {
+	conn, err := net.DialTimeout("unix", c.socketPath, c.timeout)
+	if err != nil {
+		return nil, fmt.Errorf("probehelper connect: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(c.timeout)); err != nil {
+		return nil, fmt.Errorf("probehelper deadline: %w", err)
+	}
+	if err := json.NewEncoder(conn).Encode(Request{Command: "arp-check", Parent: parent, VLANID: vlanID, Addrs: addrs}); err != nil {
+		return nil, fmt.Errorf("probehelper send: %w", err)
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("probehelper recv: %w", err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("probehelper: %s", resp.Error)
+	}
+	return resp.InUse, nil
 }

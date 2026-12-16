@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-20) unstable; urgency=medium
+
+  * Development build: create a scope from a seen VLAN, import straight onto the reservation shelf, XML and JSON imports with a comment line in front.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 07:30:50 +0100
+
 dnshived (0.9.8.13~dev-19) unstable; urgency=medium
 
   * Development build: a reservation import that only changes the lease time or the extra names can be taken.
