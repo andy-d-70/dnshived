@@ -38,12 +38,15 @@ type resImportRow struct {
 	CID   string `json:"c,omitempty"`
 	Names string `json:"n,omitempty"`
 	Lease string `json:"t,omitempty"`
+	Note  string `json:"w,omitempty"`
+	Bad   string `json:"x,omitempty"`
 }
 
 // resImportGroup is the set of rows of one source section; pfSense keeps static mappings per interface.
 type resImportGroup struct {
-	Name string
-	Rows []resImportRow
+	Name   string
+	Format string
+	Rows   []resImportRow
 }
 
 var (
@@ -105,25 +108,56 @@ func looksLikeIP(s string) bool {
 	return err == nil && a.Is4()
 }
 
-// resParseImport reads pasted text, a CSV file or a pfSense (or OPNsense) config.xml.
-func resParseImport(data []byte) ([]resImportGroup, error) {
+// resParseImport reads reservations in any of resImportFormats, detected from the content.
+func resParseImport(data []byte) ([]resImportGroup, error) { return resParseImportAs(data, "") }
+
+func resParseImportAs(data []byte, format string) ([]resImportGroup, error) {
 	if len(data) > resImportMaxBytes {
 		return nil, fmt.Errorf("the input is larger than %d MiB", resImportMaxBytes>>20)
 	}
-	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
-	if t := bytes.TrimSpace(data); len(t) == 0 {
+	data = bytes.TrimPrefix(utf16ToUTF8(data), []byte("\xef\xbb\xbf"))
+	t := bytes.TrimSpace(data)
+	if len(t) == 0 {
 		return nil, errors.New("nothing to import: paste some lines or choose a file")
-	} else if t[0] == '<' {
-		return parseResImportXML(t)
 	}
-	rows, err := parseResImportText(string(data))
+	if resImportFormatLabel(format) == "" {
+		format = resDetectFormat(t)
+	}
+	var (
+		groups []resImportGroup
+		rows   []resImportRow
+		err    error
+	)
+	switch format {
+	case "xml":
+		groups, err = parseResImportXML(t)
+	case "dnsmasq":
+		rows = parseResImportDnsmasq(string(data))
+	case "isc":
+		rows, err = parseResImportISC(string(data))
+	case "kea":
+		rows, err = parseResImportKea(data)
+	case "mikrotik":
+		rows = parseResImportMikroTik(string(data))
+	default:
+		rows, err = parseResImportText(string(data))
+	}
 	if err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return nil, errors.New("no usable lines found")
+	if format != "xml" {
+		if len(rows) == 0 {
+			return nil, fmt.Errorf("no reservations found (read as %s)", resImportFormatLabel(format))
+		}
+		if len(rows) > resImportMaxRows {
+			return nil, fmt.Errorf("more than %d reservations", resImportMaxRows)
+		}
+		groups = []resImportGroup{{Rows: rows}}
 	}
-	return []resImportGroup{{Rows: rows}}, nil
+	for i := range groups {
+		groups[i].Format = resImportFormatLabel(format)
+	}
+	return groups, nil
 }
 
 type pfStaticMap struct {
@@ -143,6 +177,12 @@ type pfConfig struct {
 	Dhcpd struct {
 		Interfaces []pfInterface `xml:",any"`
 	} `xml:"dhcpd"`
+	OPNsense struct {
+		Kea     opnKea           `xml:"Kea"`
+		Dnsmasq []opnDnsmasqHost `xml:"dnsmasq>hosts"`
+	} `xml:"OPNsense"`
+	Dnsmasq       []opnDnsmasqHost `xml:"dnsmasq>hosts"`
+	WindowsScopes []winScope       `xml:"IPv4>Scopes>Scope"`
 }
 
 // parseResImportXML reads only the static mappings of the DHCP server out of a pfSense style config.xml. The rest of
@@ -151,7 +191,8 @@ func parseResImportXML(data []byte) ([]resImportGroup, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
 	dec.CharsetReader = func(charset string, in io.Reader) (io.Reader, error) {
-		if strings.EqualFold(charset, "utf-8") || strings.EqualFold(charset, "us-ascii") {
+		// UTF-16 input was converted before it got here.
+		if strings.EqualFold(charset, "utf-8") || strings.EqualFold(charset, "us-ascii") || strings.EqualFold(charset, "utf-16") {
 			return in, nil
 		}
 		return nil, fmt.Errorf("character set %q is not supported, save the file as UTF-8", charset)
@@ -172,8 +213,9 @@ func parseResImportXML(data []byte) ([]resImportGroup, error) {
 		}
 		groups = append(groups, g)
 	}
+	groups = append(groups, cfg.otherGroups()...)
 	if len(groups) == 0 {
-		return nil, errors.New("no DHCP static mappings found in the XML file (looked for dhcpd, then staticmap)")
+		return nil, errors.New("no DHCP reservations found in the XML file (looked for pfSense, OPNsense and Windows DHCP)")
 	}
 	return groups, nil
 }
@@ -427,6 +469,9 @@ func resCheckImportTo(c config.Cluster, scope string, rows []resImportRow, shelf
 		cr := checkedRow{resImportRow: in, Index: i}
 		var errs []string
 		warn := func(f string, a ...any) { cr.Notes = append(cr.Notes, fmt.Sprintf(f, a...)) }
+		if in.Note != "" {
+			warn("%s", in.Note)
+		}
 
 		mac := normalizeMAC(in.MAC)
 		switch {
@@ -445,6 +490,9 @@ func resCheckImportTo(c config.Cluster, scope string, rows []resImportRow, shelf
 			errs = append(errs, fmt.Sprintf("%q is not an IPv4 address", in.IP))
 		case seenIP[addr.String()] != 0:
 			errs = append(errs, fmt.Sprintf("this address is listed twice (also line %d)", seenIP[addr.String()]))
+		}
+		if in.Bad != "" {
+			errs = []string{in.Bad}
 		}
 		if len(errs) == 0 && !shelf {
 			if err := checkReservationAddress(sc, mac, addr.String()); err != nil {
@@ -589,8 +637,11 @@ type resImportFormData struct {
 	Error  string
 }
 
+func (resImportFormData) Formats() []resImportFormat { return resImportFormats }
+
 type resImportPickData struct {
 	Shelf         bool
+	Read          string
 	Scope, Target string
 	Groups        []resImportPickGroup
 }
@@ -603,6 +654,7 @@ type resImportPickGroup struct {
 
 type resImportPreviewData struct {
 	Scope, Iface, RowsJSON    string
+	Read                      string
 	Rows                      []checkedRow
 	Ready, Notes, Same, Taken int
 	Replace, Refused          int
@@ -625,8 +677,9 @@ var resImportFormTmpl = template.Must(newTemplate("import-form").Parse(resImport
 <p><label>Import into scope <select name="scope" class="js-combo" aria-label="Target scope">{{$cur := .Scope}}{{if not $cur}}<option value="" selected disabled>choose a scope</option>{{end}}{{range .Scopes}}<option value="{{.}}"{{if eq . $cur}} selected{{end}}>{{.}}</option>{{end}}</select></label></p>
 <p><label><input type="checkbox" name="shelf" value="1"> put them on the reservation shelf instead of the scope's list</label> <span class="dim">no network checks, nothing is served; the shelf belongs to the whole cluster, so no scope is needed</span></p>
 <p><label>Paste lines<br><textarea name="text" rows="12" cols="110" class="mono" spellcheck="false" placeholder="192.168.1.20  printer-1  aa:bb:cc:dd:ee:01"></textarea></label></p>
-<p><label>or choose a file <input type="file" name="file" accept=".csv,.txt,.xml,text/csv,text/plain,text/xml"></label></p>
-<p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. A pfSense or OPNsense config.xml is read for its DHCP static mappings only; nothing else of the file is kept. Nothing is changed by this step: you see every line checked first, and the accepted ones wait on Pending changes.</p>
+<p><label>or choose a file <input type="file" name="file" accept=".csv,.txt,.xml,.conf,.json,.rsc,text/csv,text/plain,text/xml,application/json"></label></p>
+<p><label>Format <select name="format" class="js-combo" aria-label="Format"><option value="">detect automatically</option>{{range .Formats}}<option value="{{.Key}}">{{.Label}}</option>{{end}}</select></label></p>
+<p class="dim">Each line holds an IP address, a MAC address and a host name, in any order, separated by blanks, tabs, commas or semicolons. A first line with column names (ip, mac, hostname, client_id, names, lease_time) is used when present. Also read: dnsmasq, ISC dhcpd.conf, Kea, MikroTik lease exports, and the reservations in a pfSense, OPNsense or Windows DHCP XML export (nothing else of such a file is kept). Nothing is changed by this step: you see every line checked first, and the accepted ones wait on Pending changes.</p>
 <p class="form-actions"><a href="{{if .Scope}}/scopes/{{.Scope}}{{else}}/scopes{{end}}" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the lines</button></p>
 </form>
 </section>
@@ -635,9 +688,9 @@ var resImportFormTmpl = template.Must(newTemplate("import-form").Parse(resImport
 var resImportPickTmpl = template.Must(newTemplate("import-pick").Parse(resImportPageHead + `
 <div class="pagehead"><h1>Import reservations</h1></div>
 <section class="card pend-card">
-<p>The file holds static mappings for several interfaces. Choose the one to import into scope <b>{{.Target}}</b>.</p>
-<div class="table-wrap"><table class="list-table" border="1" cellpadding="4"><tr><th>Interface</th><th>Mappings</th><th></th></tr>
-{{$s := .Scope}}{{$t := .Target}}{{range .Groups}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td><form method="post" action="/reservations/import"><input type="hidden" name="scope" value="{{$t}}">{{if $.Shelf}}<input type="hidden" name="shelf" value="1">{{end}}<input type="hidden" name="iface" value="{{.Name}}"><input type="hidden" name="rows" value="{{.RowsJSON}}"><button type="submit">Use this one</button></form></td></tr>
+<p>The file holds several sets of reservations. Choose the one to import into scope <b>{{.Target}}</b>.</p>
+<div class="table-wrap"><table class="list-table" border="1" cellpadding="4"><tr><th>Set</th><th>Reservations</th><th></th></tr>
+{{$s := .Scope}}{{$t := .Target}}{{range .Groups}}<tr><td>{{.Name}}</td><td>{{.Count}}</td><td><form method="post" action="/reservations/import"><input type="hidden" name="scope" value="{{$t}}">{{if $.Shelf}}<input type="hidden" name="shelf" value="1">{{end}}<input type="hidden" name="iface" value="{{.Name}}"><input type="hidden" name="read" value="{{$.Read}}"><input type="hidden" name="rows" value="{{.RowsJSON}}"><button type="submit">Use this one</button></form></td></tr>
 {{end}}</table></div>
 <p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a></p>
 </section>
@@ -647,8 +700,8 @@ var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(res
 <div class="pagehead"><h1>{{if .Shelf}}Import onto the reservation shelf{{else}}Import into {{.Scope}}{{end}}{{with .Iface}} <span class="dim">from {{.}}</span>{{end}}</h1></div>
 <section class="card pend-card">
 {{if .Outside}}<div class="crit" role="alert" title="An address outside the network of the scope is refused. Reservations are matched to a scope by its network, so this is most likely the wrong scope or the wrong file."><b>Warning:</b> {{.Outside}} of {{len .Rows}} lines have an address outside the network {{.Net}} of scope {{.Scope}}.
-{{range .Suggest}}<form method="post" action="/reservations/import" style="display:inline"><input type="hidden" name="scope" value="{{.}}"><input type="hidden" name="iface" value="{{$.Iface}}"><input type="hidden" name="rows" value="{{$.RowsJSON}}"><button type="submit">Check against {{.}}</button></form> {{end}}</div>{{end}}
-<p>{{len .Rows}} line(s): <span class="ok">{{.Ready}} ready</span>{{if .Notes}}, <span class="warn" title="ready, but see the note of the row">{{.Notes}} with a note</span>{{end}}{{if .Replace}}, <span class="warn" title="the MAC address is reserved already; tick the row to replace the reservation">{{.Replace}} already reserved</span>{{end}}{{if .Same}}, {{.Same}} unchanged{{end}}{{if .Refused}}, <span class="crit" title="refused rows are never imported; the note says why">{{.Refused}} refused</span>{{end}}.</p>
+{{range .Suggest}}<form method="post" action="/reservations/import" style="display:inline"><input type="hidden" name="scope" value="{{.}}"><input type="hidden" name="iface" value="{{$.Iface}}"><input type="hidden" name="read" value="{{$.Read}}"><input type="hidden" name="rows" value="{{$.RowsJSON}}"><button type="submit">Check against {{.}}</button></form> {{end}}</div>{{end}}
+<p>{{with .Read}}Read as {{.}}. {{end}}{{len .Rows}} line(s): <span class="ok">{{.Ready}} ready</span>{{if .Notes}}, <span class="warn" title="ready, but see the note of the row">{{.Notes}} with a note</span>{{end}}{{if .Replace}}, <span class="warn" title="the MAC address is reserved already; tick the row to replace the reservation">{{.Replace}} already reserved</span>{{end}}{{if .Same}}, {{.Same}} unchanged{{end}}{{if .Refused}}, <span class="crit" title="refused rows are never imported; the note says why">{{.Refused}} refused</span>{{end}}.</p>
 <form method="post" action="{{if .Shelf}}/reservations/import/stage{{else}}/scopes/{{.Scope}}/import/stage{{end}}">
 <input type="hidden" name="scope" value="{{.Scope}}">{{if .Shelf}}<input type="hidden" name="shelf" value="1">{{end}}<input type="hidden" name="iface" value="{{.Iface}}"><input type="hidden" name="rows" value="{{.RowsJSON}}">
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4" cellspacing="0">
@@ -728,20 +781,20 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 				http.Error(w, "bad rows", http.StatusBadRequest)
 				return
 			}
-			groups = []resImportGroup{{Name: r.FormValue("iface"), Rows: rows}}
+			groups = []resImportGroup{{Name: r.FormValue("iface"), Format: r.FormValue("read"), Rows: rows}}
 		} else {
 			data, err := resImportInput(r)
 			if err != nil {
 				resImportFormError(w, ref, page, err.Error())
 				return
 			}
-			if groups, err = resParseImport(data); err != nil {
+			if groups, err = resParseImportAs(data, r.FormValue("format")); err != nil {
 				resImportFormError(w, ref, page, err.Error())
 				return
 			}
 		}
 		if len(groups) > 1 {
-			pick := resImportPickData{Scope: page, Target: target, Shelf: shelf}
+			pick := resImportPickData{Scope: page, Target: target, Shelf: shelf, Read: groups[0].Format}
 			for _, g := range groups {
 				js, _ := json.Marshal(g.Rows)
 				pick.Groups = append(pick.Groups, resImportPickGroup{Name: g.Name, Count: len(g.Rows), RowsJSON: string(js)})
@@ -756,7 +809,7 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 		}
 		js, _ := json.Marshal(g.Rows)
 		checked := resCheckImportTo(c, target, g.Rows, shelf)
-		pv := resImportPreviewData{Scope: target, Iface: g.Name, RowsJSON: string(js), Rows: checked, Shelf: shelf}
+		pv := resImportPreviewData{Scope: target, Iface: g.Name, Read: g.Format, RowsJSON: string(js), Rows: checked, Shelf: shelf}
 		if pfx, err := netip.ParsePrefix(c.Scopes[target].VIP); err == nil && !shelf {
 			pv.Net = pfx.Masked().String()
 		}

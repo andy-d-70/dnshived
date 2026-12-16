@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-18) unstable; urgency=medium
+
+  * Development build: the reservation import reads dnsmasq, ISC dhcpd, Kea, OPNsense, Windows DHCP and MikroTik.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 07:16:00 +0100
+
 dnshived (0.9.8.13~dev-17) unstable; urgency=medium
 
   * Development build: the installer offers to restart the daemon after switching the DNS store on.
