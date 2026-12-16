@@ -117,7 +117,7 @@ type vlanPick struct {
 var vlanDomainRe = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?$`)
 
 // Options that have a field of their own or belong to the exchange itself.
-var vlanOptionsNotListed = map[uint8]bool{1: true, 3: true, 6: true, 15: true, 26: true, 28: true, 42: true, 50: true,
+var vlanOptionsNotListed = map[uint8]bool{1: true, 3: true, 6: true, 15: true, 26: true, 42: true, 50: true,
 	51: true, 52: true, 53: true, 54: true, 55: true, 56: true, 57: true, 58: true, 59: true, 61: true, 82: true, 255: true}
 
 func optionAddrs(b []byte) string {
@@ -440,7 +440,12 @@ func vlanBuildScope(c config.Cluster, f vlanScopeForm) (config.ScopeConfig, []st
 			add("option %d cannot be taken over", e.Code)
 			continue
 		}
-		opts = append(opts, fmt.Sprintf("%d,%s", e.Code, vlanHex(raw)))
+		display, stored := vlanOptionValue(e.Code, raw)
+		if stored == "" {
+			add("%s (option %d): %q cannot be taken over exactly, untick it and set it by hand", e.Label(), e.Code, display)
+			continue
+		}
+		opts = append(opts, fmt.Sprintf("%d,%s", e.Code, stored))
 	}
 	d.DHCPOptionsText = strings.Join(opts, "\n")
 	if len(errs) > 0 {
@@ -573,7 +578,9 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <tr><td>Gateway</td><td>{{or .Gateway "not sent"}}</td></tr><tr><td>DNS</td><td>{{or .DNS "not sent"}}</td></tr>
 <tr><td>Domain</td><td>{{or .Domain "not sent"}}</td></tr><tr><td>Search domains</td><td>{{or .Search "not sent"}}</td></tr>
 <tr><td>NTP servers</td><td>{{or .NTP "not sent"}}</td></tr><tr><td>MTU</td><td>{{or .MTU "not sent"}}</td></tr>
-<tr><td>Lease time</td><td>{{or .Lease "not sent"}}</td></tr></table>
+<tr><td>Lease time</td><td>{{or .Lease "not sent"}}</td></tr>
+{{range .OtherOptions}}<tr><td>{{.Label}}</td><td style="overflow-wrap:anywhere">{{.Value}}</td></tr>
+{{end}}</table>
 {{if not $.Scope}}<form method="post" action="/probes/vlans/scope"><input type="hidden" name="action" value="pick"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="offer" value="{{.OfferJSON}}">
 <p class="form-actions"><button type="submit" class="btn-primary">Create a scope from this…</button></p></form>{{end}}
 </section>{{end}}</div>
@@ -595,7 +602,7 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <tr><td>Lease time</td><td><input type="text" name="lease" value="{{.Lease}}" style="width:100%"></td><td class="dim">offer, option 51</td><td><input type="checkbox" name="take_lease"{{if .TakeLease}} checked{{end}} aria-label="Take the lease time"></td></tr>
 <tr><td>NTP servers</td><td><input type="text" name="ntp" value="{{.NTP}}" style="width:100%"></td><td class="dim">offer, option 42</td><td><input type="checkbox" name="take_ntp"{{if .TakeNTP}} checked{{end}} aria-label="Take the NTP servers"></td></tr>
 <tr><td>MTU</td><td><input type="text" name="mtu" value="{{.MTU}}" style="width:100%"></td><td class="dim">offer, option 26</td><td><input type="checkbox" name="take_mtu"{{if .TakeMTU}} checked{{end}} aria-label="Take the MTU"></td></tr>
-{{range .Extra}}<tr><td>Option {{.Code}}</td><td class="mono" title="{{.Hex}}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Hex}}<input type="hidden" name="extra" value="{{.Value}}"></td><td class="dim">offer, not interpreted</td><td><input type="checkbox" name="take_extra" value="{{.Value}}"{{if .Taken}} checked{{end}} aria-label="Take option {{.Code}}"></td></tr>
+{{range .Extra}}<tr><td>{{.Label}}</td><td class="mono" title="{{.Display}}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Display}}<input type="hidden" name="extra" value="{{.Value}}"></td>{{if .Takeable}}<td class="dim">offer, option {{.Code}}</td><td><input type="checkbox" name="take_extra" value="{{.Value}}"{{if .Taken}} checked{{end}} aria-label="Take option {{.Code}}"></td>{{else}}<td class="warn" title="There is no way to store this value so that clients get exactly the bytes that were offered. Set the option by hand on the scope if you need it.">option {{.Code}}, set by hand</td><td><input type="checkbox" disabled aria-label="Option {{.Code}} cannot be taken over"></td>{{end}}</tr>
 {{end}}
 <tr><td>Virtual address (VIP)</td><td><input type="text" name="vip" value="{{.VIP}}" required style="width:100%"></td><td class="warn">checked before staging</td><td></td></tr>
 <tr><td>Core addresses</td><td class="mono">{{if .CoreAddrs}}{{.CoreAddrs}}{{else}}<span class="dim">given when the change is committed</span>{{end}}</td><td class="warn" title="From the address suffixes in the scope defaults.">checked before staging</td><td></td></tr>

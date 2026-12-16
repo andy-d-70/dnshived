@@ -204,6 +204,19 @@ func (out *parsedOpt) value(head, rest string, hasValue bool, env optEnv, encapO
 	return nil
 }
 
+// DHCPOptionBytes gives the code and bytes a plain dhcp-option value ("66,pxe.example.lan") is served as. A value that
+// depends on the server's own address comes back with a documentation address in it.
+func DHCPOptionBytes(s string) (uint8, []byte, error) {
+	p, err := parseDnsmasqOption(s, optEnv{self: netip.AddrFrom4([4]byte{203, 0, 113, 254})})
+	switch {
+	case err != nil:
+		return 0, nil, err
+	case p.skip || p.suppress || p.sub || p.class != "" || p.known != "":
+		return 0, nil, fmt.Errorf("%w: %q is not a plain option value", errOpt, s)
+	}
+	return p.code, p.val, nil
+}
+
 func parseCode(s string) (uint8, error) {
 	n, err := strconv.ParseUint(s, 10, 8)
 	if err != nil || n == 0 || n == 255 {

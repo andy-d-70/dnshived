@@ -29,7 +29,7 @@ type vlanProbeResponse struct {
 var (
 	vlanProbeMu        sync.Mutex
 	vlanProbeSettle    = 300 * time.Millisecond
-	vlanProbeRequest55 = []byte{1, 3, 6, 15, 26, 28, 33, 42, 43, 44, 51, 66, 67, 119, 121, 150}
+	vlanProbeRequest55 = []byte{1, 3, 6, 15, 19, 26, 28, 33, 40, 41, 42, 43, 44, 46, 51, 66, 67, 119, 121, 150, 252}
 )
 
 type vlanProbeHelper interface {
