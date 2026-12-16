@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-32) unstable; urgency=medium
+
+  * Development build: a core that gives up a scope hands its permission back at once (the release request was refused by API authentication).
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 15:41:05 +0100
+
 dnshived (0.9.8.13~dev-31) unstable; urgency=medium
 
   * Development build: scope page rework, ping on the page, leases to the reservation shelf, option 3 in DHCP templates.

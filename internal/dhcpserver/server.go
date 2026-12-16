@@ -482,7 +482,7 @@ func (s *Server) markOutbox(ops []dnsstore.Op) pendingWrites {
 	return p
 }
 
-const maxOutboxPerRound = 500
+const MaxOutboxPerRound = 500
 
 // exchange applies one sync round: confirmed writes lose their markers, refused ones too and the held cluster
 // row takes their place, new cluster rows go into the engine and the local store, unless a local write of the
@@ -524,7 +524,7 @@ func (s *Server) exchange(in ExchangeIn) (ExchangeOut, error) {
 	}
 	out := ExchangeOut{Have: s.haveRev}
 	for _, op := range s.outbox {
-		if len(out.Outbox) >= maxOutboxPerRound {
+		if len(out.Outbox) >= MaxOutboxPerRound {
 			break
 		}
 		out.Outbox = append(out.Outbox, op)

@@ -586,6 +586,7 @@ type Agent struct {
 	relayGate       relayGateway
 	relayAuthorized map[string]bool
 	closePending    map[string]bool // scopes whose relay close has not been confirmed yet
+	leasesSettled   func(context.Context) (uint64, bool)
 
 	// units is the per-tick unit-state snapshot (see unitCache).
 	units     *daemonstatus.Cache

@@ -5,6 +5,7 @@
 package arbiter
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -39,6 +40,7 @@ var clockHealthy = func() bool { return timehealth.IsHealthyStrict(5 * time.Seco
 type Manager struct {
 	mu           sync.Mutex
 	tokens       map[string]*Token // scope → active token
+	dropped      map[grantKey]time.Time
 	psk          []byte
 	nodeID       string
 	quorumFunc   func() bool
@@ -57,12 +59,20 @@ type Manager struct {
 
 	clockBad atomic.Bool
 	onDrop   func()
+	// leaseWait reports whether this core's relay holds the DHCP leases up to a revision; it may block until ctx ends.
+	leaseWait func(ctx context.Context, rev uint64) bool
+}
+
+type grantKey struct {
+	scope, owner string
+	incarnation  uint64
 }
 
 // New creates a Manager.
 func New(psk []byte, quorumFunc func() bool, dataDir string) *Manager {
 	return &Manager{
 		tokens:     loadTokens(dataDir),
+		dropped:    make(map[grantKey]time.Time),
 		psk:        psk,
 		quorumFunc: quorumFunc,
 		nonceCache: make(map[string]int64),
@@ -128,6 +138,11 @@ func (m *Manager) SetOnDrop(fn func()) {
 	m.onDrop = fn
 }
 
+// SetLeaseWait sets the check a release waits for. Call before AddRoutes.
+func (m *Manager) SetLeaseWait(fn func(ctx context.Context, rev uint64) bool) {
+	m.leaseWait = fn
+}
+
 // SetNodeID sets the arbiter's own node ID, signed into every token it issues or renews.
 func (m *Manager) SetNodeID(id string) {
 	m.nodeID = id
@@ -170,6 +185,11 @@ func (m *Manager) cleanupLoop() {
 				loglevel.Warnf("[ARBITER:EXPIRE] token expired: scope=%s owner=%s", scope, tok.Owner)
 			}
 		}
+		for key, until := range m.dropped {
+			if now.After(until) {
+				delete(m.dropped, key)
+			}
+		}
 		cutoff := now.Unix() - nonceMaxAge
 		for nonce, ts := range m.nonceCache {
 			if ts < cutoff {
@@ -183,7 +203,8 @@ func (m *Manager) cleanupLoop() {
 		if m.dirty && dir != "" {
 			snapshot = make(map[string]*Token, len(m.tokens))
 			for scope, tok := range m.tokens {
-				snapshot[scope] = tok
+				cp := *tok
+				snapshot[scope] = &cp
 			}
 			m.dirty = false
 		}
@@ -321,13 +342,14 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 	if !occupied || existing.Owner != tok.Owner || existing.Incarnation != tok.Incarnation {
 		m.dirty = true
 	}
+	granted := *tok
 	m.mu.Unlock()
 
 	loglevel.Infof("[ARBITER:GRANT] token granted: scope=%s owner=%s", req.Scope, req.NodeID)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"accepted": true,
-		"token":    tok,
+		"token":    granted,
 	})
 }
 
@@ -374,7 +396,9 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 
 	existing, ok := m.tokens[req.Token.Scope]
 	if !ok {
-		if req.Token.Expired() {
+		// Until a dropped grant would have expired, its tokens are still valid and must not bring it back.
+		until, wasDropped := m.dropped[grantKey{req.Token.Scope, req.Token.Owner, req.Token.Incarnation}]
+		if req.Token.Expired() || (wasDropped && !time.Now().After(until)) {
 			m.mu.Unlock()
 			http.Error(w, "token not found or mismatched", http.StatusNotFound)
 			return
@@ -395,14 +419,18 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 	existing.Nonce = randomHex(16)
 	existing.Arbiter = m.nodeID
 	existing.Signature = existing.Sign(m.psk)
+	renewed := *existing
 	m.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
 		"accepted": true,
-		"token":    existing,
+		"token":    renewed,
 	})
 }
+
+// leaseWaitMax stays below the sender's request timeout.
+const leaseWaitMax = 2 * time.Second
 
 // maxDropBytes bounds a release request (about 500 bytes per scope).
 const maxDropBytes = 8 << 20
@@ -414,19 +442,47 @@ func (m *Manager) handleDrop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Tokens []Token `json:"tokens"`
+		Tokens    []Token `json:"tokens"`
+		LeaseRev  *uint64 `json:"lease_rev"`
+		CheckOnly bool    `json:"check_only"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxDropBytes)).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
+	// Verified first: the route needs no API token, so the held signature is compared only with authentic ones.
+	tokens := req.Tokens[:0]
+	for _, t := range req.Tokens {
+		if !t.Expired() && t.Verify(m.psk) {
+			tokens = append(tokens, t)
+		}
+	}
+	if len(tokens) > 0 {
+		if req.LeaseRev == nil {
+			http.Error(w, "the holder did not wait for its leases", http.StatusConflict)
+			return
+		}
+		if m.leaseWait != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), leaseWaitMax)
+			ok := m.leaseWait(ctx, *req.LeaseRev)
+			cancel()
+			if !ok {
+				http.Error(w, "leases not here yet", http.StatusConflict)
+				return
+			}
+		}
+	}
+	if req.CheckOnly {
+		tokens = nil
+	}
 	released := 0
 	m.mu.Lock()
-	for _, t := range req.Tokens {
+	for _, t := range tokens {
 		held, ok := m.tokens[t.Scope]
-		if !ok || held.Owner != t.Owner || held.Signature != t.Signature || !t.Verify(m.psk) {
+		if !ok || held.Owner != t.Owner || held.Signature != t.Signature {
 			continue
 		}
+		m.dropped[grantKey{held.Scope, held.Owner, held.Incarnation}] = held.ExpiresAt
 		delete(m.tokens, t.Scope)
 		m.dirty = true
 		released++

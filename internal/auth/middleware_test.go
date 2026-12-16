@@ -307,3 +307,22 @@ func TestWrap_LeaseStoreReplicationExemptEvenWithAuthEnabled(t *testing.T) {
 		}
 	}
 }
+
+// Cores call these without an API token; the handlers check trusted_hosts and the cluster PSK themselves.
+func TestWrap_WitnessRoutesNeedNoBearerToken(t *testing.T) {
+	m := New([]config.APIToken{{Name: "admin", Token: "adm-tok", Role: "admin"}})
+	h := m.Wrap(http.HandlerFunc(handlerOK))
+	for path, want := range map[string]int{
+		"/api/v1/token/request": http.StatusOK,
+		"/api/v1/token/renew":   http.StatusOK,
+		"/api/v1/token/drop":    http.StatusOK,
+		"/api/v1/token/status":  http.StatusUnauthorized,
+		"/api/v1/token/release": http.StatusUnauthorized,
+	} {
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, path, nil))
+		if rr.Code != want {
+			t.Errorf("%s: status = %d, want %d", path, rr.Code, want)
+		}
+	}
+}

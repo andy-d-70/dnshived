@@ -784,6 +784,8 @@ func main() {
 		}, dataDir(cfg))
 		arbiterMgr.SetTrustedHosts(trustedHostsWithFallback)
 		arbiterMgr.SetNodeID(self.NodeID)
+		arbiterMgr.SetLeaseWait(leasesApplied)
+		ag.SetLeasesSettled(leasesSettled)
 		arbiterMgr.SetOnDrop(func() {
 			select {
 			case grantsDropped <- struct{}{}:

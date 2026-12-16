@@ -5,6 +5,7 @@ package arbiter
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -536,7 +538,7 @@ func TestDrop_RemovesOnlyTheGrantThatWasHeld(t *testing.T) {
 		return tok, string(out["accepted"]) == "true"
 	}
 	drop := func(tok Token) int {
-		body, _ := json.Marshal(map[string]any{"tokens": []Token{tok}})
+		body, _ := json.Marshal(map[string]any{"tokens": []Token{tok}, "lease_rev": 0})
 		code, _ := post("/api/v1/token/drop", body)
 		return code
 	}
@@ -571,6 +573,171 @@ func TestDrop_RemovesOnlyTheGrantThatWasHeld(t *testing.T) {
 	if dropped != 1 {
 		t.Fatalf("onDrop ran %d times, want 1", dropped)
 	}
+}
+
+func TestDrop_RenewDoesNotBringADroppedGrantBack(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.ResumeGrants()
+	mux := http.NewServeMux()
+	m.AddRoutes(mux)
+
+	n := 0
+	post := func(path string, body any) (int, Token) {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw)))
+		var out struct {
+			Accepted bool  `json:"accepted"`
+			Token    Token `json:"token"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if !out.Accepted {
+			return w.Code, Token{}
+		}
+		return w.Code, out.Token
+	}
+	grant := func(node string) Token {
+		t.Helper()
+		n++
+		ts, nonce := time.Now().Unix(), fmt.Sprintf("g%d", n)
+		_, tok := post("/api/v1/token/request", map[string]any{"scope": "rw-100", "node_id": node, "incarnation": 1,
+			"timestamp": ts, "nonce": nonce, "hmac": signRequest(psk, "rw-100", node, 1, ts, nonce)})
+		return tok
+	}
+	renew := func(tok Token) (int, Token) {
+		t.Helper()
+		n++
+		return post("/api/v1/token/renew", map[string]any{"token": tok, "nonce": fmt.Sprintf("r%d", n), "timestamp": time.Now().Unix()})
+	}
+	drop := func(tok Token) {
+		t.Helper()
+		if code, _ := post("/api/v1/token/drop", map[string]any{"tokens": []Token{tok}, "lease_rev": 0}); code != http.StatusOK {
+			t.Fatalf("drop: status %d", code)
+		}
+	}
+
+	older := grant("core-1")
+	held := grant("core-1")
+	drop(held)
+	for name, tok := range map[string]Token{"the dropped token": held, "an older token of the dropped grant": older} {
+		if code, _ := renew(tok); code != http.StatusNotFound {
+			t.Fatalf("renew with %s: status %d, want 404", name, code)
+		}
+	}
+	if m.GrantedScopes()["rw-100"] {
+		t.Fatal("a late renewal brought the dropped grant back")
+	}
+
+	other := Token{Scope: "rw-200", Owner: "core-1", Incarnation: 1, ExpiresAt: time.Now().Add(tokenTTL), Nonce: "x"}
+	other.Signature = other.Sign(psk)
+	if code, tok := renew(other); code != http.StatusOK || tok.Scope != "rw-200" {
+		t.Fatalf("reheal of a scope that was never dropped: status %d", code)
+	}
+
+	again := grant("core-1")
+	if again.Scope == "" {
+		t.Fatal("the former holder cannot be granted the scope again")
+	}
+	if code, _ := renew(again); code != http.StatusOK {
+		t.Fatalf("renew of the new grant: status %d", code)
+	}
+}
+
+func TestDrop_WaitsForTheLeases(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	caughtUp := false
+	var asked []uint64
+	m.SetLeaseWait(func(_ context.Context, rev uint64) bool {
+		asked = append(asked, rev)
+		return caughtUp
+	})
+	mux := http.NewServeMux()
+	m.AddRoutes(mux)
+
+	tok := &Token{Scope: "rw-100", Owner: "core-1", Incarnation: 1, ExpiresAt: time.Now().Add(tokenTTL), Nonce: "n"}
+	tok.Signature = tok.Sign(psk)
+	m.tokens["rw-100"] = tok
+	drop := func(body map[string]any) int {
+		t.Helper()
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/token/drop", bytes.NewReader(raw)))
+		return w.Code
+	}
+	held := []Token{*tok}
+	forged := *tok
+	forged.Signature = "00"
+	expired := *tok
+	expired.ExpiresAt = time.Now().Add(-time.Second)
+	expired.Signature = expired.Sign(psk)
+
+	steps := []struct {
+		name     string
+		caughtUp bool
+		body     map[string]any
+		code     int
+		held     bool
+		asks     int
+	}{
+		{"a holder that says nothing about leases", true, map[string]any{"tokens": held}, http.StatusConflict, true, 0},
+		{"no valid token, no waiting", true, map[string]any{"tokens": []Token{forged}, "lease_rev": 7}, http.StatusOK, true, 0},
+		{"an expired token, no waiting", true, map[string]any{"tokens": []Token{expired}, "lease_rev": 7}, http.StatusOK, true, 0},
+		{"leases not here yet", false, map[string]any{"tokens": held, "lease_rev": 7}, http.StatusConflict, true, 1},
+		{"a check releases nothing", true, map[string]any{"tokens": held, "lease_rev": 7, "check_only": true}, http.StatusOK, true, 1},
+		{"leases are here", true, map[string]any{"tokens": held, "lease_rev": 7}, http.StatusOK, false, 1},
+	}
+	for _, s := range steps {
+		caughtUp, asked = s.caughtUp, nil
+		if code := drop(s.body); code != s.code {
+			t.Fatalf("%s: status %d, want %d", s.name, code, s.code)
+		}
+		if got := m.GrantedScopes()["rw-100"]; got != s.held {
+			t.Fatalf("%s: grant held = %v, want %v", s.name, got, s.held)
+		}
+		if len(asked) != s.asks || (s.asks > 0 && asked[0] != 7) {
+			t.Fatalf("%s: waited for %v", s.name, asked)
+		}
+	}
+}
+
+// Meaningful under -race: answers and the persisted copy must not share memory with the live grant.
+func TestManager_ConcurrentRequestAndRenew(t *testing.T) {
+	psk := []byte("test-psk")
+	m := New(psk, func() bool { return true }, t.TempDir())
+	m.ResumeGrants()
+	tok := Token{Scope: "rw-100", Owner: "core-1", Incarnation: 1, ExpiresAt: time.Now().Add(tokenTTL), Nonce: "x"}
+	tok.Signature = tok.Sign(psk)
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 300 {
+				nonce := fmt.Sprint(g, "-", i)
+				var body []byte
+				handler := m.handleRenew
+				if g%2 == 0 {
+					body, _ = json.Marshal(map[string]any{"token": tok, "nonce": nonce, "timestamp": time.Now().Unix()})
+				} else {
+					ts := time.Now().Unix()
+					body, _ = json.Marshal(map[string]any{"scope": "rw-100", "node_id": "core-1", "incarnation": 1,
+						"timestamp": ts, "nonce": nonce, "hmac": signRequest(psk, "rw-100", "core-1", 1, ts, nonce)})
+					handler = m.handleRequest
+				}
+				handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func TestDrop_UntrustedHostRefused(t *testing.T) {

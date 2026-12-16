@@ -60,6 +60,7 @@ type leaseRuntime struct {
 	addrOf func(role string) (string, bool)
 	kick   chan struct{}
 	gateMu sync.Mutex
+	rounds leaseRounds
 	relay  string
 	ag     *agent.Agent
 
@@ -300,7 +301,11 @@ func (l *leaseRuntime) syncLoop(ctx context.Context) {
 		v := l.store.View()
 		rows, head := leasesvc.Since(v, have, leaseRowsPerRound)
 		rows, head = committedOnly(rows, head, l.store.CommitIndex())
+		round := l.rounds.begin()
 		resp, err := l.callRelay(dhcpserver.ExchangeIn{Accepted: accepted, Conflicts: conflicts, Rows: rows, Head: head, After: have})
+		if err == nil {
+			l.rounds.finish(round, resp)
+		}
 		if err != nil || !resp.Active {
 			if err != nil && relayStarting(err) && (time.Since(start) < relayStartGrace || l.ag != nil && l.ag.RelayIdle()) {
 				loglevel.Debugf("[LEASESTORE] the relay's lease socket is not up yet: %v", err)
@@ -320,6 +325,7 @@ func (l *leaseRuntime) syncLoop(ctx context.Context) {
 				l.wait(ctx, leaseRetryRound)
 				continue
 			}
+			l.rounds.noteAcked(ans.Rev)
 			accepted, conflicts = ans.Accepted, ans.Conflicts
 			continue
 		}

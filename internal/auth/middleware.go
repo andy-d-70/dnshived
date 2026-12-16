@@ -28,6 +28,7 @@ var exemptPaths = map[string]bool{
 	"/api/v1/coord/config/relay": true,
 	"/api/v1/token/request":      true,
 	"/api/v1/token/renew":        true,
+	"/api/v1/token/drop":         true,
 	// A probe host's certificate fingerprint and TLS port: public by nature,
 	// and needed to pin the probe before any token may cross the wire.
 	"/api/v1/tls-info": true,

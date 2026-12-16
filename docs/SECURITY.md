@@ -99,6 +99,9 @@ tokens, because they carry their own authentication:
   Both accept timestamps up to 60 s apart; seen nonces are kept in
   memory, so for about two minutes after a start a request signed before
   it is refused.
+- `/api/v1/token/drop`: a core gives its own witness grants back. It has
+  to present the PSK-signed token of the grant exactly as it is held;
+  anything else releases nothing.
 - `/api/v1/leasesync`, `/fingerprint`, `/snapshot`: peer lease sync.
 
 Ping, the witness endpoints and lease sync also only accept callers
