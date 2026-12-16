@@ -54,11 +54,15 @@ func (d scopeDetailData) DynamicLeases() []leaseRow {
 	return slices.DeleteFunc(slices.Clone(d.Leases), func(l leaseRow) bool { return reserved[strings.ToLower(l.MAC)] || reserved[l.IP] })
 }
 
-const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with .ReservationRows}}
-<h2>Static reservations ({{len .}})</h2>
+const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}
+<details class="sc-sec" data-sec="reservations" id="reservations" open><summary>Static reservations ({{len .ReservationRows}})</summary>
 <div class="listbar">
-<a class="lbtn primary" href="/scopes/{{$scope}}/import" title="add reservations from pasted lines, a CSV file or a pfSense export">Import reservations&hellip;</a><a class="lbtn" href="/scopes/{{$scope}}/reservations/export" title="all reservations of this scope as CSV, in the layout the import reads">Export CSV</a>
-<input type="search" data-list-q="res-{{$scope}}" placeholder="Filter: name, IP, MAC…" aria-label="Filter reservations">
+<a class="lbtn primary" href="/shelf?dest={{$scope}}" title="pick reservations kept on the shelf and copy them into this scope">Add from shelf{{if .ShelfCount}} ({{.ShelfCount}}){{end}}</a>
+<details class="row-menu"><summary aria-haspopup="menu" title="import or export reservations">&#9776;</summary><div class="row-menu-list" role="menu">
+<a role="menuitem" href="/scopes/{{$scope}}/import" title="add reservations from pasted lines, a CSV file or a pfSense export">Import reservations&hellip;</a>
+{{if .ReservationRows}}<a role="menuitem" href="/scopes/{{$scope}}/reservations/export" title="all reservations of this scope as CSV, in the layout the import reads">Export CSV</a>{{end}}
+</div></details>
+{{with .ReservationRows}}<input type="search" data-list-q="res-{{$scope}}" placeholder="Filter: name, IP, MAC…" aria-label="Filter reservations">
 <span class="grow"></span>
 <form class="selform" data-sel="res-{{$scope}}" method="post" action="/scopes/{{$scope}}/reservations/bulk" hidden>
 <span class="sel-count"></span>
@@ -68,15 +72,15 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 <button class="lbtn" type="submit" name="action" value="export" data-keep>Export</button>
 <button class="lbtn sel-clear" type="button">Clear</button>
 </form>
-<a href="#" class="allsel" data-sel="res-{{$scope}}">select all shown</a>
+<a href="#" class="allsel" data-sel="res-{{$scope}}">select all shown</a>{{end}}
 </div>
-<div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
+{{with .ReservationRows}}<div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
 <colgroup><col class="sel-col"><col style="width:16%"><col style="width:12%"><col style="width:15%"><col style="width:18%"><col style="width:15%"><col style="width:8%"><col style="width:13%"><col style="width:3.5rem"></colgroup>
 <thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="res-{{$scope}}" aria-label="Select the shown reservations"></th><th data-col="name">Hostname</th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="cid">Client ID</th><th data-col="names">Extra names</th><th data-col="lease">Lease</th><th data-col="id">ID</th><th></th></tr></thead>
 <tbody data-list="res-{{$scope}}" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="reservations">
 {{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-lease="{{.Lease}}" data-id="{{.ID}}" data-descr="{{.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="res-{{$scope}}" value="{{.IP}}" aria-label="Select {{.IP}}"></td>
-<td title="{{.Hostname}}{{if .Description}} — {{.Description}}{{end}}">{{or .Hostname "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
+<td title="{{.Hostname}}{{if .Description}} — {{.Description}}{{end}}"><span class="ping-led"></span>{{or .Hostname "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
 <td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.IP}}">&#9776;</summary><div class="row-menu-list" role="menu">
 <form method="post" action="/scopes/{{$scope}}/reservations/change-mac" onsubmit="var m=prompt('New MAC address for {{.IP}} (the reservation keeps its identity, address and names; staged as a pending change):','');if(!m)return false;this.new_mac.value=m;return true"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="new_mac"><button type="submit" role="menuitem">Change MAC…</button></form>
 <form method="post" action="/scopes/{{$scope}}/reservations/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="ping"><button type="submit" role="menuitem">Ping</button></form>
@@ -84,9 +88,11 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 </div></details></td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-res-{{$scope}}">[]</script>
-{{else}}<h2>Static reservations (0)</h2><p class="listbar"><a class="lbtn primary" href="/scopes/{{$scope}}/import" title="add reservations from pasted lines, a CSV file or a pfSense export">Import reservations&hellip;</a></p><p class="dim">(no static reservations for this scope)</p>{{end}}
-{{$target := .TargetNode}}{{with .DynamicLeases}}
-<h2>Dynamic leases ({{len .}})</h2>
+{{else}}<p class="dim">(no static reservations for this scope)</p>{{end}}
+</details>
+{{$target := .TargetNode}}
+<details class="sc-sec" data-sec="leases" id="leases" open><summary>Dynamic leases ({{len .DynamicLeases}})</summary>
+{{with .DynamicLeases}}
 <div class="listbar">
 <input type="search" data-list-q="lease-{{$scope}}" placeholder="Filter: name, IP, MAC…" aria-label="Filter leases">
 <span class="grow"></span>
@@ -94,6 +100,7 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 <span class="sel-count"></span>
 <button class="lbtn" type="submit" name="action" value="ping" data-keep>Ping</button>
 <button class="lbtn" type="submit" name="action" value="make-static" data-confirm="Stage %d lease(s) as reservations?" title="one pending change; taken addresses and names are skipped and listed">Make static</button>
+<button class="lbtn" type="submit" name="action" value="shelf" data-confirm="Add %d lease(s) to the reservation shelf?" title="keeps address, MAC and name on the shelf for later; the leases are not touched">Add to shelf</button>
 <button class="lbtn caution" type="submit" name="action" value="release-check" data-keep title="pings first and asks">Release&hellip;</button>
 <button class="lbtn" type="submit" name="action" value="export" data-keep>Export</button>
 <button class="lbtn sel-clear" type="button">Clear</button>
@@ -106,9 +113,10 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}{{with
 <tbody data-list="lease-{{$scope}}" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="leases">
 {{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-exp="{{.Expiry}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="lease-{{$scope}}" value="{{.IP}}" aria-label="Select {{.IP}}"></td>
-<td title="{{.Hostname}}">{{or .HostnameDisplay "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td{{if .Static}} class="dim"{{end}}>{{.Expiry}}</td>
+<td title="{{.Hostname}}"><span class="ping-led"></span>{{or .HostnameDisplay "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td{{if .Static}} class="dim"{{end}}>{{.Expiry}}</td>
 <td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.IP}}">&#9776;</summary><div class="row-menu-list" role="menu">
 <form method="post" action="/scopes/{{$scope}}/leases/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="ping"><button type="submit" role="menuitem">Ping</button></form>
+<form method="post" action="/scopes/{{$scope}}/leases/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="shelf"><button type="submit" role="menuitem">Add to shelf</button></form>
 {{if not .Static}}<button type="button" role="menuitem" class="make-static" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-host="{{.Hostname}}">Make static…</button>
 <form method="post" action="/scopes/{{$scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to re-request an address.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem" class="danger">Release…</button></form>{{end}}
 </div></details></td></tr>
@@ -125,8 +133,60 @@ document.addEventListener('click',function(e){
  else if(e.target.closest('#static-dialog [data-close]'))d.close();
 });
 </script>
-{{else}}<h2>Dynamic leases (0)</h2><p class="dim">(no active leases on {{$target}})</p>{{end}}
-` + selectionHTML + clientListHTML + rowMenuScriptHTML + `{{end}}`
+{{else}}<p class="dim">(no active leases on {{$target}})</p>{{end}}
+</details>
+` + pingLEDHTML + selectionHTML + clientListHTML + rowMenuScriptHTML + `{{end}}`
+
+// pingLEDHTML keeps a ping on the page. Without script the forms post as before and show the result page.
+const pingLEDHTML = `<style>
+.ping-led{display:inline-block;width:.6rem;height:.6rem;border-radius:50%;margin-right:.45rem;vertical-align:baseline}
+.ping-led[data-ping=wait]{background:var(--muted,#888);animation:ping-wait 1s infinite alternate}
+.ping-led[data-ping=ok]{background:#22a047;box-shadow:0 0 5px #22a047}
+.ping-led[data-ping=no]{background:#d33a3a}
+.ping-led[data-ping=err]{background:transparent;box-shadow:inset 0 0 0 2px var(--muted,#888)}
+@keyframes ping-wait{to{opacity:.25}}
+</style>
+<script>
+(function(){
+if(window.dhPing)return;window.dhPing=1;
+function led(sel,ip,state,text){
+ document.querySelectorAll('input.rowsel[data-sel="'+sel+'"]').forEach(function(b){
+  if(b.value!==ip)return;
+  var l=b.closest('tr').querySelector('.ping-led');if(l){l.dataset.ping=state;l.title=text}
+ });
+}
+document.addEventListener('submit',function(e){
+ var f=e.target,url=f.getAttribute&&f.getAttribute('action');
+ if(!url||!/\/(leases|reservations)\/bulk$/.test(url))return;
+ var sel,ips,body=new URLSearchParams();
+ if(f.classList.contains('selform')){
+  if(!e.submitter||e.submitter.value!=='ping')return;
+  sel=f.dataset.sel;
+  try{ips=JSON.parse(sessionStorage.getItem('sel:'+sel)||'[]')}catch(x){return}
+ }else{
+  var a=f.querySelector('input[name="action"]'),n=f.querySelector('input[name="name"]'),tr=f.closest('tr'),b=tr&&tr.querySelector('input.rowsel');
+  if(!a||a.value!=='ping'||!n||!b)return;
+  sel=b.dataset.sel;ips=[n.value];
+  var m=f.closest('details');if(m)m.open=false;
+ }
+ if(!ips.length)return;
+ e.preventDefault();e.stopImmediatePropagation();
+ body.append('action','ping');
+ ips.forEach(function(ip){body.append('name',ip);led(sel,ip,'wait','pinging…')});
+ fetch(url,{method:'POST',body:body,headers:{Accept:'application/json'},credentials:'same-origin'}).then(function(r){
+  if(r.redirected||r.status===401)throw new Error('you are logged out, reload the page');
+  if(!r.ok||(r.headers.get('Content-Type')||'').indexOf('application/json')!==0)throw new Error(r.ok?'the entry is gone, reload the page':'status '+r.status);
+  return r.json();
+ }).then(function(res){
+  ips.forEach(function(ip){
+   if(res[ip]==='answers')led(sel,ip,'ok','answers ping');
+   else if(res[ip]==='no answer')led(sel,ip,'no','no ping reply (the device may block ICMP)');
+   else led(sel,ip,'err',res[ip]||'not pinged: the entry is gone, reload the page');
+  });
+ }).catch(function(x){ips.forEach(function(ip){led(sel,ip,'err','ping failed: '+x.message)})});
+},true);
+})();
+</script>`
 
 var scopeNoticeTmpl = template.Must(newTemplate("scope-notice").Parse(`<!doctype html>
 <title>dnshived-web — {{.Scope}}</title>
@@ -297,6 +357,18 @@ func pingRows(node NodeConfig, scope string, rows []noticeRow) error {
 	return nil
 }
 
+func wantsJSON(r *http.Request) bool { return r.Header.Get("Accept") == "application/json" }
+
+func writePingJSON(w http.ResponseWriter, rows []noticeRow) {
+	out := make(map[string]string, len(rows))
+	for _, row := range rows {
+		out[row.IP] = row.Result
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(out) // the client went away; nothing to report to
+}
+
 func handleLeasesBulk(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -321,6 +393,10 @@ func handleLeasesBulk(ref *configRef) http.HandlerFunc {
 			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: scope, Title: "Leases", Note: "None of the selected leases can take this action: they are gone, or never expire."}, "leases")
 			return
 		}
+		if action == "shelf" {
+			leasesToShelf(w, r, cfg, scope, leases)
+			return
+		}
 		notice := scopeNotice{Scope: scope}
 		for _, l := range leases {
 			notice.Rows = append(notice.Rows, noticeRow{IP: l.IP, Hostname: l.Hostname, MAC: l.MAC})
@@ -336,6 +412,10 @@ func handleLeasesBulk(ref *configRef) http.HandlerFunc {
 		case "ping", "release-check":
 			if err := pingRows(node, scope, notice.Rows); err != nil {
 				http.Error(w, "ping: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			if action == "ping" && wantsJSON(r) {
+				writePingJSON(w, notice.Rows)
 				return
 			}
 			notice.Title = "Ping: " + scope
@@ -454,6 +534,10 @@ func handleReservationsBulk(ref *configRef) http.HandlerFunc {
 			}
 			if err := pingRows(*target, scope, notice.Rows); err != nil {
 				http.Error(w, "ping: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			if wantsJSON(r) {
+				writePingJSON(w, notice.Rows)
 				return
 			}
 			renderTemplate(w, scopeNoticeTmpl, notice, "reservations")

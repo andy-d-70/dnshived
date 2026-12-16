@@ -724,7 +724,7 @@ func renderScopeDetail(w http.ResponseWriter, r *http.Request, data scopeDetailD
 
 var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSectionsHTML + `<!doctype html>
 <title>dnshived-web — scope {{.Scope}}</title>
-` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
+` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + scopeViewStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
 <h1 class="scope-title">Scope: {{.Scope}}</h1>
 ` + pendingBannerHTML + `
 <p><a href="{{.BackHref}}">&larr; {{.BackText}}</a></p>
@@ -734,20 +734,26 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 <p class="crit">Cannot fetch authority: {{.FetchError}}</p>
 {{else}}
 <p><strong class="{{.ServingClass}}">{{.ServingText}}</strong> — queried from <strong>{{.TargetNode}}</strong> (every "this node" below refers to it)</p>
-<h2>Configuration{{if .Pending}} <span class="warn">(pending — not yet committed)</span>{{end}}</h2>
+{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
+<section class="card scope-card">
+<div class="sc-head"><h2>Configuration{{if .Pending}} <span class="warn">(pending — not yet committed)</span>{{end}}</h2>
+{{if .ConfigOK}}<details class="row-menu"><summary aria-haspopup="menu" title="actions for this scope">&#9776;</summary><div class="row-menu-list" role="menu">
+<form method="post" action="/scopes/{{.Scope}}/toggle-disabled" onsubmit="return confirm('This will stage a pending change on every configured node ({{if .EditScope.DNSMasqDisabled}}enable{{else}}disable{{end}} scope {{.Scope}}) — nothing is applied until you commit from Pending changes. {{if not .EditScope.DNSMasqDisabled}}DHCP, DNS and probing stop for this scope; the VIP and VRRP are released; the VLAN interface and node addresses stay up.{{end}} Continue?')"><button type="submit" role="menuitem" class="{{if .EditScope.DNSMasqDisabled}}btn-success{{else}}btn-warn{{end}}">{{if .EditScope.DNSMasqDisabled}}Enable this scope{{else}}Disable this scope (DHCP + DNS + probing off, VIP released){{end}}</button></form>
+{{if .EditScope.PreferredWorker}}<form method="post" action="/scopes/{{.Scope}}/rebalance" onsubmit="return confirm('Approve a rebalance to the preferred core ({{.EditScope.PreferredWorker}}) for scope {{.Scope}}? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and even then only once {{.EditScope.PreferredWorker}} is confirmed alive and stable. Continue?')"><button type="submit" role="menuitem" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now">Rebalance to preferred ({{.EditScope.PreferredWorker}}) now</button></form>{{end}}
+<form method="post" action="/scopes/{{.Scope}}/delete" onsubmit="return confirm('Really delete scope {{.Scope}}? This stages its removal as a pending change on every configured node — nothing is torn down until you commit from Pending changes, and the interface/dnsmasq unit only actually stop on the next daemon restart. Continue?')"><button type="submit" role="menuitem" class="btn-danger">Delete this scope</button></form>
+</div></details>{{end}}
+</div>
 {{if .ConfigOK}}
-<table border="1" cellpadding="4" cellspacing="0">
-<tr><th>VIP</th><td>{{.VIP}}</td></tr>
-<tr><th>Gateway</th><td>{{.Gateway}}</td></tr>
-<tr><th>DHCP pool</th><td>{{.DHCPStart}} &ndash; {{.DHCPEnd}}</td></tr>
-<tr><th>Pool usage</th><td>{{.PoolUsed}} / {{.PoolSize}} ({{.PoolUsagePct}}%)</td></tr>
-{{if .EditScope.DNSMasqDisabled}}<tr><th>Status</th><td class="warn">DISABLED — DHCP and DNS stopped for this scope (not relayed on any node), probing off; the VIP and VRRP are released (clients cannot reach the gateway VIP); the VLAN interface and node addresses stay up</td></tr>{{end}}
-</table>
+{{if .EditScope.DNSMasqDisabled}}<p class="warn">DISABLED — DHCP and DNS stopped for this scope (not relayed on any node), probing off; the VIP and VRRP are released (clients cannot reach the gateway VIP); the VLAN interface and node addresses stay up</p>{{end}}
+<div class="sc-usage"><span>Leases</span><div class="sc-bar {{.PoolBarClass}}"><i style="width:{{.PoolUsagePct}}%"></i></div><span class="sc-num">{{.PoolUsed}} / {{.PoolSize}} ({{.PoolUsagePct}}%) &middot; {{len .EditScope.Reservations}} reserved</span></div>
+<dl class="sc-facts">{{range .Facts}}<div{{if .Wide}} class="wide"{{end}}><dt>{{.Label}}</dt><dd title="{{.Value}}">{{.Value}}{{with .Warn}} <span class="warn">{{.}}</span>{{end}}</dd></div>{{end}}</dl>
 {{else}}
 <p class="crit">Cannot fetch scope config{{if .ConfigError}}: {{.ConfigError}}{{end}}</p>
 {{end}}
+</section>
+<p class="sc-all"><a href="#" data-sec-all="1">expand all</a> &middot; <a href="#" data-sec-all="0">collapse all</a></p>
 {{if .ConfigOK}}
-<h3>Edit</h3>
+<details class="sc-sec" data-sec="edit" id="edit"><summary>Edit</summary>
 <form id="scope-edit-form" method="post" action="/scopes/{{.Scope}}/config" onsubmit="return confirm('This will stage this scope\'s settings as a pending change on every configured node — nothing is applied until you commit from Pending changes. Continue?')">
 <table border="1" cellpadding="4" cellspacing="0">
 <tr><td>name<br><small class="dim">renaming tears down and rebuilds this scope's own interface on commit (same cost as any other scope add/remove) — the VIP/DHCP pool themselves are untouched</small></td><td><input name="new_name" value="{{.Scope}}"></td></tr>
@@ -807,19 +813,10 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 </table>
 <p><input type="submit" value="Stage as pending change"></p>
 </form>
-<form method="post" action="/scopes/{{.Scope}}/toggle-disabled" style="display:inline" onsubmit="return confirm('This will stage a pending change on every configured node ({{if .EditScope.DNSMasqDisabled}}enable{{else}}disable{{end}} scope {{.Scope}}) — nothing is applied until you commit from Pending changes. {{if not .EditScope.DNSMasqDisabled}}DHCP, DNS and probing stop for this scope; the VIP and VRRP are released; the VLAN interface and node addresses stay up.{{end}} Continue?')">
-<button type="submit" class="{{if .EditScope.DNSMasqDisabled}}btn-success{{else}}btn-warn{{end}}">{{if .EditScope.DNSMasqDisabled}}Enable this scope{{else}}Disable this scope (DHCP + DNS + probing off, VIP released){{end}}</button>
-</form>
 <form method="post" action="/scopes/{{.Scope}}/move" style="display:inline" onsubmit="return confirm('Stage a move of scope {{.Scope}} to the parent and VLAN chosen here? The VIP, node IPs and DHCP pool stay the same. On commit every node rebuilds its VLAN sub-interface, so this scope is interrupted briefly.')">
 <select name="parent" class="js-combo" title="the trunk interface the scope's VLAN sub-interface is created on">{{$curp := .EditScope.Parent}}{{range .PlatformWorkers}}{{$t := index $.Trunks .}}<option value="{{.}}" title="{{$t.Title}}" {{if eq . $curp}}selected{{end}}>{{.}}{{$t.Suffix}}</option>{{end}}</select>
 <input type="number" name="vlan_id" min="0" max="4094" value="{{.EditScope.VLANID}}" required title="VLAN ID on the chosen parent (0 = untagged)">
 <button type="submit">Move scope to this parent and VLAN</button>
-</form>
-{{if .EditScope.PreferredWorker}}<form method="post" action="/scopes/{{.Scope}}/rebalance" style="display:inline" onsubmit="return confirm('Approve a rebalance to the preferred core ({{.EditScope.PreferredWorker}}) for scope {{.Scope}}? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and even then only once {{.EditScope.PreferredWorker}} is confirmed alive and stable. Continue?')" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now">
-<button type="submit">Rebalance to preferred ({{.EditScope.PreferredWorker}}) now</button>
-</form>{{else}}<button type="button" disabled title="no preferred worker set for this scope">Rebalance to preferred core</button>{{end}}
-<form method="post" action="/scopes/{{.Scope}}/delete" style="display:inline" onsubmit="return confirm('Really delete scope {{.Scope}}? This stages its removal as a pending change on every configured node — nothing is torn down until you commit from Pending changes, and the interface/dnsmasq unit only actually stop on the next daemon restart. Continue?')">
-<button type="submit" class="btn-danger">Delete this scope</button>
 </form>
 {{if not .OwnServers}}<p class="dim">dnsmasq process on {{.TargetNode}}: running as <strong class="{{if eq .DnsmasqRunningAs "root"}}warn{{end}}">{{.DnsmasqRunningAs}}</strong>{{if .DnsmasqPID}}, PID {{.DnsmasqPID}}{{end}} —
 <a href="/daemons/{{.TargetNode}}/{{.DnsmasqRestartUnit}}/restart/confirm">Restart dnsmasq for this scope</a>
@@ -829,8 +826,10 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 <pre style="margin:.5rem 0;padding:.5rem;background:var(--panel);border:1px solid var(--border);overflow-x:auto">{{.RenderedConfig}}</pre>
 </details>
 {{end}}
+</details>
 {{end}}
-<h2>Authority</h2>
+{{template "lease-sections" .}}
+<details class="sc-sec" data-sec="authority" id="authority"{{if .AuthorityProblem}} open data-problem{{end}}><summary>Authority <span class="{{.DecisionClass}}">{{.Check.Decision}}</span></summary>
 <table border="1" cellpadding="4" cellspacing="0">
 <tr><th>Check</th><th>Pass</th><th>Detail</th></tr>
 {{range .Check.Checks}}
@@ -847,9 +846,8 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 {{else}}
 <p>Reason: {{.Check.Reason}}</p>
 {{end}}
-{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
-{{template "lease-sections" .}}
-{{if not .OwnServers}}<h2>dnsmasq log (last {{len .DnsmasqLog}} line(s) from {{.TargetNode}})</h2>
+</details>
+{{if not .OwnServers}}<details class="sc-sec" data-sec="dnsmasq-log" id="dnsmasq-log"><summary>dnsmasq log (last {{len .DnsmasqLog}} line(s) from {{.TargetNode}})</summary>
 {{if .DnsmasqLog}}
 <pre>{{range .DnsmasqLog}}{{.}}
 {{end}}</pre>
@@ -859,9 +857,10 @@ the shared central dnsmasq instance since the "relay everywhere"
 cutover, which has no per-scope log file of its own; see {{.TargetNode}}'s
 own Daemons page for the shared instance's real activity)</p>
 {{end}}
+</details>
 {{end}}
 {{end}}
-` + scopeColorPickerScriptHTML))
+` + scopeSectionsHTML + scopeColorPickerScriptHTML))
 
 func renderScopePreview(scopeName string, sc config.ScopeConfig, defaultDHCPOptions []string) string {
 	cluster := config.Cluster{
@@ -896,6 +895,8 @@ type scopeDetailData struct {
 	// on.
 	TargetNode         string
 	OwnServers         bool
+	DefaultDHCPOptions []string
+	ShelfCount         int
 	DnsmasqLog         []string
 	DnsmasqPID         int
 	DnsmasqRunningAs   string
@@ -1089,6 +1090,8 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 		} else {
 			data.ConfigOK = true
 			data.OwnServers = c.OwnServers
+			data.DefaultDHCPOptions = c.DefaultDHCPOptions
+			data.ShelfCount = len(shelfAll(c))
 			data.VIP = sc.VIP
 			data.Gateway = sc.Gateway
 			data.DHCPStart, data.DHCPEnd = sc.DHCPRange[0], sc.DHCPRange[1]

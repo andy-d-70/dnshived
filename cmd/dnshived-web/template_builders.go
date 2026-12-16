@@ -52,6 +52,7 @@ type dhcpOption struct {
 }
 
 var dhcpOptionCatalog = []dhcpOption{
+	{3, "router", "Router (gateway)", "192.168.1.1", "The default gateway clients use. In a scope it replaces the scope's gateway field. A client that gets option 121 ignores it, so give 121 a default route too."},
 	{6, "dns-server", "DNS server", "8.8.8.8 (comma-separate for more than one)", "The resolvers clients use, in place of the cluster's own DNS. IPv4 addresses, several separated by commas, preferred first."},
 	{15, "domain-name", "Domain name", "example.lan", "The one domain clients append to short names. For several, use option 119."},
 	{19, "19", "IP forwarding", "0 or 1", "1 lets a client forward packets between its interfaces, 0 forbids it. Rarely needed."},

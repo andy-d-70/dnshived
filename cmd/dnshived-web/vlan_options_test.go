@@ -31,8 +31,8 @@ var vlanCatalogSamples = map[int][]byte{
 // Every option the option list offers: what a client gets from the new scope must be what the old server offered.
 func TestVLANOfferedOptionsAreServedUnchanged(t *testing.T) {
 	for _, o := range dhcpOptionCatalog {
-		if o.Code == 6 || o.Code == 119 {
-			continue // DNS is a scope field; 119 is re-encoded without compression and tested below
+		if o.Code == 3 || o.Code == 6 || o.Code == 119 {
+			continue // gateway and DNS are scope fields; 119 is re-encoded without compression and tested below
 		}
 		if _, ok := vlanCatalogSamples[o.Code]; !ok {
 			t.Errorf("option %d is in the option list and has no round-trip sample", o.Code)

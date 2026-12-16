@@ -549,9 +549,9 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.Step = 3
 		case "add_dhcp_template":
 			name := strings.TrimSpace(r.PostForm.Get("new_template_name"))
-			if name != "" && data.DHCPOptionsText != "" {
-				if err := validateTemplateBody(TemplateKindDHCP, data.DHCPOptionsText); err == nil {
-					store.SetGenericGateways(store.Upsert("", name, scopeColorPalette[0], TemplateKindDHCP, data.DHCPOptionsText), true)
+			if name != "" && withGatewayOption(data.DHCPOptionsText, data.Gateway) != "" {
+				if err := validateTemplateBody(TemplateKindDHCP, withGatewayOption(data.DHCPOptionsText, data.Gateway)); err == nil {
+					store.SetGenericGateways(store.Upsert("", name, scopeColorPalette[0], TemplateKindDHCP, withGatewayOption(data.DHCPOptionsText, data.Gateway)), true)
 					store.Save(cfg.TemplatesFile, templateAuthor(r))
 					data.DHCPTemplates = buildTemplateRows(store.ByKind(TemplateKindDHCP))
 				}

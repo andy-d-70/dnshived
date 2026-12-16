@@ -240,6 +240,7 @@ type shelfPageData struct {
 	Bulk    *bulkResult
 	Entries []shelfEntry
 	Scopes  []string
+	Dest    string
 }
 
 var shelfTabs = `<div class="tabs" role="tablist"><a class="tab-link" href="/scopes" aria-selected="false">Scopes</a><a class="tab-link" href="/scopes/options" aria-selected="false">Defaults for new scopes</a><a class="tab-link" href="/shelf" aria-selected="true">Reservation shelf</a></div>`
@@ -253,12 +254,13 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <section class="card pend-card">
 <p class="dim">Reservations kept for later. Nothing serves them. The shelf belongs to the whole cluster, not to a scope. Shelve reservations from a scope's list or import them straight onto it; copy them to any scope: when the address does not fit the network of that scope, the same host part is offered, or you pick a free address.</p>
 {{if .Entries}}
+{{with .Dest}}<p>Tick the reservations to add to <b>{{.}}</b>, then choose <b>Copy to the ticked scopes</b>. {{.}} is ticked already.</p>{{end}}
 <div class="listbar">
 <input type="search" data-list-q="shelf" placeholder="Filter: name, IP, MAC…" aria-label="Filter the shelf">
 <span class="grow"></span>
 <form class="selform" data-sel="shelf" method="post" action="/shelf/action" hidden>
 <span class="sel-count"></span>
-<details class="destpick"><summary class="lbtn">Scopes…</summary><div class="card" style="position:absolute;z-index:20;max-height:18rem;overflow:auto;padding:.5rem .7rem"><input type="search" placeholder="Filter scopes…" aria-label="Filter the scopes" oninput="var q=this.value.toLowerCase();this.parentNode.querySelectorAll('label').forEach(function(l){l.hidden=l.textContent.toLowerCase().indexOf(q)<0})">{{range .Scopes}}<label style="display:block"><input type="checkbox" name="dest" value="{{.}}"> {{.}}</label>{{end}}</div></details>
+<details class="destpick"><summary class="lbtn">Scopes…</summary><div class="card" style="position:absolute;z-index:20;max-height:18rem;overflow:auto;padding:.5rem .7rem"><input type="search" placeholder="Filter scopes…" aria-label="Filter the scopes" oninput="var q=this.value.toLowerCase();this.parentNode.querySelectorAll('label').forEach(function(l){l.hidden=l.textContent.toLowerCase().indexOf(q)<0})">{{range .Scopes}}<label style="display:block"><input type="checkbox" name="dest" value="{{.}}"{{if eq . $.Dest}} checked{{end}}> {{.}}</label>{{end}}</div></details>
 <button class="lbtn primary" type="submit" name="action" value="copy" data-keep>Copy to the ticked scopes…</button>
 <button class="lbtn caution" type="submit" name="action" value="delete" data-confirm="Delete %d shelved reservation(s) for good? A backup is taken first.">Delete&hellip;</button>
 <button class="lbtn sel-clear" type="button">Clear</button>
@@ -337,6 +339,11 @@ func handleShelfPage(ref *configRef) http.HandlerFunc {
 			return
 		}
 		data := shelfPageData{Entries: shelfEntries(c), Scopes: resImportScopeNames(c)}
+		if dest := r.URL.Query().Get("dest"); c.Scopes != nil {
+			if _, ok := c.Scopes[dest]; ok {
+				data.Dest = dest
+			}
+		}
 		if id := r.URL.Query().Get("bulk"); id != "" {
 			user, _ := userFromContext(r)
 			if res, ok := bulkResults.get(id, user.Name); ok {

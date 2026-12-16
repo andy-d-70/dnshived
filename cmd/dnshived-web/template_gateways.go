@@ -184,3 +184,40 @@ func confirmLinkedGatewayChanges(w http.ResponseWriter, r *http.Request, store *
 	}, "collision-confirm")
 	return true
 }
+
+// routerOption is the value of the last option 3 line that applies to every client.
+func routerOption(lines []string) (string, bool) {
+	value, found := "", false
+	for _, line := range lines {
+		key, rest, _ := strings.Cut(strings.TrimSpace(line), ",")
+		key = strings.TrimSpace(key)
+		key = strings.TrimPrefix(strings.TrimPrefix(key, "dhcp-option-force="), "dhcp-option=")
+		if key == "3" || key == "option:router" {
+			value, found = strings.TrimSpace(rest), true
+		}
+	}
+	return value, found
+}
+
+func withGatewayOption(body, gateway string) string {
+	gateway = strings.TrimSpace(gateway)
+	lines := strings.Split(body, "\n")
+	if _, ok := routerOption(lines); ok || gateway == "" {
+		return body
+	}
+	for _, line := range lines {
+		f := strings.Split(line, ",")
+		if k := strings.TrimSpace(f[0]); k != "121" && k != "option:classless-static-route" {
+			continue
+		}
+		for _, v := range f[1:] {
+			if strings.TrimSpace(v) == "0.0.0.0/0" {
+				return body
+			}
+		}
+	}
+	if strings.TrimSpace(body) == "" {
+		return "option:router," + gateway
+	}
+	return "option:router," + gateway + "\n" + body
+}

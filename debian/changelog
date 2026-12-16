@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-31) unstable; urgency=medium
+
+  * Development build: scope page rework, ping on the page, leases to the reservation shelf, option 3 in DHCP templates.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 13:58:29 +0100
+
 dnshived (0.9.8.13~dev-30) unstable; urgency=medium
 
   * Development build: large offers in a VLAN probe, WPAD over DNS in the result, filters on VLANs seen.
