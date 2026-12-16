@@ -95,7 +95,7 @@ func TestVLANScopePagesRender(t *testing.T) {
 func TestVLANBuildScopeStagesDisabled(t *testing.T) {
 	f := vlanScopeForm{VLAN: 120, Name: "vlan120", Parent: "trunk1", Parents: []string{"trunk1"}, Network: "10.20.120.0/24",
 		VIP: "10.20.120.250", Start: "10.20.120.100", End: "10.20.120.200", TakeGateway: true, Gateway: "10.20.120.1",
-		TakeDomain: true, Domain: "av.example.lan", TakeLease: true, Lease: "24h", TakeNTP: true, NTP: "10.20.0.123",
+		TakeDomain: true, Domain: "av.example.lan", TakeSearch: true, Search: "example.lan, lab.example.lan", TakeLease: true, Lease: "24h", TakeNTP: true, NTP: "10.20.0.123",
 		Extra: []vlanExtraOption{{Code: 43, Hex: "01:04:0a", Taken: true}, {Code: 66, Hex: "61"}}}
 	sc, errs := vlanBuildScope(vlanTestCluster(), f)
 	if len(errs) > 0 {
@@ -104,7 +104,7 @@ func TestVLANBuildScopeStagesDisabled(t *testing.T) {
 	if !sc.DNSMasqDisabled || sc.VLANID != 120 || sc.VIP != "10.20.120.250/24" || sc.Gateway != "10.20.120.1" {
 		t.Fatalf("%+v", sc)
 	}
-	if want := []string{"15,av.example.lan", "42,10.20.0.123", "43,01:04:0a"}; !slices.Equal(sc.DHCPOptions, want) {
+	if want := []string{"15,av.example.lan", "119,example.lan,lab.example.lan", "42,10.20.0.123", "43,01:04:0a"}; !slices.Equal(sc.DHCPOptions, want) {
 		t.Fatalf("options %q", sc.DHCPOptions)
 	}
 }
@@ -160,5 +160,13 @@ func TestVLANsSeenEveryRowCanBeProbed(t *testing.T) {
 	renderTemplate(w, vlansSeenTmpl, vlansSeenData{Rows: []vlansSeenRow{{Host: "p", Probe: true}, {Host: "p", Probe: true, AddURL: "/scopes/wizard"}}}, "t")
 	if n := strings.Count(w.Body.String(), ">Probe DHCP<"); n != 2 {
 		t.Fatalf("%d buttons", n)
+	}
+}
+
+func TestVLANBuildScopeRefusesABadSearchDomain(t *testing.T) {
+	f := vlanScopeForm{VLAN: 120, Name: "vlan120", Parent: "trunk1", Parents: []string{"trunk1"}, Network: "10.20.120.0/24",
+		VIP: "10.20.120.250", Start: "10.20.120.100", End: "10.20.120.200", TakeSearch: true, Search: "example.lan, not_a_domain!"}
+	if _, errs := vlanBuildScope(vlanTestCluster(), f); !strings.Contains(strings.Join(errs, "\n"), "search domains") {
+		t.Fatalf("errors %q", errs)
 	}
 }

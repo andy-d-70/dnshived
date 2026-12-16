@@ -88,6 +88,8 @@ type vlanScopeForm struct {
 	Network, VIP, CoreAddrs string
 	Start, End              string
 	Gateway, DNS, Domain    string
+	Search                  string
+	TakeSearch              bool
 	Lease, NTP, MTU         string
 	TakeGateway, TakeDNS    bool
 	TakeDomain, TakeLease   bool
@@ -185,6 +187,9 @@ func vlanFormFromOffer(c config.Cluster, host, iface string, vlan int, o vlanOff
 	if d := strings.TrimRight(string(o.Options[15]), "\x00"); vlanDomainRe.MatchString(d) {
 		f.Domain, f.TakeDomain = d, true
 	}
+	if names, ok := decodeDomainSearch(o.Options[119]); ok {
+		f.Search, f.TakeSearch = strings.Join(names, ", "), true
+	}
 	if l := o.Options[51]; len(l) == 4 {
 		f.Lease = leaseFromSeconds(binary.BigEndian.Uint32(l))
 		f.TakeLease = f.Lease != ""
@@ -195,11 +200,62 @@ func vlanFormFromOffer(c config.Cluster, host, iface string, vlan int, o vlanOff
 		f.MTU = strconv.Itoa(int(binary.BigEndian.Uint16(m)))
 	}
 	for _, code := range slices.Sorted(maps.Keys(o.Options)) {
-		if v := o.Options[code]; !vlanOptionsNotListed[code] && code != 0 && len(v) > 0 && len(v) <= 255 {
+		if v := o.Options[code]; !vlanOptionsNotListed[code] && (code != 119 || f.Search == "") && code != 0 && len(v) > 0 && len(v) <= 255 {
 			f.Extra = append(f.Extra, vlanExtraOption{Code: int(code), Hex: vlanHex(v)})
 		}
 	}
 	return f
+}
+
+// decodeDomainSearch reads option 119 (RFC 3397): DNS names, compressed against the start of the option.
+func decodeDomainSearch(b []byte) ([]string, bool) {
+	var names []string
+	for pos := 0; pos < len(b); {
+		var labels []string
+		i, next, limit, size := pos, 0, pos, 0
+		for {
+			if i >= len(b) {
+				return nil, false
+			}
+			n := int(b[i])
+			if n == 0 {
+				if next == 0 {
+					next = i + 1
+				}
+				break
+			}
+			if n&0xc0 == 0xc0 {
+				if i+1 >= len(b) {
+					return nil, false
+				}
+				target := (n&0x3f)<<8 | int(b[i+1])
+				// Only ever further back, so a pointer cannot loop.
+				if target >= limit {
+					return nil, false
+				}
+				if next == 0 {
+					next = i + 2
+				}
+				i, limit = target, target
+				continue
+			}
+			if n > 63 || i+1+n > len(b) {
+				return nil, false
+			}
+			if size += n + 1; size > 254 {
+				return nil, false
+			}
+			labels = append(labels, string(b[i+1:i+1+n]))
+			i += 1 + n
+		}
+		name := strings.Join(labels, ".")
+		if !vlanDomainRe.MatchString(name) || len(names) == 32 {
+			return nil, false
+		}
+		names = append(names, name)
+		pos = next
+	}
+	return names, len(names) > 0
 }
 
 func vlanHex(b []byte) string {
@@ -233,7 +289,7 @@ func vlanFormFromPost(c config.Cluster, r *http.Request) vlanScopeForm {
 	vlan, _ := strconv.Atoi(v("vlan"))
 	f := vlanScopeForm{Host: v("host"), Interface: v("interface"), VLAN: vlan, Server: v("server"),
 		Name: v("name"), Parent: v("parent"), Network: v("network"), VIP: v("vip"), Start: v("start"), End: v("end"),
-		Gateway: v("gateway"), DNS: v("dns"), Domain: v("domain"), Lease: v("lease"), NTP: v("ntp"), MTU: v("mtu"),
+		Gateway: v("gateway"), DNS: v("dns"), Domain: v("domain"), Search: v("search"), TakeSearch: on("take_search"), Lease: v("lease"), NTP: v("ntp"), MTU: v("mtu"),
 		TakeGateway: on("take_gateway"), TakeDNS: on("take_dns"), TakeDomain: on("take_domain"),
 		TakeLease: on("take_lease"), TakeNTP: on("take_ntp"), TakeMTU: on("take_mtu")}
 	if c.Platform != nil {
@@ -338,6 +394,18 @@ func vlanBuildScope(c config.Cluster, f vlanScopeForm) (config.ScopeConfig, []st
 			add("domain: %q is not a domain name", f.Domain)
 		} else {
 			opts = append(opts, "15,"+f.Domain)
+		}
+	}
+	if f.TakeSearch {
+		names := strings.FieldsFunc(f.Search, func(r rune) bool { return r == ',' || r == ' ' })
+		bad := slices.IndexFunc(names, func(n string) bool { return !vlanDomainRe.MatchString(n) })
+		switch {
+		case len(names) == 0:
+			add("search domains: enter at least one or untick them")
+		case bad >= 0:
+			add("search domains: %q is not a domain name", names[bad])
+		default:
+			opts = append(opts, "119,"+strings.Join(names, ","))
 		}
 	}
 	if f.TakeLease {
@@ -503,7 +571,9 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <div class="card-grid" style="grid-template-rows:auto">{{range .Offers}}<section class="card"><h2 class="mono">{{.Server}}</h2>
 <table class="kv-table small"><tr><td>Offered</td><td>{{.Offered}}</td></tr><tr><td>Network</td><td>{{.Network}}</td></tr>
 <tr><td>Gateway</td><td>{{or .Gateway "not sent"}}</td></tr><tr><td>DNS</td><td>{{or .DNS "not sent"}}</td></tr>
-<tr><td>Domain</td><td>{{or .Domain "not sent"}}</td></tr><tr><td>Lease time</td><td>{{or .Lease "not sent"}}</td></tr></table>
+<tr><td>Domain</td><td>{{or .Domain "not sent"}}</td></tr><tr><td>Search domains</td><td>{{or .Search "not sent"}}</td></tr>
+<tr><td>NTP servers</td><td>{{or .NTP "not sent"}}</td></tr><tr><td>MTU</td><td>{{or .MTU "not sent"}}</td></tr>
+<tr><td>Lease time</td><td>{{or .Lease "not sent"}}</td></tr></table>
 {{if not $.Scope}}<form method="post" action="/probes/vlans/scope"><input type="hidden" name="action" value="pick"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="offer" value="{{.OfferJSON}}">
 <p class="form-actions"><button type="submit" class="btn-primary">Create a scope from this…</button></p></form>{{end}}
 </section>{{end}}</div>
@@ -521,6 +591,7 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <tr><td>Gateway</td><td><input type="text" name="gateway" value="{{.Gateway}}" style="width:100%"></td><td class="dim">offer, option 3</td><td><input type="checkbox" name="take_gateway"{{if .TakeGateway}} checked{{end}} aria-label="Take the gateway"></td></tr>
 <tr><td>DNS servers</td><td><input type="text" name="dns" value="{{.DNS}}" style="width:100%"></td><td class="dim">offer, option 6</td><td><input type="checkbox" name="take_dns"{{if .TakeDNS}} checked{{end}} aria-label="Take the DNS servers"></td></tr>
 <tr><td>Domain</td><td><input type="text" name="domain" value="{{.Domain}}" style="width:100%"></td><td class="dim">offer, option 15</td><td><input type="checkbox" name="take_domain"{{if .TakeDomain}} checked{{end}} aria-label="Take the domain"></td></tr>
+<tr><td>Search domains</td><td><input type="text" name="search" value="{{.Search}}" style="width:100%"></td><td class="dim">offer, option 119</td><td><input type="checkbox" name="take_search"{{if .TakeSearch}} checked{{end}} aria-label="Take the search domains"></td></tr>
 <tr><td>Lease time</td><td><input type="text" name="lease" value="{{.Lease}}" style="width:100%"></td><td class="dim">offer, option 51</td><td><input type="checkbox" name="take_lease"{{if .TakeLease}} checked{{end}} aria-label="Take the lease time"></td></tr>
 <tr><td>NTP servers</td><td><input type="text" name="ntp" value="{{.NTP}}" style="width:100%"></td><td class="dim">offer, option 42</td><td><input type="checkbox" name="take_ntp"{{if .TakeNTP}} checked{{end}} aria-label="Take the NTP servers"></td></tr>
 <tr><td>MTU</td><td><input type="text" name="mtu" value="{{.MTU}}" style="width:100%"></td><td class="dim">offer, option 26</td><td><input type="checkbox" name="take_mtu"{{if .TakeMTU}} checked{{end}} aria-label="Take the MTU"></td></tr>
