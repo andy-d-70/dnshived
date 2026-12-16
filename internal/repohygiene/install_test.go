@@ -485,3 +485,49 @@ func TestInstallOptionalSetupWritersAndChecks(t *testing.T) {
 		}
 	}
 }
+
+func TestInstallRestartsAfterSwitchingTheDNSStoreOn(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, store, restart, systemctl string
+		wantOK, wantRestart             bool
+		want                            string
+	}{
+		{"switched on, restart accepted", "0", "0", "return 0", true, true, "dnshived restarted."},
+		{"switched on, restart declined", "0", "1", "return 0", true, false, "Not restarted."},
+		{"store declined", "1", "0", "return 0", true, false, ""},
+		{"restart fails", "0", "0", "return 1", false, true, "NOT RUNNING: dnshived"},
+		{"daemon does not stay up", "0", "0", `[[ $1 == restart ]]`, false, true, "NOT RUNNING: dnshived"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			snippet := `source "$1"; DNS_STORE_FILE=$2/dns-store.enable; RESTART_SETTLE=0; interactive=1
+is_core() { return 0; }
+ask_syslog() { echo SYSLOG; }
+ask_snmp() { echo SNMP; }
+no_yes() { return ` + tt.store + `; }
+yes_no() { return ` + tt.restart + `; }
+systemctl() { echo "CALLED $*"; ` + tt.systemctl + `; }
+optional_setup`
+			b, err := exec.Command("bash", "-c", snippet, "bash", script, dir).CombinedOutput()
+			out := string(b)
+			if (err == nil) != tt.wantOK {
+				t.Fatalf("err %v\n%s", err, out)
+			}
+			if got := strings.Contains(out, "CALLED restart dnshived"); got != tt.wantRestart {
+				t.Fatalf("restart called: %v\n%s", got, out)
+			}
+			if !strings.Contains(out, tt.want) {
+				t.Fatalf("want %q in:\n%s", tt.want, out)
+			}
+			if i := strings.Index(out, "CALLED restart"); i >= 0 && i < strings.Index(out, "SNMP\n") {
+				t.Fatalf("the restart must come after the other questions:\n%s", out)
+			}
+		})
+	}
+}

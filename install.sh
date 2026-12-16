@@ -605,8 +605,22 @@ ask_dns_store() {
     echo "Switching it on only starts the store; your records move at a separate, guarded step."
     if no_yes "Switch the DNS store on for this core?"; then
         enable_dns_store
-        echo "Created $DNS_STORE_FILE; the daemon needs one restart to use it (systemctl restart dnshived)."
+        dns_store_switched=1
+        echo "Created $DNS_STORE_FILE."
     fi
+}
+
+restart_for_dns_store() {
+    echo
+    echo "The DNS store starts with a restart of dnshived. In a cluster, wait until it is stable before the next node."
+    if ! yes_no "Restart dnshived now?"; then
+        echo "Not restarted. When it suits you: systemctl restart dnshived"
+        return 0
+    fi
+    systemctl restart dnshived || die "NOT RUNNING: dnshived; see: journalctl -u dnshived"
+    sleep "${RESTART_SETTLE:-5}"
+    systemctl is-active --quiet dnshived || die "NOT RUNNING: dnshived; see: journalctl -u dnshived"
+    echo "dnshived restarted."
 }
 
 ask_syslog() {
@@ -668,9 +682,13 @@ ask_snmp() {
 optional_setup() {
     ((interactive)) || return 0
     step "Optional: DNS store, syslog, SNMP"
+    dns_store_switched=0
     ask_dns_store
     ask_syslog
     ask_snmp
+    if ((dns_store_switched)); then
+        restart_for_dns_store
+    fi
 }
 
 # --- run ---------------------------------------------------------------------
