@@ -850,13 +850,14 @@ never accepts a second server.</p>
     fetch('/probes/vlans?part=1').then(function(r){
       if (!r.ok || r.redirected) throw new Error(r.status);
       return r.text();
-    }).then(function(t){ box.innerHTML = t; }).catch(function(){
+    }).then(function(t){ box.innerHTML = t; window.dnshivedVLANs(); }).catch(function(){
       box.innerHTML = '<p class="warn">The list could not be loaded. <a href="/probes/vlans">Open as a page</a></p>';
     });
   });
   seen.observe(document.getElementById('tab-vlans'));
 })();
 </script>
+` + vlansSeenScript + `
 </section>
 
 <section class="tab-pane" id="tab-behavior" data-tab="Behavior" data-tab-order="5">

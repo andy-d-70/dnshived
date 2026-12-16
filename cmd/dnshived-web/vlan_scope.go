@@ -95,6 +95,7 @@ type vlanScopeForm struct {
 	TakeDomain, TakeLease   bool
 	TakeNTP, TakeMTU        bool
 	Extra                   []vlanExtraOption
+	WPADDNS                 string
 }
 
 type vlanScopePage struct {
@@ -436,6 +437,14 @@ func vlanBuildScope(c config.Cluster, f vlanScopeForm) (config.ScopeConfig, []st
 			continue
 		}
 		raw, err := hex.DecodeString(strings.ReplaceAll(e.Hex, ":", ""))
+		if err == nil && e.Code == 121 {
+			typed := d.Gateway
+			raw, d.Gateway = vlanRoutesWithGateway(raw, typed)
+			if typed != "" && d.Gateway != typed {
+				add("gateway: option 121 has its default route via %s, and clients use that instead of %s. Enter %s, or untick option 121.", d.Gateway, typed, d.Gateway)
+				continue
+			}
+		}
 		if err != nil || len(raw) == 0 || len(raw) > 255 || e.Code < 1 || e.Code > 254 || vlanOptionsNotListed[uint8(e.Code)] {
 			add("option %d cannot be taken over", e.Code)
 			continue
@@ -555,6 +564,7 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 					}
 					page.Offers = append(page.Offers, vlanPick{vlanScopeForm: vlanFormFromOffer(c, host.Addr, iface, vlan, o), Offered: o.Offered, OfferJSON: string(js)})
 				}
+				vlanCheckWPAD(r.Context(), page.Offers)
 			}
 		}
 		renderTemplate(w, vlanScopeTmpl, page, "vlan-scope")

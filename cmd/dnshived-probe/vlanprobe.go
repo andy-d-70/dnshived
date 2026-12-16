@@ -27,10 +27,38 @@ type vlanProbeResponse struct {
 }
 
 var (
-	vlanProbeMu        sync.Mutex
+	vlanProbeTurn      = make(chan struct{}, 1)
+	vlanProbeTurnWait  = 10 * time.Second
 	vlanProbeSettle    = 300 * time.Millisecond
 	vlanProbeRequest55 = []byte{1, 3, 6, 15, 19, 26, 28, 33, 40, 41, 42, 43, 44, 46, 51, 66, 67, 119, 121, 150, 252}
 )
+
+// probingVLANs are the VLAN interfaces a manual probe is using right now; the sweeps must not delete them.
+var (
+	probingVLANsMu sync.Mutex
+	probingVLANs   = map[string]bool{}
+)
+
+func markProbing(key string, on bool) {
+	probingVLANsMu.Lock()
+	defer probingVLANsMu.Unlock()
+	if on {
+		probingVLANs[key] = true
+	} else {
+		delete(probingVLANs, key)
+	}
+}
+
+// deleteUnlessProbing runs del unless a manual probe holds the VLAN. The lock is kept during del, so a probe that
+// starts meanwhile sees the interface gone and creates it again.
+func deleteUnlessProbing(key string, del func() error) (busy bool, err error) {
+	probingVLANsMu.Lock()
+	defer probingVLANsMu.Unlock()
+	if probingVLANs[key] {
+		return true, nil
+	}
+	return false, del()
+}
 
 type vlanProbeHelper interface {
 	CreateInterface(parent string, vlanID int, addr string) error
@@ -72,11 +100,26 @@ func vlanProbeHandler(cfg *ProbeConfig) http.HandlerFunc {
 	}
 }
 
+// runVLANProbe runs as a priority job on the trunk: after the probe that is running now, before all queued ones.
 func runVLANProbe(helper vlanProbeHelper, knownPath, dev string, req vlanProbeRequest) (resp vlanProbeResponse, err error) {
-	if !vlanProbeMu.TryLock() {
-		return resp, errors.New("another VLAN probe is running, try again in a few seconds")
+	wait := time.NewTimer(vlanProbeTurnWait)
+	defer wait.Stop()
+	select {
+	case vlanProbeTurn <- struct{}{}:
+	case <-wait.C:
+		return resp, errors.New("another manual VLAN probe is still running, try again in a few seconds")
 	}
-	defer vlanProbeMu.Unlock()
+	defer func() { <-vlanProbeTurn }()
+
+	err = errors.New("the probe stopped unexpectedly, see the probe host's log")
+	probeScheduler.Submit(dev, true, func() { resp, err = probeVLAN(helper, knownPath, dev, req) })
+	return resp, err
+}
+
+func probeVLAN(helper vlanProbeHelper, knownPath, dev string, req vlanProbeRequest) (resp vlanProbeResponse, err error) {
+	key := vlanKey(dev, req.VLANID)
+	markProbing(key, true)
+	defer markProbing(key, false)
 
 	iface := realIfaceName(dev, req.VLANID)
 	if _, statErr := ifaceExistsFn(iface); statErr != nil {

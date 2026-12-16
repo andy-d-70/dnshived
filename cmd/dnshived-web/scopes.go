@@ -1105,7 +1105,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.PlatformWorkers = parentChoices(c)
 			data.Trunks = trunkHints(c.Platform)
 			data.RenderedConfig = renderScopePreview(scope, sc, c.DefaultDHCPOptions)
-			data.DHCPTemplatePicker = wizardTemplateButtonsHTML(TemplateKindDHCP, "scope_dhcp_options", buildTemplateRows(store.ByKind(TemplateKindDHCP)))
+			data.DHCPTemplatePicker = wizardTemplateButtonsHTML(TemplateKindDHCP, "scope_dhcp_options", templateRowsForScope(buildTemplateRows(store.ByKind(TemplateKindDHCP)), sc.VIP))
 			data.DNSTemplatePicker = wizardTemplateButtonsHTML(TemplateKindDNS, "scope_dns_records", buildTemplateRows(store.ByKind(TemplateKindDNS)))
 			data.ClientDNSTemplatePicker = wizardTemplateReplaceButtonsHTML("edit_client_dns_server", buildTemplateRows(store.ByKind(TemplateKindClientDNS)))
 

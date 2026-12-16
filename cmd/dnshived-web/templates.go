@@ -48,6 +48,7 @@ type templateRow struct {
 	Template
 	EditHref   string
 	DeleteHref string
+	Hint       string
 }
 
 func buildTemplateRows(list []Template) []templateRow {
@@ -57,6 +58,10 @@ func buildTemplateRows(list []Template) []templateRow {
 	}
 	return rows
 }
+
+const genericGatewaysFieldHTML = `<p><label><input type="checkbox" name="generic_gateways"{{if .Generic}} checked{{end}}> Generic gateways</label><br>
+<span class="dim">Router (option 3) and route gateways (option 121) are moved into the network of the scope this is applied to:
+<code>10.0.0.1</code> here becomes <code>10.20.120.1</code> in a scope on <code>10.20.120.0/24</code>. You see the addresses before you apply.</span></p>`
 
 var newTemplateWizardTmpl = template.Must(newTemplate("template-new-wizard").Funcs(template.FuncMap{
 	"dnsBuilder":  dnsRecordBuilderHTML,
@@ -108,6 +113,7 @@ scope using this template are told to use, instead of dnshived's own
 built-in default.</p>
 {{end}}
 {{if .Error}}<p class="crit">{{.Error}}</p>{{end}}
+{{if eq .Kind "dhcp"}}` + genericGatewaysFieldHTML + `{{end}}
 <textarea name="body" id="tpl_body" rows="8" cols="60">{{.Body}}</textarea>
 <p><button type="submit" name="action" value="step1">&larr; Back</button>
 <button type="submit" name="action" value="create">Create</button></p>
@@ -119,6 +125,7 @@ type newTemplateWizardData struct {
 	Step              int
 	Name, Color, Kind string
 	Body, Error       string
+	Generic           bool
 	Existing          []dnsExistingRecord
 	DomainInsert      template.HTML
 }
@@ -144,15 +151,16 @@ var templateEditTmpl = template.Must(newTemplate("template-edit").Funcs(template
 <option value="client-dns" {{if eq .Template.Kind "client-dns"}}selected{{end}}>DNS server for clients</option>
 </select> <span class="dim">(changing kind here doesn't switch the builder below until you save and reopen)</span></td></tr>
 </table>
-{{if eq .Template.Kind "dhcp"}}{{dhcpBuilder "tpl_edit_body"}}{{else if eq .Template.Kind "dns"}}{{dnsBuilder "tpl_edit_body" .Existing}}<h3>Insert from a local domain</h3>{{.DomainInsert}}{{else}}<p class="dim">A single DNS server IP, or a comma-separated list for redundancy.</p>{{end}}
+{{if eq .Template.Kind "dhcp"}}` + genericGatewaysFieldHTML + `{{dhcpBuilder "tpl_edit_body"}}{{else if eq .Template.Kind "dns"}}{{dnsBuilder "tpl_edit_body" .Existing}}<h3>Insert from a local domain</h3>{{.DomainInsert}}{{else}}<p class="dim">A single DNS server IP, or a comma-separated list for redundancy.</p>{{end}}
 <textarea name="body" id="tpl_edit_body" rows="8" cols="60">{{.Template.Body}}</textarea>
 <button type="submit">save</button>
-<a href="/config/dns#templates">cancel</a>
+<a href="{{if eq .Template.Kind "dns"}}/config/dns#tab-templates{{else}}/config/dhcp#tab-templates{{end}}">cancel</a>
 </form>
 `))
 
 type templateEditPageData struct {
 	Template     Template
+	Generic      bool
 	Error        string
 	Existing     []dnsExistingRecord
 	DomainInsert template.HTML
@@ -199,9 +207,13 @@ func fetchLocalDomains(nodes []NodeConfig) []config.LocalDomain {
 func handleTemplateNew(ref *configRef, store *TemplateStore) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := ref.Load()
-		data := newTemplateWizardData{Step: 1, Kind: "dhcp"}
+		data := newTemplateWizardData{Step: 1, Kind: "dhcp", Generic: true}
 
 		if r.Method != http.MethodPost {
+			switch k := TemplateKind(r.URL.Query().Get("kind")); k {
+			case TemplateKindDHCP, TemplateKindDNS, TemplateKindClientDNS:
+				data.Kind = string(k)
+			}
 			renderTemplate(w, newTemplateWizardTmpl, data, "template-new-wizard")
 			return
 		}
@@ -224,6 +236,7 @@ func handleTemplateNew(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.Step = 2
 		case "create":
 			data.Step = 2
+			data.Generic = r.PostForm.Get("generic_gateways") != ""
 			if err := validateTemplateBody(TemplateKind(data.Kind), data.Body); err != nil {
 				data.Error = err.Error()
 				if data.Kind == "dns" {
@@ -233,13 +246,14 @@ func handleTemplateNew(ref *configRef, store *TemplateStore) http.HandlerFunc {
 				renderTemplate(w, newTemplateWizardTmpl, data, "template-new-wizard")
 				return
 			}
-			store.Upsert("", data.Name, data.Color, TemplateKind(data.Kind), data.Body)
+			id := store.Upsert("", data.Name, data.Color, TemplateKind(data.Kind), data.Body)
+			store.SetGenericGateways(id, data.Generic)
 			if err := store.Save(cfg.TemplatesFile, templateAuthor(r)); err != nil {
 				log.Printf("[ERROR] save templates: %v", err)
 				http.Error(w, "save failed: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			http.Redirect(w, r, "/config/dns#templates", http.StatusSeeOther)
+			http.Redirect(w, r, templatesHome(TemplateKind(data.Kind)), http.StatusSeeOther)
 			return
 		default:
 			data.Step = 1
@@ -261,7 +275,7 @@ func handleTemplateEditGet(ref *configRef, store *TemplateStore) http.HandlerFun
 			http.NotFound(w, r)
 			return
 		}
-		data := templateEditPageData{Template: t}
+		data := templateEditPageData{Template: t, Generic: t.GenericGateways}
 		if t.Kind == TemplateKindDNS {
 			data.Existing = fetchExistingDNSRecords(nodesIncludingSelf(cfg))
 			data.DomainInsert = localDomainInsertHTML("tpl_edit_body", fetchLocalDomains(nodesIncludingSelf(cfg)))
@@ -289,6 +303,7 @@ func handleTemplateEditPost(ref *configRef, store *TemplateStore) http.HandlerFu
 		if err := validateTemplateBody(kind, body); err != nil {
 			data := templateEditPageData{
 				Template: Template{ID: id, Name: name, Color: color, Kind: kind, Body: body},
+				Generic:  r.PostForm.Get("generic_gateways") != "",
 				Error:    err.Error(),
 			}
 			if kind == TemplateKindDNS {
@@ -297,16 +312,27 @@ func handleTemplateEditPost(ref *configRef, store *TemplateStore) http.HandlerFu
 			renderTemplate(w, templateEditTmpl, data, "template-edit")
 			return
 		}
-		store.Upsert(id, name, color, kind, body)
+		before, _ := store.Get(id)
+		edit := func(s *TemplateStore) {
+			s.Upsert(id, name, color, kind, body)
+			// The box is only on the form of a template that already was a DHCP template.
+			if before.Kind == TemplateKindDHCP {
+				s.SetGenericGateways(id, r.PostForm.Get("generic_gateways") != "")
+			}
+		}
+		if confirmLinkedGatewayChanges(w, r, store, cfg, templatesHome(kind), edit) {
+			return
+		}
+		edit(store)
 		if err := store.Save(cfg.TemplatesFile, templateAuthor(r)); err != nil {
 			log.Printf("[ERROR] save templates: %v", err)
 			http.Error(w, "save failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if propagateAndMaybeStage(w, r, store, cfg, "/config/dns#templates", "back to Templates") {
+		if propagateAndMaybeStage(w, r, store, cfg, templatesHome(kind), "back to Templates") {
 			return
 		}
-		http.Redirect(w, r, "/config/dns#templates", http.StatusSeeOther)
+		http.Redirect(w, r, templatesHome(kind), http.StatusSeeOther)
 	}
 }
 
@@ -332,12 +358,13 @@ func handleTemplateDelete(ref *configRef, store *TemplateStore) http.HandlerFunc
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := ref.Load()
 		id := r.PathValue("id")
+		old, _ := store.Get(id)
 		store.Delete(id)
 		if err := store.Save(cfg.TemplatesFile, templateAuthor(r)); err != nil {
 			log.Printf("[ERROR] save templates: %v", err)
 			http.Error(w, "save failed: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		http.Redirect(w, r, "/config/dns#templates", http.StatusSeeOther)
+		http.Redirect(w, r, templatesHome(old.Kind), http.StatusSeeOther)
 	}
 }

@@ -67,10 +67,14 @@ const (
 	optRouter       = 3
 	optDNS          = 6
 	optLeaseTime    = 51
+	optOverload     = 52
 	optMessageType  = 53
 	optServerID     = 54
 	optParamReqList = 55
+	optMaxSize      = 57
 	optEnd          = 255
+
+	maxReplySize = 1472
 
 	dhcpDiscover = 1
 	dhcpOffer    = 2
@@ -122,7 +126,8 @@ type Options struct {
 	// still seen.
 	FirstOfferGrace time.Duration
 
-	// Request is the parameter request list (option 55); nil asks for mask, router, DNS and lease time.
+	// Request is the parameter request list (option 55), sent together with option 57; nil asks for mask, router, DNS
+	// and lease time.
 	Request []byte
 }
 
@@ -221,7 +226,8 @@ func randomMAC() ([]byte, error) {
 // set, so replies come back to 255.255.255.255:68 and we can see every one
 // of them.
 func buildDiscover(xid uint32, chaddr []byte, bcast bool, request ...byte) []byte {
-	if len(request) == 0 || len(request) > 255 {
+	own := len(request) > 0 && len(request) <= 255
+	if !own {
 		request = []byte{optSubnetMask, optRouter, optDNS, optLeaseTime}
 	}
 	p := make([]byte, 240, 300)
@@ -242,6 +248,10 @@ func buildDiscover(xid uint32, chaddr []byte, bcast bool, request ...byte) []byt
 	p = append(p, optMessageType, 1, dhcpDiscover)
 	p = append(p, optParamReqList, byte(len(request)))
 	p = append(p, request...)
+	if own {
+		// Without it a server has to assume 576 bytes and drops or moves what does not fit.
+		p = append(p, optMaxSize, 2, maxReplySize>>8, maxReplySize&0xff)
+	}
 	p = append(p, optEnd)
 
 	// BOOTP minimum payload is 300 bytes; pad it out.
@@ -306,50 +316,62 @@ func parseOffer(p []byte, xid uint32, chaddr []byte) (Offer, bool) {
 	o.GIAddr = net.IP(append([]byte(nil), p[24:28]...))
 
 	isOffer := false
-	for i := 240; i < len(p); {
-		code := p[i]
-		if code == optEnd {
-			break
-		}
-		if code == optPad {
-			i++
-			continue
-		}
-		if i+1 >= len(p) {
-			break
-		}
-		l := int(p[i+1])
-		if i+2+l > len(p) {
-			break
-		}
-		v := p[i+2 : i+2+l]
-		if o.Options == nil {
-			o.Options = map[uint8][]byte{}
-		}
-		o.Options[code] = append(o.Options[code], v...)
-		switch code {
-		case optMessageType:
-			if l == 1 && v[0] == dhcpOffer {
-				isOffer = true
+	read := func(area []byte, main bool) {
+		for i := 0; i < len(area); {
+			code := area[i]
+			if code == optEnd {
+				return
 			}
-		case optServerID:
-			if l == 4 {
-				o.ServerID = net.IP(append([]byte(nil), v...))
+			if code == optPad {
+				i++
+				continue
 			}
-		case optRouter:
-			if l >= 4 {
-				o.Router = net.IP(append([]byte(nil), v[:4]...))
+			if i+1 >= len(area) {
+				return
 			}
-		case optDNS:
-			for j := 0; j+4 <= l; j += 4 {
-				o.DNS = append(o.DNS, net.IP(append([]byte(nil), v[j:j+4]...)))
+			l := int(area[i+1])
+			if i+2+l > len(area) {
+				return
 			}
-		case optLeaseTime:
-			if l == 4 {
-				o.Lease = binary.BigEndian.Uint32(v)
+			v := area[i+2 : i+2+l]
+			if o.Options == nil {
+				o.Options = map[uint8][]byte{}
 			}
+			o.Options[code] = append(o.Options[code], v...)
+			switch code {
+			case optMessageType:
+				if main && l == 1 && v[0] == dhcpOffer {
+					isOffer = true
+				}
+			case optServerID:
+				if l == 4 {
+					o.ServerID = net.IP(append([]byte(nil), v...))
+				}
+			case optRouter:
+				if l >= 4 {
+					o.Router = net.IP(append([]byte(nil), v[:4]...))
+				}
+			case optDNS:
+				for j := 0; j+4 <= l; j += 4 {
+					o.DNS = append(o.DNS, net.IP(append([]byte(nil), v[j:j+4]...)))
+				}
+			case optLeaseTime:
+				if l == 4 {
+					o.Lease = binary.BigEndian.Uint32(v)
+				}
+			}
+			i += 2 + l
 		}
-		i += 2 + l
+	}
+	read(p[240:], true)
+	// RFC 2131 4.1: file before sname, and only the options field may announce them.
+	if ov := o.Options[optOverload]; len(ov) == 1 && ov[0] <= 3 {
+		if ov[0]&1 != 0 {
+			read(p[108:236], false)
+		}
+		if ov[0]&2 != 0 {
+			read(p[44:108], false)
+		}
 	}
 	return o, isOffer
 }

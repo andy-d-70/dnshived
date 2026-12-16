@@ -74,8 +74,12 @@ func reconcileOrphanVLANs(cfg *ProbeConfig, desired map[string]knownVLAN) []stri
 	var removed []string
 	for _, k := range orphanKeys {
 		v := hostIfaces[k]
-		if err := helper.DeleteInterface(v.Parent, v.VLANID, ""); err != nil {
+		busy, err := deleteUnlessProbing(k, func() error { return helper.DeleteInterface(v.Parent, v.VLANID, "") })
+		if err != nil {
 			log.Printf("[PROBE:VLAN:ERROR] delete orphan %s (no matching desired or known entry): %v — will retry next sweep", k, err)
+			continue
+		}
+		if busy {
 			continue
 		}
 		log.Printf("[PROBE:VLAN:WARN] %s was not backed by any desired scope — removed", k)

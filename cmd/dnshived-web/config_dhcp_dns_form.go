@@ -94,9 +94,10 @@ sets</a>, <a href="/rollout">mass-rollout</a>, and <a href="/groups">scope
 groups</a>.</p>
 
 {{if .ShowDHCP}}<h3>DHCP option sets</h3>
+<p><a class="lbtn" href="/templates/new?kind=dhcp">+ New DHCP template</a></p>
 <div class="table-wrap"><table data-stack><tr><th>name</th><th>preview</th><th></th></tr>
 {{range .DHCPTemplates}}
-<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}}</td>
+<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}} <span class="chip">{{.Tag}}</span></td>
 <td class="dim"><pre style="margin:0;white-space:pre-wrap">{{.Body}}</pre></td>
 <td style="width:3rem;text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.Name}}">&#9776;</summary>
 <div class="row-menu-list" role="menu">
@@ -109,7 +110,7 @@ groups</a>.</p>
 {{end}}{{if .ShowDNS}}<h3>DNS record sets</h3>
 <div class="table-wrap"><table data-stack><tr><th>name</th><th>preview</th><th></th></tr>
 {{range .DNSTemplates}}
-<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}}</td>
+<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}} <span class="chip">{{.Tag}}</span></td>
 <td class="dim"><pre style="margin:0;white-space:pre-wrap">{{.Body}}</pre></td>
 <td style="width:3rem;text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.Name}}">&#9776;</summary>
 <div class="row-menu-list" role="menu">
@@ -126,7 +127,7 @@ REPLACES a scope's own choice rather than adding to it (unlike the
 sets above).</p>
 <div class="table-wrap"><table data-stack><tr><th>name</th><th>preview</th><th></th></tr>
 {{range .ClientDNSTemplates}}
-<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}}</td>
+<tr><td><span class="name-dot" style="background:{{.Color}}"></span>{{.Name}} <span class="chip">{{.Tag}}</span></td>
 <td class="dim">{{.Body}}</td>
 <td style="width:3rem;text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.Name}}">&#9776;</summary>
 <div class="row-menu-list" role="menu">

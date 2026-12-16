@@ -27,6 +27,7 @@ type batchInput struct {
 	Parent       string
 	WithRes      bool
 	DHCPBody     string
+	DHCPTemplate Template
 	DNSBody      string
 	ClientDNS    string
 	SelFrom      int
@@ -112,7 +113,7 @@ func batchBuild(c config.Cluster, in batchInput) ([]batchRow, error) {
 				sc.Parent = in.Parent
 			}
 			sc.VLANID = vlans[i]
-			applyBatchSets(&sc, in)
+			notes = append(notes, applyBatchSets(&sc, in)...)
 			row := batchRow{Name: name, New: sc, Notes: notes}
 			if _, exists := c.Scopes[name]; exists {
 				row.Errors = append(row.Errors, "a scope with this name exists")
@@ -186,7 +187,7 @@ func batchBuild(c config.Cluster, in batchInput) ([]batchRow, error) {
 			if in.Parent != "" {
 				sc.Parent = in.Parent
 			}
-			applyBatchSets(&sc, in)
+			notes = append(notes, applyBatchSets(&sc, in)...)
 			if sc.VLANID != old.VLANID || sc.Parent != old.Parent || sc.NodeIP != old.NodeIP {
 				notes = append(notes, "the scope is rebuilt on commit: its active leases end")
 			}
@@ -220,9 +221,13 @@ func hasStr(l []string, s string) bool {
 	return false
 }
 
-func applyBatchSets(sc *config.ScopeConfig, in batchInput) {
+func applyBatchSets(sc *config.ScopeConfig, in batchInput) (notes []string) {
 	if in.DHCPBody != "" {
-		sc.DHCPOptions = splitLines(in.DHCPBody)
+		body, changes := linkedDHCPBodyFor(in.DHCPBody, in.DHCPTemplate, sc.VIP)
+		for _, c := range changes {
+			notes = append(notes, "gateway "+c)
+		}
+		sc.DHCPOptions = splitLines(body)
 	}
 	if in.ClientDNS != "" {
 		sc.ClientDNSServer = in.ClientDNS
@@ -232,6 +237,7 @@ func applyBatchSets(sc *config.ScopeConfig, in batchInput) {
 			sc.DNSRecords = recs
 		}
 	}
+	return notes
 }
 
 // batchNewScope builds a scope the way the wizard does, from a network and the defaults of the cluster.
@@ -427,6 +433,7 @@ func handleScopesBatch(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			return ""
 		}
 		in.DHCPBody, in.DNSBody, in.ClientDNS = body(data.DHCPSel), body(data.DNSSel), body(data.ClientSel)
+		in.DHCPTemplate, _ = store.Get(data.DHCPSel)
 		rows, err := batchBuild(c, in)
 		if err != nil {
 			data.Err = err.Error()

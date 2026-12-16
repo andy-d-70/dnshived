@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,28 @@ func vlanRoutes(b []byte) (display, value []string, ok bool) {
 	return display, value, len(value) > 0
 }
 
+// vlanRoutesWithGateway keeps option 3 and option 121 in step: a client that knows 121 ignores 3 (RFC 3442), so a default
+// route in 121 is the gateway, and routes without one get the gateway as theirs.
+func vlanRoutesWithGateway(raw []byte, gateway string) ([]byte, string) {
+	_, v, ok := vlanRoutes(raw)
+	if !ok {
+		return raw, gateway
+	}
+	for i := 0; i < len(v); i += 2 {
+		if v[i] == "0.0.0.0/0" {
+			if v[i+1] != "0.0.0.0" {
+				gateway = v[i+1]
+			}
+			return raw, gateway
+		}
+	}
+	if gw, err := netip.ParseAddr(gateway); err == nil && gw.Is4() {
+		b := gw.As4()
+		raw = append(append(slices.Clip(raw), 0), b[:]...)
+	}
+	return raw, gateway
+}
+
 // vlanOptionValue gives an offered option as readable text and as the value to store. stored is empty when no form of
 // it is served back as the offered bytes.
 func vlanOptionValue(code int, raw []byte) (display, stored string) {
@@ -76,8 +99,14 @@ func vlanOptionValue(code int, raw []byte) (display, stored string) {
 	want := raw
 	switch vlanOptionKinds[code] {
 	case vlanOptText:
-		if text != "" && strings.IndexFunc(text, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '"' }) < 0 {
-			display = text
+		shown, note := text, ""
+		if code == 252 {
+			if shown = strings.TrimRight(string(raw), "\r\n\x00"); shown != text {
+				note = " (ends with a newline)"
+			}
+		}
+		if shown != "" && strings.IndexFunc(shown, func(r rune) bool { return r < 0x20 || r > 0x7e || r == '"' }) < 0 {
+			display = shown + note
 		}
 		if vlanOptionTextRe.MatchString(text) {
 			want = []byte(text)
@@ -154,6 +183,9 @@ func (f vlanScopeForm) OtherOptions() []vlanOptionRow {
 			v = "not sent"
 		}
 		rows = append(rows, vlanOptionRow{vlanOptionLabel(code), v})
+		if code == 252 && f.WPADDNS != "" {
+			rows = append(rows, vlanOptionRow{"WPAD via DNS", f.WPADDNS})
+		}
 		delete(sent, code)
 	}
 	for _, e := range f.Extra {

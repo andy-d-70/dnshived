@@ -224,8 +224,11 @@ func reconcileVLANInterfaces(cfg *ProbeConfig, byNodeID map[string]probeConfigRe
 	for _, k := range removeOrder {
 		v := known[k]
 		addr := vlanAddr(v, cfg.LocalOctet)
-		if err := helper.DeleteInterface(v.Parent, v.VLANID, addr); err != nil {
+		busy, err := deleteUnlessProbing(k, func() error { return helper.DeleteInterface(v.Parent, v.VLANID, addr) })
+		if err != nil {
 			log.Printf("[PROBE:VLAN:ERROR] delete %s: %v — will retry next sweep", k, err)
+		}
+		if err != nil || busy {
 			delete(toCreate, k)
 			continue
 		}

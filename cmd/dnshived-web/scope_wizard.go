@@ -119,8 +119,11 @@ func wizardTemplateButtonsHTML(kind TemplateKind, textareaID string, rows []temp
 	b.WriteString(`<script>function wizInsert_` + textareaID + `(body){var ta=document.getElementById('` + textareaID + `');if(!ta)return;` + body + `}</script>`)
 	for _, t := range rows {
 		b.WriteString(`<details class="tpl-picker-item">`)
-		b.WriteString(`<summary><span class="name-dot" style="background:` + template.HTMLEscapeString(t.Color) + `"></span>` + template.HTMLEscapeString(t.Name) + `</summary>`)
+		b.WriteString(`<summary><span class="name-dot" style="background:` + template.HTMLEscapeString(t.Color) + `"></span>` + template.HTMLEscapeString(t.Name) + ` <span class="chip">` + template.HTMLEscapeString(t.Tag()) + `</span></summary>`)
 		b.WriteString(`<pre style="margin:.3rem 0;white-space:pre-wrap">` + template.HTMLEscapeString(t.Body) + `</pre>`)
+		if t.Hint != "" {
+			b.WriteString(`<p class="dim">` + template.HTMLEscapeString(t.Hint) + `</p>`)
+		}
 		b.WriteString(`<button type="button" onclick="wizInsert_` + textareaID + `(` + template.HTMLEscapeString(templateJS(t.Body)) + `)">+ add to this scope</button>`)
 		b.WriteString(`</details>`)
 	}
@@ -150,8 +153,11 @@ func wizardTemplateReplaceButtonsHTML(inputID string, rows []templateRow) templa
 		`el.value=body;el.disabled=false;var other=document.getElementById('` + inputID + `_other');if(other)other.checked=true;}</script>`)
 	for _, t := range rows {
 		b.WriteString(`<details class="tpl-picker-item">`)
-		b.WriteString(`<summary><span class="name-dot" style="background:` + template.HTMLEscapeString(t.Color) + `"></span>` + template.HTMLEscapeString(t.Name) + `</summary>`)
+		b.WriteString(`<summary><span class="name-dot" style="background:` + template.HTMLEscapeString(t.Color) + `"></span>` + template.HTMLEscapeString(t.Name) + ` <span class="chip">` + template.HTMLEscapeString(t.Tag()) + `</span></summary>`)
 		b.WriteString(`<pre style="margin:.3rem 0;white-space:pre-wrap">` + template.HTMLEscapeString(t.Body) + `</pre>`)
+		if t.Hint != "" {
+			b.WriteString(`<p class="dim">` + template.HTMLEscapeString(t.Hint) + `</p>`)
+		}
 		b.WriteString(`<button type="button" onclick="wizReplace_` + inputID + `(` + template.HTMLEscapeString(templateJS(t.Body)) + `)">+ use this</button>`)
 		b.WriteString(`</details>`)
 	}
@@ -168,8 +174,8 @@ func templateJS(s string) string {
 }
 
 var wizardTmpl = template.Must(newTemplate("wizard").Funcs(template.FuncMap{
-	"dhcpButtons": func(id string, rows []templateRow) template.HTML {
-		return wizardTemplateButtonsHTML(TemplateKindDHCP, id, rows)
+	"dhcpButtons": func(id, vip string, rows []templateRow) template.HTML {
+		return wizardTemplateButtonsHTML(TemplateKindDHCP, id, templateRowsForScope(rows, vip))
 	},
 	"dnsButtons": func(id string, rows []templateRow) template.HTML {
 		return wizardTemplateButtonsHTML(TemplateKindDNS, id, rows)
@@ -233,7 +239,7 @@ var wizardTmpl = template.Must(newTemplate("wizard").Funcs(template.FuncMap{
 <p class="dim">Pre-filled with the cluster's current default_dhcp_options —
 edit freely; whatever's here when you finish becomes this scope's OWN
 dhcp_options, replacing (not adding to) the default.</p>
-{{dhcpButtons "w_dhcp_options" .DHCPTemplates}}
+{{dhcpButtons "w_dhcp_options" .VIP .DHCPTemplates}}
 <textarea id="w_dhcp_options" name="dhcp_options" rows="6" cols="70">{{.DHCPOptionsText}}</textarea>
 <p><input name="new_template_name" placeholder="name this as a new template">
 <button type="submit" name="action" value="add_dhcp_template">+ save as template</button></p>
@@ -545,7 +551,7 @@ func handleScopeWizard(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			name := strings.TrimSpace(r.PostForm.Get("new_template_name"))
 			if name != "" && data.DHCPOptionsText != "" {
 				if err := validateTemplateBody(TemplateKindDHCP, data.DHCPOptionsText); err == nil {
-					store.Upsert("", name, scopeColorPalette[0], TemplateKindDHCP, data.DHCPOptionsText)
+					store.SetGenericGateways(store.Upsert("", name, scopeColorPalette[0], TemplateKindDHCP, data.DHCPOptionsText), true)
 					store.Save(cfg.TemplatesFile, templateAuthor(r))
 					data.DHCPTemplates = buildTemplateRows(store.ByKind(TemplateKindDHCP))
 				}

@@ -332,8 +332,63 @@ func TestCollect_WithoutStopListensTheWholeWait(t *testing.T) {
 
 func TestBuildDiscover_RequestList(t *testing.T) {
 	p := buildDiscover(1, []byte{2, 0, 0, 0, 0, 1}, true, 1, 3, 6, 15, 42)
-	if want := []byte{53, 1, 1, 55, 5, 1, 3, 6, 15, 42, 255}; string(p[240:240+len(want)]) != string(want) {
+	if want := []byte{53, 1, 1, 55, 5, 1, 3, 6, 15, 42, 57, 2, 0x05, 0xc0, 255}; string(p[240:240+len(want)]) != string(want) {
 		t.Fatalf("options % x", p[240:260])
+	}
+}
+
+func TestBuildDiscover_DefaultRequestIsUnchanged(t *testing.T) {
+	p := buildDiscover(1, []byte{2, 0, 0, 0, 0, 1}, true)
+	if want := []byte{53, 1, 1, 55, 4, 1, 3, 6, 51, 255}; string(p[240:240+len(want)]) != string(want) {
+		t.Fatalf("options % x", p[240:260])
+	}
+}
+
+func TestParseOffer_Overload(t *testing.T) {
+	chaddr := []byte{2, 0, 0, 0, 0, 1}
+	file := []byte{252, 3, 'u', 'r', 'l', 15, 2, 'a', 'n', 255}
+	sname := []byte{66, 4, 't', 'f', 't', 'p', 255}
+	tests := []struct {
+		name            string
+		main            []byte
+		wantDomain      string
+		want252, want66 string
+	}{
+		{"no overload", []byte{53, 1, 2, 255}, "", "", ""},
+		{"file", []byte{53, 1, 2, 52, 1, 1, 255}, "an", "url", ""},
+		{"sname", []byte{53, 1, 2, 52, 1, 2, 255}, "", "", "tftp"},
+		{"both", []byte{53, 1, 2, 52, 1, 3, 255}, "an", "url", "tftp"},
+		{"split over options and file", []byte{53, 1, 2, 15, 1, 'l', 52, 1, 1, 255}, "lan", "url", ""},
+		{"invalid value", []byte{53, 1, 2, 52, 1, 7, 255}, "", "", ""},
+		{"wrong length", []byte{53, 1, 2, 52, 2, 1, 1, 255}, "", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := make([]byte, 240)
+			p[0] = bootReply
+			p[7] = 9
+			copy(p[28:34], chaddr)
+			copy(p[44:108], sname)
+			copy(p[108:236], file)
+			copy(p[236:240], magicCookie)
+			o, ok := parseOffer(append(p, tt.main...), 9, chaddr)
+			if !ok || string(o.Options[15]) != tt.wantDomain || string(o.Options[252]) != tt.want252 || string(o.Options[66]) != tt.want66 {
+				t.Fatalf("%v %q", ok, o.Options)
+			}
+		})
+	}
+}
+
+func TestParseOffer_MessageTypeOnlyFromTheOptionsField(t *testing.T) {
+	chaddr := []byte{2, 0, 0, 0, 0, 1}
+	p := make([]byte, 240)
+	p[0] = bootReply
+	p[7] = 9
+	copy(p[28:34], chaddr)
+	copy(p[108:], []byte{53, 1, 2, 255})
+	copy(p[236:240], magicCookie)
+	if _, ok := parseOffer(append(p, 52, 1, 1, 255), 9, chaddr); ok {
+		t.Fatal("a message type from the file field made the reply an offer")
 	}
 }
 

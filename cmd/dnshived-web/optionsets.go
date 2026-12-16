@@ -166,7 +166,11 @@ func handleOptionSetEdit(ref *configRef, store *TemplateStore) http.HandlerFunc 
 			renderTemplate(w, optionSetEditTmpl, data, "optionset-edit")
 			return
 		}
-		store.UpsertOptionSet(id, name, color, refs)
+		edit := func(s *TemplateStore) { s.UpsertOptionSet(id, name, color, refs) }
+		if confirmLinkedGatewayChanges(w, r, store, cfg, "/optionsets", edit) {
+			return
+		}
+		edit(store)
 		if err := store.Save(cfg.TemplatesFile, templateAuthor(r)); err != nil {
 			log.Printf("[ERROR] save templates: %v", err)
 			http.Error(w, "save failed: "+err.Error(), http.StatusInternalServerError)

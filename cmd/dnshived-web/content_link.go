@@ -88,6 +88,7 @@ func propagateLinkedScopes(scopes map[string]config.ScopeConfig, store *Template
 			if !ok {
 				continue
 			}
+			body, _ = linkedDHCPBodyFor(body, templateForLink(link, kind, store), sc.VIP)
 			if err := applyResolvedBody(&sc, fieldKey, body); err != nil {
 				continue
 			}

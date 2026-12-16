@@ -30,6 +30,57 @@ type Template struct {
 	Color string       `json:"color"`
 	Kind  TemplateKind `json:"kind"`
 	Body  string       `json:"body"`
+	// GenericGateways moves router and route gateway addresses into the network of the scope the template is applied to.
+	GenericGateways bool `json:"-"`
+}
+
+// A generic template is stored as a kind of its own: a web that does not know it leaves linked scopes alone instead of
+// giving them the literal gateways.
+const templateKindDHCPGeneric TemplateKind = "dhcp-generic"
+
+type templateJSONFields Template
+
+func (t Template) MarshalJSON() ([]byte, error) {
+	f := templateJSONFields(t)
+	if f.GenericGateways && f.Kind == TemplateKindDHCP {
+		f.Kind = templateKindDHCPGeneric
+	}
+	return json.Marshal(f)
+}
+
+func (t *Template) UnmarshalJSON(b []byte) error {
+	var f templateJSONFields
+	if err := json.Unmarshal(b, &f); err != nil {
+		return err
+	}
+	if f.Kind == templateKindDHCPGeneric {
+		f.Kind, f.GenericGateways = TemplateKindDHCP, true
+	}
+	*t = Template(f)
+	return nil
+}
+
+func (t Template) Tag() string {
+	switch t.Kind {
+	case TemplateKindDHCP:
+		return "DHCP"
+	case TemplateKindDNS:
+		return "DNS"
+	case TemplateKindClientDNS:
+		return "DNS server"
+	}
+	return string(t.Kind)
+}
+
+func (s *TemplateStore) SetGenericGateways(id string, on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.Templates {
+		if s.Templates[i].ID == id {
+			s.Templates[i].GenericGateways = on && s.Templates[i].Kind == TemplateKindDHCP
+			return
+		}
+	}
 }
 
 // OptionSet is a named, colored bundle of Template REFERENCES.
@@ -204,6 +255,7 @@ func (s *TemplateStore) Upsert(id, name, color string, kind TemplateKind, body s
 	}
 	nt := Template{ID: id, Name: strings.TrimSpace(name), Color: color, Kind: kind, Body: body}
 	if idx >= 0 {
+		nt.GenericGateways = s.Templates[idx].GenericGateways && kind == TemplateKindDHCP
 		s.Templates[idx] = nt
 	} else {
 		s.Templates = append(s.Templates, nt)
