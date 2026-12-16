@@ -23,6 +23,9 @@ type Request struct {
 	Lines int    `json:"lines,omitempty"`
 	// Addrs (arp-check only).
 	Addrs []string `json:"addrs,omitempty"`
+	// MAC and Params (dhcp-discover only).
+	MAC    string `json:"mac,omitempty"`
+	Params []byte `json:"params,omitempty"`
 }
 
 // Response matches dnshived-probe-helper's output.
@@ -34,6 +37,14 @@ type Response struct {
 	// VLANsSeen answers vlans-seen.
 	VLANsSeen []vlanseen.Seen `json:"vlans_seen,omitempty"`
 	InUse     []string        `json:"in_use,omitempty"`
+	Offers    []DHCPOffer     `json:"offers,omitempty"`
+}
+
+// DHCPOffer is one server's answer to dhcp-discover.
+type DHCPOffer struct {
+	Server  string           `json:"server"`
+	Offered string           `json:"offered"`
+	Options map[uint8][]byte `json:"options"`
 }
 
 // Client communicates with dnshived-probe-helper over a Unix socket.
@@ -237,4 +248,27 @@ func (c *Client) ARPCheck(parent string, vlanID int, addrs []string) ([]string, 
 		return nil, fmt.Errorf("probehelper: %s", resp.Error)
 	}
 	return resp.InUse, nil
+}
+
+// DHCPDiscover sends one DHCPDISCOVER on parent.vlanID and returns one offer per answering server.
+func (c *Client) DHCPDiscover(parent string, vlanID int, mac string, params []byte) ([]DHCPOffer, error) {
+	conn, err := net.DialTimeout("unix", c.socketPath, c.timeout)
+	if err != nil {
+		return nil, fmt.Errorf("probehelper connect: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(c.timeout + 7*time.Second)); err != nil {
+		return nil, fmt.Errorf("probehelper deadline: %w", err)
+	}
+	if err := json.NewEncoder(conn).Encode(Request{Command: "dhcp-discover", Parent: parent, VLANID: vlanID, MAC: mac, Params: params}); err != nil {
+		return nil, fmt.Errorf("probehelper send: %w", err)
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("probehelper recv: %w", err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("probehelper: %s", resp.Error)
+	}
+	return resp.Offers, nil
 }

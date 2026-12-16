@@ -21,23 +21,13 @@ type vlanProbeRequest struct {
 	ARP       []string `json:"arp,omitempty"`
 }
 
-type vlanProbeOffer struct {
-	Server  string           `json:"server"`
-	Offered string           `json:"offered"`
-	Options map[uint8][]byte `json:"options"`
-}
-
 type vlanProbeResponse struct {
-	Offers []vlanProbeOffer `json:"offers,omitempty"`
-	InUse  []string         `json:"in_use,omitempty"`
+	Offers []probehelper.DHCPOffer `json:"offers,omitempty"`
+	InUse  []string                `json:"in_use,omitempty"`
 }
-
-// maxVLANProbeOffers bounds the answer: anything on the VLAN can reply, under as many server ids as it likes.
-const maxVLANProbeOffers = 16
 
 var (
 	vlanProbeMu        sync.Mutex
-	vlanProbeWait      = 4 * time.Second
 	vlanProbeSettle    = 300 * time.Millisecond
 	vlanProbeRequest55 = []byte{1, 3, 6, 15, 26, 28, 33, 42, 43, 44, 51, 66, 67, 119, 121, 150}
 )
@@ -46,6 +36,7 @@ type vlanProbeHelper interface {
 	CreateInterface(parent string, vlanID int, addr string) error
 	DeleteInterface(parent string, vlanID int, addr string) error
 	ARPCheck(parent string, vlanID int, addrs []string) ([]string, error)
+	DHCPDiscover(parent string, vlanID int, mac string, params []byte) ([]probehelper.DHCPOffer, error)
 }
 
 func vlanProbeHandler(cfg *ProbeConfig) http.HandlerFunc {
@@ -105,21 +96,8 @@ func runVLANProbe(helper vlanProbeHelper, knownPath, dev string, req vlanProbeRe
 	}
 
 	if req.Discover {
-		opts := dhcpprobe.DefaultOptions()
-		opts.MAC = stableMAC(fmt.Sprintf("vlan-probe|%s|%d", dev, req.VLANID))
-		opts.Request = vlanProbeRequest55
-		res, err := dhcpProbeFn(iface, vlanProbeWait, opts)
-		if err != nil {
+		if resp.Offers, err = discoverOnVLAN(helper, dev, req.VLANID); err != nil {
 			return resp, fmt.Errorf("probe %s: %w", iface, err)
-		}
-		seen := map[string]bool{}
-		for _, o := range res.Offers {
-			server := o.ServerID.String()
-			if o.ServerID == nil || seen[server] || len(resp.Offers) == maxVLANProbeOffers {
-				continue
-			}
-			seen[server] = true
-			resp.Offers = append(resp.Offers, vlanProbeOffer{Server: server, Offered: o.YourIP.String(), Options: o.Options})
 		}
 	}
 	if len(req.ARP) > 0 {
@@ -128,4 +106,12 @@ func runVLANProbe(helper vlanProbeHelper, knownPath, dev string, req vlanProbeRe
 		}
 	}
 	return resp, nil
+}
+
+// The interface has no address, so the exchange runs on a packet socket in the helper.
+func discoverOnVLAN(helper vlanProbeHelper, dev string, vlanID int) ([]probehelper.DHCPOffer, error) {
+	unlock := dhcpprobe.LockInterface(realIfaceName(dev, vlanID))
+	defer unlock()
+	mac := stableMAC(fmt.Sprintf("vlan-probe|%s|%d", dev, vlanID))
+	return helper.DHCPDiscover(dev, vlanID, mac.String(), vlanProbeRequest55)
 }

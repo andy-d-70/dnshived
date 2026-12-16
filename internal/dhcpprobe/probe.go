@@ -33,6 +33,16 @@ func resourceFor(iface string) string {
 	return iface
 }
 
+// LockInterface takes the lock a probe on iface holds, for a probe that another process carries out.
+func LockInterface(iface string) (unlock func()) {
+	mu := lockFor(resourceFor(iface))
+	mu.Lock()
+	return mu.Unlock
+}
+
+// maxOffers bounds what one listen window keeps.
+const maxOffers = 256
+
 // lockFor returns the shared *sync.Mutex for resource, creating it on
 // first use.
 func lockFor(resource string) *sync.Mutex {
@@ -253,7 +263,7 @@ func collect(pc net.PacketConn, xid uint32, chaddr []byte, wait time.Duration, s
 			break // deadline or closed
 		}
 		o, ok := parseOffer(buf[:n], xid, chaddr)
-		if !ok {
+		if !ok || len(out) == maxOffers {
 			continue
 		}
 		if ua, isUDP := from.(*net.UDPAddr); isUDP {

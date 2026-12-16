@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"dnshived/internal/probehelper"
 	"dnshived/internal/vlanseen"
 	"encoding/json"
 	"flag"
@@ -53,6 +54,9 @@ type Request struct {
 	Lines   int    `json:"lines,omitempty"`
 	// Addrs is for arp-check only.
 	Addrs []string `json:"addrs,omitempty"`
+	// MAC and Params (option 55) are for dhcp-discover only.
+	MAC    string `json:"mac,omitempty"`
+	Params []byte `json:"params,omitempty"`
 }
 
 // Response matches internal/probehelper.Client's wire shape.
@@ -63,6 +67,8 @@ type Response struct {
 	JournalLines []string        `json:"journal_lines,omitempty"`
 	VLANsSeen    []vlanseen.Seen `json:"vlans_seen,omitempty"`
 	InUse        []string        `json:"in_use,omitempty"`
+
+	Offers []probehelper.DHCPOffer `json:"offers,omitempty"`
 }
 
 var connWG sync.WaitGroup
@@ -335,6 +341,17 @@ func handleConn(conn net.Conn) {
 		}
 		log.Printf("[PROBE-HELPER:OK] arp-check %s.%d (%d addresses, %d in use)", req.Parent, req.VLANID, len(req.Addrs), len(inUse))
 		respond(conn, Response{OK: true, InUse: inUse})
+
+	case "dhcp-discover":
+		conn.SetDeadline(time.Now().Add(dhcpDiscoverWait + 5*time.Second))
+		offers, err := dhcpDiscover(req)
+		if err != nil {
+			log.Printf("[PROBE-HELPER:ERROR] dhcp-discover %s.%d: %v", req.Parent, req.VLANID, err)
+			respond(conn, Response{OK: false, Error: err.Error()})
+			return
+		}
+		log.Printf("[PROBE-HELPER:OK] dhcp-discover %s.%d (%d servers answered)", req.Parent, req.VLANID, len(offers))
+		respond(conn, Response{OK: true, Offers: offers})
 
 	case "vlans-seen":
 		startVLANWatchers()

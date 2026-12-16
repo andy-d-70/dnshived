@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-27) unstable; urgency=medium
+
+  * Development build: fix Probe DHCP on a seen VLAN getting no answer.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 09:09:14 +0100
+
 dnshived (0.9.8.13~dev-26) unstable; urgency=medium
 
   * Development build: cap the answers a VLAN probe returns.
