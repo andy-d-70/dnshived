@@ -31,7 +31,7 @@ GO_VERSION=1.26.12
 GO_SHA256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 GO_SHA256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 
-usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME | --list] | --uninstall [--purge]"
+usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME | --list] | --syslog | --snmp | --uninstall [--purge]"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
@@ -537,6 +537,8 @@ uninstall_all() {
 DNS_STORE_FILE=${DNS_STORE_FILE:-/etc/dnshived/dns-store.enable}
 SYSLOG_DROPIN=${SYSLOG_DROPIN:-/etc/rsyslog.d/50-dnshived-forward.conf}
 SNMP_CONF=${SNMP_CONF:-/etc/snmp/snmpd.conf}
+SYSLOG_DECLINED=${SYSLOG_DECLINED:-$ETC_DIR/install-no-syslog}
+SNMP_DECLINED=${SNMP_DECLINED:-$ETC_DIR/install-no-snmp}
 MARK_BEGIN="# BEGIN dnshived (managed by install.sh)"
 MARK_END="# END dnshived"
 
@@ -623,11 +625,20 @@ restart_for_dns_store() {
     echo "dnshived restarted."
 }
 
+declined() {   # declined FILE OPTION: not asked again
+    mkdir -p "$(dirname "$1")"
+    : >"$1"
+    echo "Not asked again. To set it up later: sudo $APP_DIR/install.sh $2"
+}
+
+# ask_syslog [force]: force is --syslog, which asks for the server even if it is set up or was declined
 ask_syslog() {
-    local host port proto
-    [[ ! -e $SYSLOG_DROPIN ]] || return 0
+    local host port proto force=${1-}
+    [[ -n $force || (! -e $SYSLOG_DROPIN && ! -e $SYSLOG_DECLINED) ]] || return 0
     echo
-    if no_yes "Send all dnshived logs to a syslog server?"; then
+    if [[ -z $force ]] && ! no_yes "Send all dnshived logs to a syslog server?"; then
+        declined "$SYSLOG_DECLINED" --syslog
+    else
         read -r -p "Syslog server (host name or address): " host || die "no input"
         read -r -p "Port [514]: " port || die "no input"; port=${port:-514}
         read -r -p "Protocol udp or tcp [udp]: " proto || die "no input"; proto=${proto:-udp}
@@ -637,6 +648,7 @@ ask_syslog() {
                 if [[ $(family) == deb ]]; then apt-get install -y -q rsyslog; else dnf install -y rsyslog; fi
             }
             write_syslog_forward "$host" "$port" "$proto"
+            rm -f "$SYSLOG_DECLINED"
             systemctl enable --now rsyslog >/dev/null 2>&1 || true
             systemctl restart rsyslog || echo "WARNING: rsyslog did not restart"
             echo "Logs of every dnshived program now also go to $host:$port ($proto)."
@@ -647,10 +659,16 @@ ask_syslog() {
 }
 
 ask_snmp() {
-    local ver community source user auth priv
-    grep -qs "^$MARK_BEGIN\$" "$SNMP_CONF" && return 0
+    local ver community source user auth priv force=${1-}
+    if [[ -z $force ]]; then
+        [[ ! -e $SNMP_DECLINED ]] || return 0
+        ! grep -qs "^$MARK_BEGIN\$" "$SNMP_CONF" || return 0
+    fi
     echo
-    no_yes "Enable SNMP so a monitoring system can read this host (net-snmp, read only)?" || return 0
+    if [[ -z $force ]] && ! no_yes "Enable SNMP so a monitoring system can read this host (net-snmp, read only)?"; then
+        declined "$SNMP_DECLINED" --snmp
+        return 0
+    fi
     read -r -p "SNMP version 2c or 3 [3]: " ver || die "no input"; ver=${ver:-3}
     read -r -p "Allowed source address or network, e.g. 192.0.2.0/24: " source || die "no input"
     valid_source "$source" || { echo "Not a valid source; skipped."; return 0; }
@@ -667,6 +685,10 @@ ask_snmp() {
         3)
             read -r -p "SNMPv3 user name: " user || die "no input"
             valid_snmp_user "$user" || { echo "Not a valid user name; skipped."; return 0; }
+            if grep -qs "^rouser $user priv\$" "$SNMP_CONF"; then
+                echo "$user exists already, and net-snmp keeps the passwords it first got for a user. Run it again with a new user name; skipped."
+                return 0
+            fi
             ask_secret "Authentication password (8 to 64 characters, no blanks or quotes)" auth && valid_snmp_pass "$auth" || { echo "Not valid or not equal; skipped."; return 0; }
             ask_secret "Privacy password" priv && valid_snmp_pass "$priv" || { echo "Not valid or not equal; skipped."; return 0; }
             write_snmp_v3 "$user" "$auth" "$priv" "$source"
@@ -676,6 +698,7 @@ ask_snmp() {
     unset community auth priv
     systemctl enable --now snmpd >/dev/null 2>&1 || true
     systemctl restart snmpd || echo "WARNING: snmpd did not restart"
+    rm -f "$SNMP_DECLINED"
     echo "SNMP is on for $source. The host firewall is not changed: open UDP 161 yourself if needed."
 }
 
@@ -693,13 +716,14 @@ optional_setup() {
 
 # --- run ---------------------------------------------------------------------
 parse_args() {
-    uninstall=0 purge=0 interactive=1 list=0 setup= want_version= want_branch=
+    uninstall=0 purge=0 interactive=1 list=0 only= setup= want_version= want_branch=
     [[ -t 0 ]] || interactive=0
     while (($#)); do
         case $1 in
             --non-interactive) interactive=0 ;;
             --setup) [[ ${2-} == proxy ]] || die "$usage"; setup=$2; shift ;;
             --list) list=1 ;;
+            --syslog|--snmp) [[ -z $only ]] || die "$usage"; only=${1#--} ;;
             --version) [[ ${2-} =~ ^v[0-9][0-9.]*([~-][0-9A-Za-z.]+)?$ ]] || die "$usage"; want_version=$2; shift ;;
             --branch) [[ ${2-} =~ ^[A-Za-z0-9._/-]+$ ]] || die "$usage"; want_branch=$2; shift ;;
             --uninstall) uninstall=1 ;;
@@ -711,12 +735,19 @@ parse_args() {
     ((uninstall || !purge)) || die "$usage"
     [[ -z $want_version || -z $want_branch ]] || die "$usage"
     ((!list || (!uninstall && !purge && !${#want_version} && !${#want_branch}))) || die "$usage"
+    [[ -z $only ]] || ((!uninstall && !list && !${#setup} && !${#want_version} && !${#want_branch})) || die "$usage"
 }
 
 install_or_update() {
     local have
     stay=0
     [[ -z $setup ]] || ((interactive)) || die "--setup needs a terminal"
+    if [[ -n $only ]]; then
+        ((interactive)) || die "--$only needs a terminal"
+        load_proxy
+        "ask_$only" force
+        return 0
+    fi
     if ((list)); then
         load_proxy
         step "Versions"
@@ -773,7 +804,7 @@ main() {
         DNSHIVED_LOGGING=1 bash "$APP_DIR/install.sh" "$@" 2>&1 | tee -ia "$INSTALL_LOG"
         rc=${PIPESTATUS[0]}
         set -e
-        ((rc == 0 && !uninstall && !list)) && show_code
+        ((rc == 0 && !uninstall && !list && !${#only})) && show_code
         return "$rc"
     fi
 

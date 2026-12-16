@@ -531,3 +531,51 @@ optional_setup`
 		})
 	}
 }
+
+func TestInstallRemembersADeclinedSyslogAndSNMP(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"syslog", "snmp"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			run := func(stdin, call string) string {
+				cmd := exec.Command("bash", "-c", `source "$1"; SYSLOG_DROPIN=$2/rsyslog.d/50.conf SNMP_CONF=$2/snmp/snmpd.conf SYSLOG_DECLINED=$2/no-syslog SNMP_DECLINED=$2/no-snmp; interactive=1
+no_yes() { echo "ASKED"; return 1; }
+yes_no() { return 0; }
+command() { return 0; }
+systemctl() { :; }
+ask_secret() { printf -v "$2" Abcdefgh1; }
+`+call, "bash", script, dir)
+				cmd.Stdin = strings.NewReader(stdin)
+				out, err := cmd.CombinedOutput()
+				if err != nil {
+					t.Fatalf("%v\n%s", err, out)
+				}
+				return string(out)
+			}
+			ask, marker := "ask_"+kind, filepath.Join(dir, "no-"+kind)
+			if out := run("", ask); !strings.Contains(out, "ASKED") || !strings.Contains(out, "--"+kind) {
+				t.Fatalf("first run:\n%s", out)
+			}
+			if out := run("", ask); strings.Contains(out, "ASKED") {
+				t.Fatalf("asked again after a no:\n%s", out)
+			}
+			answers, file := "192.0.2.9\n\n\n", filepath.Join(dir, "rsyslog.d", "50.conf")
+			if kind == "snmp" {
+				answers, file = "2c\n192.0.2.0/24\n", filepath.Join(dir, "snmp", "snmpd.conf")
+			}
+			if out := run(answers, ask+" force"); strings.Contains(out, "ASKED") {
+				t.Fatalf("the option asks whether to set it up:\n%s", out)
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Fatalf("not set up: %v", err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("the remembered no was kept: %v", err)
+			}
+		})
+	}
+}
