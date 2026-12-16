@@ -286,7 +286,9 @@ func watchUsersFile(store *webauth.Store, path string, onChange func()) {
 				continue
 			}
 			mt, sz = m, z
-			if err := store.ReplaceFrom(path); err != nil {
+			err := store.ReplaceFrom(path)
+			clearVerifyCache()
+			if err != nil {
 				log.Printf("[AUTH] users file changed but could not be reloaded: %v — keeping the previous users", err)
 			} else {
 				log.Printf("[AUTH] users file changed — reloaded, cached logins cleared")
@@ -294,7 +296,6 @@ func watchUsersFile(store *webauth.Store, path string, onChange func()) {
 					onChange()
 				}
 			}
-			clearVerifyCache()
 		}
 	}()
 }

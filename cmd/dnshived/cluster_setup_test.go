@@ -447,10 +447,8 @@ func TestBootstrapAdoptHandler_InvalidConfigRejectedNotWritten(t *testing.T) {
 }
 
 func TestBootstrapAdoptHandler_ValidConfigWrittenExactly(t *testing.T) {
-	origReExec := reExecFunc
 	reExecCalled := make(chan struct{}, 1)
-	reExecFunc = func() { reExecCalled <- struct{}{} }
-	defer func() { reExecFunc = origReExec }()
+	defer setReExec(func() { reExecCalled <- struct{}{} })()
 
 	cfgPath := filepath.Join(t.TempDir(), "cluster.json")
 	handler := bootstrapAdoptHandler("REAL-CODE", cfgPath)
@@ -492,7 +490,7 @@ func TestBootstrapAdoptHandler_ValidConfigWrittenExactly(t *testing.T) {
 	select {
 	case <-reExecCalled:
 	case <-time.After(time.Second):
-		t.Error("reExecFunc was never called within 1s of a successful adopt — the scheduled restart is missing")
+		t.Error("the re-exec hook was never called within 1s of a successful adopt — the scheduled restart is missing")
 	}
 }
 
@@ -605,10 +603,8 @@ func TestBootstrapCommitHandler_RejectsZeroCoreNodes(t *testing.T) {
 }
 
 func TestBootstrapCommitHandler_SingleCoreNodeSucceeds(t *testing.T) {
-	origReExec := reExecFunc
 	reExecCalled := make(chan struct{}, 1)
-	reExecFunc = func() { reExecCalled <- struct{}{} }
-	defer func() { reExecFunc = origReExec }()
+	defer setReExec(func() { reExecCalled <- struct{}{} })()
 
 	cfgPath := filepath.Join(t.TempDir(), "cluster.json")
 	state := &builderState{}
@@ -657,15 +653,13 @@ func TestBootstrapCommitHandler_SingleCoreNodeSucceeds(t *testing.T) {
 	select {
 	case <-reExecCalled:
 	case <-time.After(time.Second):
-		t.Error("reExecFunc was never called for self after a successful single-node commit")
+		t.Error("the re-exec hook was never called for self after a successful single-node commit")
 	}
 }
 
 func TestBootstrapCommitHandler_FullSuccessWritesLocalAndPushesRemote(t *testing.T) {
-	origReExec := reExecFunc
 	reExecCalled := make(chan struct{}, 1)
-	reExecFunc = func() { reExecCalled <- struct{}{} }
-	defer func() { reExecFunc = origReExec }()
+	defer setReExec(func() { reExecCalled <- struct{}{} })()
 
 	var workerBGotCode string
 	var workerBGotRole string
@@ -765,15 +759,13 @@ func TestBootstrapCommitHandler_FullSuccessWritesLocalAndPushesRemote(t *testing
 	select {
 	case <-reExecCalled:
 	case <-time.After(time.Second):
-		t.Error("reExecFunc was never called for self after a fully successful commit")
+		t.Error("the re-exec hook was never called for self after a fully successful commit")
 	}
 }
 
 func TestBootstrapCommitHandler_RemoteFailureReportedNotHidden(t *testing.T) {
-	origReExec := reExecFunc
 	reExecCalled := make(chan struct{}, 1)
-	reExecFunc = func() { reExecCalled <- struct{}{} }
-	defer func() { reExecFunc = origReExec }()
+	defer setReExec(func() { reExecCalled <- struct{}{} })()
 
 	workerB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "wrong join code", http.StatusUnauthorized)
@@ -820,7 +812,7 @@ func TestBootstrapCommitHandler_RemoteFailureReportedNotHidden(t *testing.T) {
 	select {
 	case <-reExecCalled:
 	case <-time.After(time.Second):
-		t.Error("reExecFunc was never called for self, even though self's own push succeeded independently of worker-b's failure")
+		t.Error("the re-exec hook was never called for self, even though self's own push succeeded independently of worker-b's failure")
 	}
 }
 

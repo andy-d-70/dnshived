@@ -1284,8 +1284,8 @@ setting once every node is reachable.</strong></p>
 <section class="card" data-w="nodes">
 <h2>Cluster nodes</h2>
 <table class="small fixed-table nodes-table" data-stack>
-<colgroup><col style="width:27%"><col style="width:25%"><col style="width:22%"><col style="width:26%"></colgroup>
-<tr><th>Name</th><th>State</th><th>Version</th><th>Info</th></tr>
+<colgroup><col style="width:var(--nc0,41%)"><col style="width:var(--nc1,25%)"><col style="width:var(--nc2,17%)"><col style="width:var(--nc3,17%)"></colgroup>
+<tr><th>Name<span class="col-grip" data-col="0" title="Drag to resize, double-click to reset"></span></th><th>State<span class="col-grip" data-col="1" title="Drag to resize, double-click to reset"></span></th><th>Version<span class="col-grip" data-col="2" title="Drag to resize, double-click to reset"></span></th><th>Info</th></tr>
 {{range .Rows}}
 <tr>
   <td class="{{.RoleClass}} nodecell"{{if not .FetchError}} title="{{.Status.Role}} · {{.Status.Hostname}} · {{.Node.Addr}} · {{.SysStr}}"{{end}}><span class="vip-slot">{{if .HoldsMgmtVIP}}<span class="vip-badge" title="currently answering as the management-VIP's VRRP MASTER">VIP</span>{{end}}</span><span class="nodename">{{.Nickname}}</span></td>
@@ -1392,13 +1392,13 @@ setting once every node is reachable.</strong></p>
 {{else}}<p class="dim">(no events yet)</p>{{end}}
 </section>
 </div>
-` + overviewRasterScriptHTML + `
+` + overviewRasterScriptHTML + nodeColumnsScriptHTML + `
 
 <script>
 (function(){
   var busy=false,every=10000;
   function sel(){var x=window.getSelection&&window.getSelection();return x&&String(x).length>0}
-  function swap(doc,q){var a=document.querySelector(q),b=doc.querySelector(q);if(a&&b&&a.innerHTML!==b.innerHTML)a.innerHTML=b.innerHTML}
+  function swap(doc,q){var a=document.querySelector(q),b=doc.querySelector(q);if(!a||!b)return;if(a.className!==b.className)a.className=b.className;if(a.innerHTML!==b.innerHTML)a.innerHTML=b.innerHTML}
   function tick(){
     if(busy||document.hidden||sel()||document.querySelector('dialog[open],.card-grid.ov-edit'))return;
     busy=true;

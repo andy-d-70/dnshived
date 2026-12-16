@@ -3,6 +3,12 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Overview, Cluster nodes: node names get more room, and the columns can be resized by dragging the borders in the header row (remembered per browser, double-click resets).
+- Fixed: the status banner on the Overview kept its old colour until the page was reloaded, so "PRODUCTION ACTIVE" could stay amber.
+- Fixed: the option builder wrote options without a dnsmasq name (19, 252) as `option:19` and `option:252`, which dnsmasq refuses. They are written by number.
+- Fixed: after the web users file changed, a cached login with the old password could still be accepted for a moment.
+- Fixed: a renewal arriving late could bring back the scope permissions of a core that had just left the cluster.
+- The token request and renewal endpoints limit the size of the request they read.
 - A committed change to who serves a scope takes effect sooner: each core recomputes as soon as it has the new configuration, instead of at its next 5-second check.
 - Fixed: a planned move of a scope to another core took up to 20 seconds or more, part of it without DHCP. The old core hands its permission back as soon as its relay has closed, but on a cluster with API tokens every core refused that request (401) and waited for the permission to expire. The old core waits until the leases it has just given out have reached the other cores before it does, so the next core cannot offer one of those addresses again. Takes effect once all cores run this version.
 - Scope page: the configuration with its details and a lease usage bar is always on top, editing is collapsed, then reservations (with **Add from shelf**), leases, and the authority checks, which open by themselves when one fails. What you open is remembered per browser.

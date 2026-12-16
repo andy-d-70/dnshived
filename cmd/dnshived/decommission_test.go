@@ -87,10 +87,8 @@ func TestSelfDecommission_NoConfigFileStillReExecs(t *testing.T) {
 	t.Cleanup(func() { currentConfig.Store(origCfg) })
 	currentConfig.Store(nil)
 
-	origReExec := reExecFunc
 	reExecCalled := make(chan struct{}, 1)
-	reExecFunc = func() { reExecCalled <- struct{}{} }
-	t.Cleanup(func() { reExecFunc = origReExec })
+	t.Cleanup(setReExec(func() { reExecCalled <- struct{}{} }))
 
 	selfDecommission(path, "test")
 	select {
@@ -117,9 +115,7 @@ func TestSelfDecommission_RestoresProbeUnitsAndDropsLegacyNFT(t *testing.T) {
 	t.Cleanup(func() { currentConfig.Store(origCfg) })
 	currentConfig.Store(nil)
 
-	origReExec := reExecFunc
-	reExecFunc = func() {}
-	t.Cleanup(func() { reExecFunc = origReExec })
+	t.Cleanup(setReExec(func() {}))
 
 	var enabled []string
 	origEnable := enableUnitFunc

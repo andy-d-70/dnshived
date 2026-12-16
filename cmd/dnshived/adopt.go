@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -180,15 +181,28 @@ func applyAdoptSwitches(names, allowed []string) {
 
 // reExecSoon re-executes once the reply is out. The hook is read now, not when the timer ends.
 func reExecSoon() {
-	reExec := reExecFunc
+	reExec := currentReExec()
 	go func() {
 		time.Sleep(300 * time.Millisecond)
 		reExec()
 	}()
 }
 
-// reExecFunc is reExecAsConfiguredDaemon by default.
-var reExecFunc = reExecAsConfiguredDaemon
+// reExecHook replaces reExecAsConfiguredDaemon in tests. Atomic: goroutines of one test can outlive it and read it
+// while the next test sets its own.
+var reExecHook atomic.Pointer[func()]
+
+func currentReExec() func() {
+	if f := reExecHook.Load(); f != nil {
+		return *f
+	}
+	return reExecAsConfiguredDaemon
+}
+
+func setReExec(f func()) (restore func()) {
+	old := reExecHook.Swap(&f)
+	return func() { reExecHook.Store(old) }
+}
 
 // reExecAsConfiguredDaemon replaces this process's image in place with a
 // fresh invocation of the same binary and the same arguments.

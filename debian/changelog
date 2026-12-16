@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-34) unstable; urgency=medium
+
+  * Development build: size limit on token requests, renewal after a core left, status banner colour, numeric DHCP options in the builder, login cache after a users file change.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 18:24:02 +0100
+
 dnshived (0.9.8.13~dev-33) unstable; urgency=medium
 
   * Development build: a core recomputes scope ownership as soon as it has applied a new configuration.

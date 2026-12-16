@@ -492,9 +492,7 @@ func TestBuildProbeConfig_PopulatesVLANConstructionFields(t *testing.T) {
 }
 
 func TestBootstrapCommitHandler_GeneratesSelfSignedCertWhenNonePasted(t *testing.T) {
-	origReExec := reExecFunc
-	reExecFunc = func() {}
-	defer func() { reExecFunc = origReExec }()
+	defer setReExec(func() {})()
 
 	// coreBootstrapContactAddr always forces port 80.
 	var gotTLSCert, gotTLSKey []byte

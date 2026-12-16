@@ -8,7 +8,7 @@ import (
 // TestMain makes the real re-exec and every helper unit action
 // unreachable for the whole test binary.
 func TestMain(m *testing.M) {
-	reExecFunc = func() {}
+	setReExec(func() {})
 	bootstrapUnitFunc = func(string, string) error { return nil }
 	stopUnitFunc = func(string) error { return nil }
 	enableUnitFunc = func(string) error { return nil }

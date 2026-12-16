@@ -115,6 +115,7 @@ func (m *Manager) ReleaseOwner(nodeID string) []string {
 	var released []string
 	for scope, t := range m.tokens {
 		if t.Owner == nodeID {
+			m.dropped[grantKey{scope, t.Owner, t.Incarnation}] = time.Now().Add(tokenTTL)
 			delete(m.tokens, scope)
 			released = append(released, scope)
 		}
@@ -257,6 +258,9 @@ func (m *Manager) freshSinceStart(w http.ResponseWriter, now, ts int64, node str
 	return false
 }
 
+// maxTokenBytes bounds a request or renewal of one token, both of which are read before they are authenticated.
+const maxTokenBytes = 64 << 10
+
 // handleRequest handles POST /api/v1/token/request — a worker asks to
 // own a scope.
 func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +281,7 @@ func (m *Manager) handleRequest(w http.ResponseWriter, r *http.Request) {
 		Nonce       string `json:"nonce"`
 		HMAC        string `json:"hmac"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTokenBytes)).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
@@ -370,7 +374,7 @@ func (m *Manager) handleRenew(w http.ResponseWriter, r *http.Request) {
 		Nonce     string `json:"nonce"`
 		Timestamp int64  `json:"timestamp"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxTokenBytes)).Decode(&req); err != nil {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}

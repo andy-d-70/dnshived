@@ -463,7 +463,7 @@ func selfDecommission(cfgPath, reason string) {
 
 	if err := finishDecommissionFunc(); err != nil {
 		loglevel.Warnf("[DECOMMISSION] helper finish-decommission (restart watchdog + helper stop): %v — re-executing into bootstrap mode here instead", err)
-		reExecFunc()
+		currentReExec()()
 		return
 	}
 	// The helper stops itself, which stops this unit too, and starts it again a few seconds later. Re-executing here

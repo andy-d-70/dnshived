@@ -233,7 +233,7 @@ function dhcpBuilderAdd_` + textareaID + `(){
   var val = document.getElementById('` + textareaID + `_val');
   var name = sel.value, v = val.value.trim();
   if(v === '') return;
-  var line = 'option:' + name + ',' + v;
+  var line = (/^[0-9]+$/.test(name) ? '' : 'option:') + name + ',' + v;
   var ta = document.getElementById('` + textareaID + `');
   var have = ta.value.split("\n").filter(function(l){ return l !== ''; });
   if(have.indexOf(line) === -1){ have.push(line); }
