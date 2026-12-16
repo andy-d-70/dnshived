@@ -3,6 +3,7 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- A committed change to who serves a scope takes effect sooner: each core recomputes as soon as it has the new configuration, instead of at its next 5-second check.
 - Fixed: a planned move of a scope to another core took up to 20 seconds or more, part of it without DHCP. The old core hands its permission back as soon as its relay has closed, but on a cluster with API tokens every core refused that request (401) and waited for the permission to expire. The old core waits until the leases it has just given out have reached the other cores before it does, so the next core cannot offer one of those addresses again. Takes effect once all cores run this version.
 - Scope page: the configuration with its details and a lease usage bar is always on top, editing is collapsed, then reservations (with **Add from shelf**), leases, and the authority checks, which open by themselves when one fails. What you open is remembered per browser.
 - Ping on a reservation or lease stays on the page and shows the result as a light on the row: green for an answer, red for none.

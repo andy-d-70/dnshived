@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-33) unstable; urgency=medium
+
+  * Development build: a core recomputes scope ownership as soon as it has applied a new configuration.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 16:46:18 +0100
+
 dnshived (0.9.8.13~dev-32) unstable; urgency=medium
 
   * Development build: a core that gives up a scope hands its permission back at once (the release request was refused by API authentication).

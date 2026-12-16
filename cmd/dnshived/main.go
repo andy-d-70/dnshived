@@ -546,7 +546,6 @@ func main() {
 	}
 	// grantsDropped asks for a desired-state pass: a scope was just released.
 	grantsDropped := make(chan struct{}, 1)
-	const dropSettle = 100 * time.Millisecond
 	go func() {
 		// The first pass runs as soon as the peers were probed once, not a full tick later: after a restart this core
 		// can rejoin and reopen its scopes about 5 s sooner.
@@ -554,35 +553,7 @@ func main() {
 		rl.once("start")
 		ticker := time.NewTicker(lease.DefaultRenewInterval)
 		defer ticker.Stop()
-		var lastDropPass time.Time
-		// eventDebounce guards only the event-triggered path against a rapidly
-		// flapping peer causing back-to-back reconciles.
-		const eventDebounce = 750 * time.Millisecond
-		var lastEventFired time.Time
-		for {
-			select {
-			case <-ticker.C:
-				rl.once("timer")
-			case <-grantsDropped:
-				// The releases of one close arrive close together; one pass takes them all.
-				time.Sleep(dropSettle)
-				if wait := eventDebounce - time.Since(lastDropPass); wait > 0 {
-					time.Sleep(wait)
-				}
-				select {
-				case <-grantsDropped:
-				default:
-				}
-				lastDropPass = time.Now()
-				rl.once("scope released")
-			case <-observer.Changed():
-				if time.Since(lastEventFired) < eventDebounce {
-					continue
-				}
-				lastEventFired = time.Now()
-				rl.once("peer reachability change")
-			}
-		}
+		runReconcileTriggers(context.Background(), ticker.C, grantsDropped, configApplied, observer.Changed, rl.once)
 	}()
 
 	// Network-plane-intact watchdog.
@@ -2544,6 +2515,7 @@ func applyLiveConfig(current *config.Cluster, clusterChanged bool, ag *agent.Age
 		if engine != nil {
 			engine.SetScopes(desired.ScopesFromConfig(current.Scopes))
 		}
+		defer signalConfigApplied()
 
 		ag.SetHelper(helper.NewClient(helperSocketFor(current)))
 		setBeaconLinkUp(helperSocketFor(current))
