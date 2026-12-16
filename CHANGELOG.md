@@ -18,7 +18,12 @@
 - What's new: a page (account menu, and a link in the footer's update window) lists the changes shipped with the installed version. With the update check on it also lists newer releases (pre-releases marked) and development builds from the project's branches, marked as not released, with the `install.sh --branch` command. With the check off nothing is asked from GitHub. The package now ships `CHANGELOG.md` in `/usr/share/doc/dnshived`.
 - Translations: texts can come from `languages/`, with English as master and default. The menu and the login page are translated so far (German); everything else is still English.
 
+- The daemon logs every request to put a change on Pending changes: who, how long it took, and whether Pending was updated, there was nothing to stage, or it was refused and why. It names the fields concerned; only the reason for a refusal can quote a value. Passwords and tokens are not logged.
+
 **Fixed**
+- Web interface: an error no longer opens as bare text on a white page. It is shown in the normal page, with the menu, the reason and a **Back** button. Scripts and API clients still get plain text.
+- Reservation shelf (development builds only): importing onto the shelf, **Shelve…** and **Delete…** put the removal of every scope on Pending changes instead of the shelf change, and **Copy to scope…** staged nothing. The daemon now also refuses a request for Pending that has no scopes field while scopes exist.
+- Reservation shelf (development builds only): selecting entries did nothing, so **Copy to the ticked scopes…** answered that none of the selected entries is on the shelf, and filter, sorting and **select all shown** did not work.
 - Reservation import: an address such as 192.168.120.130, whose four parts add up to twelve digits, was read as a MAC address and the line was refused. A MAC written with dots now has to be in the form 0200.5e10.2030.
 
 - With `own_servers` on, the scope page no longer offers to restart a dnsmasq or shows its log.

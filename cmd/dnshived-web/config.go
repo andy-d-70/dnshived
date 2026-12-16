@@ -1331,6 +1331,15 @@ func clusterPushPayloadChange(read, next config.Cluster) configPushPayload {
 	return p
 }
 
+// clusterPushPayloadOn asks for next, scopes included, based on base. Take base before changing what was read: several
+// helpers that build next change its lists in place.
+func clusterPushPayloadOn(base json.RawMessage, next config.Cluster) configPushPayload {
+	p := clusterPushPayloadNoBase(next)
+	p.Scopes = next.Scopes
+	p.Base = base
+	return p
+}
+
 // replicatedBase is the cluster-wide part of c as the configuration journal compares it; nil if it cannot be built.
 func replicatedBase(c config.Cluster) json.RawMessage {
 	t, err := cfgjournal.Replicated(&c)

@@ -154,96 +154,101 @@ func toMap(c *config.Cluster) (map[string]json.RawMessage, error) {
 // stageLocked stages a whole candidate the way the existing web sends it: its replicated part becomes staged items
 // (changes against the current candidate), its secret and identity fields go to the per-core candidate file. The
 // caller holds cfgWriteMu.
-func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, author string) error {
+func (j *cfgJournalRuntime) stageLocked(dataDir string, next *config.Cluster, author string) (items int, own bool, err error) {
 	live, err := datastore.Load(j.path)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	pd, err := j.pendingLocked()
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	lt, err := cfgjournal.Replicated(live)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	mat, err := pd.Materialize(lt)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	nt, err := cfgjournal.Replicated(next)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	changes, err := cfgjournal.FromChange(cfgJournalDoc, mat, nt, 0)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
-	if err := j.stageItemsLocked(pd, lt, changes, author, next); err != nil {
+	if items, err = j.stageItemsLocked(pd, lt, changes, author, next); err != nil {
 		var ce *cfgjournal.ConflictError
 		if !errors.As(err, &ce) {
-			return err
+			return 0, false, err
 		}
-		if rerr := j.restageLocked(mat, nt, author, ce, next); rerr != nil {
-			return rerr
+		if items, err = j.restageLocked(mat, nt, author, ce, next); err != nil {
+			return 0, false, err
 		}
 	}
 	if excludedChanged(live, next) {
 		old, _, _ := loadCandidateConfig(dataDir)
 		recordCandidateAuthors(dataDir, live, old, next, author)
-		return datastore.SavePending(dataDir, next)
+		if err := datastore.SavePending(dataDir, next); err != nil {
+			return items, false, err
+		}
+		return items, true, nil
 	}
 	if err := datastore.DiscardPending(dataDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return items, false, err
 	}
-	return removeCandidateAuthors(dataDir)
+	return items, false, removeCandidateAuthors(dataDir)
 }
 
-func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, changes []cfgjournal.Entry, author string, own *config.Cluster) error {
+func (j *cfgJournalRuntime) stageItemsLocked(pd cfgjournal.Pending, lt any, changes []cfgjournal.Entry, author string, own *config.Cluster) (int, error) {
 	if len(changes) == 0 {
-		return nil
+		return 0, nil
 	}
 	entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
 	if err != nil || len(entries) == 0 {
-		return err
+		return 0, err
 	}
 	if err := j.validateStaged(lt, pd, changes, own); err != nil {
-		return err
+		return 0, err
 	}
-	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
-	return err
+	if _, err := j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries); err != nil {
+		return 0, err
+	}
+	return len(entries), nil
 }
 
 // restageLocked handles a stage that lost the race against another core staging the same change (the web sends a
 // whole candidate to every core at once): once this core holds the revision that conflicted, it stages what is still
 // missing, unless someone else staged a different value on a path it wants to change; then the conflict stands.
-func (j *cfgJournalRuntime) restageLocked(before, want any, author string, conflict *cfgjournal.ConflictError, own *config.Cluster) error {
+func (j *cfgJournalRuntime) restageLocked(before, want any, author string, conflict *cfgjournal.ConflictError, own *config.Cluster) (int, error) {
 	deadline := time.Now().Add(proposeWait)
 	for j.store.View().Rev() < conflict.Rev && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	live, err := datastore.Load(j.path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	pd, err := j.pendingLocked()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	lt, err := cfgjournal.Replicated(live)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	now, err := pd.Materialize(lt)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	changes, ok, err := restageChanges(before, now, want)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !ok {
-		return conflict
+		return 0, conflict
 	}
 	return j.stageItemsLocked(pd, lt, changes, author, own)
 }
@@ -375,15 +380,20 @@ type stageRequest struct {
 // candidate file.
 func (j *cfgJournalRuntime) handlePendingStage(dataDir func() string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		lg := newStageLog("item changes")
+		defer lg.write()
 		var req stageRequest
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxStageBody))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
+			lg.refuse(http.StatusBadRequest, "bad request")
 			writeJSON(w, http.StatusBadRequest, proposeAnswer{Error: "bad request: " + err.Error()})
 			return
 		}
+		lg.author, lg.changes = req.Author, req.Changes
 		for i := range req.Changes {
 			if cfgjournal.Excluded[strings.SplitN(req.Changes[i].Path, "/", 2)[0]] {
+				lg.refuse(http.StatusBadRequest, "secret or identity field sent as a change")
 				writeJSON(w, http.StatusBadRequest, proposeAnswer{Error: "secret and identity fields are sent in own, never as changes"})
 				return
 			}
@@ -391,12 +401,15 @@ func (j *cfgJournalRuntime) handlePendingStage(dataDir func() string) http.Handl
 		}
 		cfgWriteMu.Lock()
 		defer cfgWriteMu.Unlock()
-		if err := j.stageChangesLocked(req.Changes, req.Author, req.Own); err != nil {
+		var err error
+		if lg.items, err = j.stageChangesLocked(req.Changes, req.Author, req.Own); err != nil {
+			lg.refuse(proposeStatus(err), err.Error())
 			writeJSON(w, proposeStatus(err), proposeError(err))
 			return
 		}
 		if req.Own != nil {
-			if err := j.stageOwnLocked(dataDir(), req.Own, req.Author); err != nil {
+			if lg.own, err = j.stageOwnLocked(dataDir(), req.Own, req.Author); err != nil {
+				lg.refuse(http.StatusInternalServerError, err.Error())
 				writeJSON(w, http.StatusInternalServerError, proposeAnswer{Error: err.Error()})
 				return
 			}
@@ -407,56 +420,61 @@ func (j *cfgJournalRuntime) handlePendingStage(dataDir func() string) http.Handl
 
 // stageChangesLocked stages item changes with their based-on values (refused on conflict, validated as a whole). The
 // caller holds cfgWriteMu.
-func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, author string, own *config.Cluster) error {
+func (j *cfgJournalRuntime) stageChangesLocked(changes []cfgjournal.Entry, author string, own *config.Cluster) (int, error) {
 	if len(changes) == 0 {
-		return nil
+		return 0, nil
 	}
 	live, err := datastore.Load(j.path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	lt, err := cfgjournal.Replicated(live)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	pd, err := j.pendingLocked()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	entries, err := pd.Stage(lt, changes, author, time.Now().UnixMilli())
 	if err != nil {
-		return j.keepRefused(err, changes, author)
+		return 0, j.keepRefused(err, changes, author)
 	}
 	if len(entries) == 0 {
-		return nil
+		return 0, nil
 	}
 	if err := j.validateStaged(lt, pd, changes, own); err != nil {
-		return err
+		return 0, err
 	}
-	_, err = j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries)
-	return err
+	if _, err := j.propose(cfgjournal.Meta{Author: author, Origin: 2, TimeMs: time.Now().UnixMilli()}, entries); err != nil {
+		return 0, err
+	}
+	return len(entries), nil
 }
 
 // stageOwnLocked keeps the staged secret and identity fields in this core's candidate file; when they equal the live
 // configuration the file is removed. The caller holds cfgWriteMu.
-func (j *cfgJournalRuntime) stageOwnLocked(dataDir string, own *config.Cluster, author string) error {
+func (j *cfgJournalRuntime) stageOwnLocked(dataDir string, own *config.Cluster, author string) (staged bool, err error) {
 	live, err := datastore.Load(j.path)
 	if err != nil {
-		return err
+		return false, err
 	}
 	next, err := withExcluded(live, own)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !excludedChanged(live, next) {
 		if err := datastore.DiscardPending(dataDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return false, err
 		}
-		return removeCandidateAuthors(dataDir)
+		return false, removeCandidateAuthors(dataDir)
 	}
 	old, _, _ := loadCandidateConfig(dataDir)
 	recordCandidateAuthors(dataDir, live, old, next, author)
-	return datastore.SavePending(dataDir, next)
+	if err := datastore.SavePending(dataDir, next); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type commitRequest struct {

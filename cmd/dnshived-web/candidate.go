@@ -165,6 +165,12 @@ func firstReachableCandidate(nodes []NodeConfig) (c config.Cluster, exists bool,
 
 // currentEditableConfig is what every edit FORM reads its baseline from.
 func currentEditableConfig(nodes []NodeConfig) (c config.Cluster, node NodeConfig, isPending bool, err error) {
+	// A core refuses a staging request without scopes, and an empty map read back from one is nil.
+	defer func() {
+		if err == nil && c.Scopes == nil {
+			c.Scopes = map[string]config.ScopeConfig{}
+		}
+	}()
 	var lastErr error
 	liveFallback, haveLiveFallback := config.Cluster{}, false
 	var liveNode NodeConfig

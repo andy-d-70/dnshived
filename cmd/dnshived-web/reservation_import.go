@@ -833,6 +833,7 @@ func handleResImportStage(ref *configRef) http.HandlerFunc {
 			http.Error(w, "scope not present in cluster config: "+target, http.StatusNotFound)
 			return
 		}
+		base := replicatedBase(c)
 		checkedRows := resCheckImportTo(c, target, rows, shelf)
 		var next config.ScopeConfig
 		var shelfNext config.Cluster
@@ -855,7 +856,7 @@ func handleResImportStage(ref *configRef) http.HandlerFunc {
 			return
 		}
 		if shelf {
-			pushCandidateAndRenderResult(w, cfg, clusterPushPayloadFrom(shelfNext), user, "/shelf", "go to the shelf")
+			pushCandidateAndRenderResult(w, cfg, clusterPushPayloadOn(base, shelfNext), user, "/shelf", "go to the shelf")
 			return
 		}
 		payload := clusterPushPayloadFrom(c)

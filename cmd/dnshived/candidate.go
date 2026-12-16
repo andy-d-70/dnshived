@@ -37,6 +37,13 @@ func discardCandidateConfig(dataDir string) error {
 
 // applyCandidateUpdate is POST /api/v1/candidate's core logic — the
 // staged-config counterpart to applyConfigUpdate.
+const noScopesField = "the request has no scopes: staging it would remove every scope. Nothing was staged"
+
+// missingScopes reports a request that left the scopes out. Removing the last scope sends an empty map, not nothing.
+func missingScopes(live *config.Cluster, upd configUpdate) bool {
+	return upd.Scopes == nil && !upd.OwnOnly && len(live.Scopes) > 0
+}
+
 func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int, body interface{}) {
 	if j := cfgJournal.Load(); j != nil {
 		return applyCandidateThroughJournal(j, dataDir, cfgPath, upd)
@@ -46,6 +53,10 @@ func applyCandidateUpdate(dataDir, cfgPath string, upd configUpdate) (status int
 	live, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load live config: " + err.Error()}
+	}
+
+	if missingScopes(live, upd) {
+		return http.StatusBadRequest, map[string]string{"error": noScopesField}
 	}
 
 	accessUpd, err := parseAccessUpdate(upd.Access)
@@ -112,12 +123,23 @@ func discardCandidateScope(dataDir, cfgPath, scope string) error {
 
 // applyCandidateThroughJournal stages a whole candidate as the existing web sends it while the configuration journal
 // runs: the cluster-wide part as staged items, secrets and identity in the per-core candidate file.
-func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string, upd configUpdate) (int, interface{}) {
+func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string, upd configUpdate) (status int, body interface{}) {
+	lg := newStageLog("whole configuration")
+	lg.author = upd.Author
+	defer func() {
+		if status != http.StatusOK {
+			lg.refuse(status, body)
+		}
+		lg.write()
+	}()
 	cfgWriteMu.Lock()
 	defer cfgWriteMu.Unlock()
 	live, err := datastore.Load(cfgPath)
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "load live config: " + err.Error()}
+	}
+	if missingScopes(live, upd) {
+		return http.StatusBadRequest, map[string]string{"error": noScopesField}
 	}
 	accessUpd, err := parseAccessUpdate(upd.Access)
 	if err != nil {
@@ -139,7 +161,7 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	}
 	if upd.OwnOnly {
 		// The shared part, and what it may conflict with, is checked by the core that stages it.
-		if err := j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
+		if lg.own, err = j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
 			return http.StatusInternalServerError, map[string]string{"error": "stage this core's own fields: " + err.Error()}
 		}
 		return http.StatusOK, map[string]interface{}{"ok": true, "journal": true}
@@ -148,7 +170,7 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 		return http.StatusConflict, map[string]string{"error": err.Error()}
 	}
 	if len(upd.Base) == 0 {
-		if err := j.stageLocked(dataDir, &next, upd.Author); err != nil {
+		if lg.items, lg.own, err = j.stageLocked(dataDir, &next, upd.Author); err != nil {
 			return proposeStatus(err), proposeError(err)
 		}
 		return http.StatusOK, map[string]interface{}{"ok": true, "journal": true, "warnings": result.Warnings}
@@ -165,10 +187,11 @@ func applyCandidateThroughJournal(j *cfgJournalRuntime, dataDir, cfgPath string,
 	if err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": err.Error()}
 	}
-	if err := j.stageChangesLocked(changes, upd.Author, &next); err != nil {
+	lg.changes = changes
+	if lg.items, err = j.stageChangesLocked(changes, upd.Author, &next); err != nil {
 		return proposeStatus(err), proposeError(err)
 	}
-	if err := j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
+	if lg.own, err = j.stageOwnLocked(dataDir, &next, upd.Author); err != nil {
 		return http.StatusInternalServerError, map[string]string{"error": "stage this core's own fields: " + err.Error()}
 	}
 	return http.StatusOK, map[string]interface{}{"ok": true, "journal": true, "warnings": result.Warnings}

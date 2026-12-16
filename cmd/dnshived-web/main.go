@@ -398,7 +398,7 @@ func main() {
 		handler = vipHostMiddleware(liveVIPHost, cfg.ExternalHosts, scheme, port, mux, floating)
 	}
 	allowedOrigins := func() []string { return append([]string{ref.Load().VIPHost}, cfg.ExternalHosts...) }
-	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(withLanguage(handler))))))
+	handler = accessGuard(securityHeaders(sameOriginGuard(allowedOrigins, limitBody(compressResponses(withLanguage(withErrorPages(handler)))))))
 	primeAccess(ref)
 	go runAccessRefresh(context.Background(), ref)
 	go runProbeNodesCheck(context.Background(), ref)

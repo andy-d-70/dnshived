@@ -271,9 +271,10 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="shelf" value="{{.Key}}" aria-label="Select {{.Res.MAC}}"></td>
 <td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
 {{end}}</tbody></table></div>
+<script type="application/json" id="all-shelf">[]</script>
 {{else}}<p class="dim">The shelf is empty. Select reservations in a scope and choose Shelve.</p>{{end}}
 </section>
-`))
+` + selectionHTML + clientListHTML))
 
 type shelfCopyPage struct {
 	Keys  []string
@@ -386,7 +387,8 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 				http.Error(w, "no backup could be made, nothing was deleted: "+strings.Join(failed, "; "), http.StatusBadGateway)
 				return
 			}
-			payload := clusterPushPayloadFrom(shelfRemove(c, entries))
+			base := replicatedBase(c)
+			payload := clusterPushPayloadOn(base, shelfRemove(c, entries))
 			user, _ := userFromContext(r)
 			pushCandidateAndRenderResult(w, cfg, payload, user, "/shelf", "back to the shelf")
 		default:
@@ -422,6 +424,7 @@ func handleShelfStage(ref *configRef) http.HandlerFunc {
 		for _, e := range shelfSelected(c, keys) {
 			byKey[e.Key()] = e
 		}
+		base := replicatedBase(c)
 		out := shelfStageCopy(c, dests, keys, byKey, func(di, i int) (string, bool) {
 			return r.PostForm.Get(fmt.Sprintf("ip_%d_%d", di, i)), take[fmt.Sprintf("%d:%d", di, i)]
 		}, r.PostForm.Get("remove") == "1")
@@ -429,8 +432,7 @@ func handleShelfStage(ref *configRef) http.HandlerFunc {
 			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: strings.Join(dests, ", "), Title: "Nothing staged", Note: "Nothing could be copied. " + strings.Join(out.left, "; ")}, "shelf")
 			return
 		}
-		payload := clusterPushPayloadFrom(out.cluster)
-		payload.Scopes = out.cluster.Scopes
+		payload := clusterPushPayloadOn(base, out.cluster)
 		user, _ := userFromContext(r)
 		id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) copied from the shelf to %d scope(s)", out.added, len(dests)), Skipped: out.left})
 		if err != nil {
