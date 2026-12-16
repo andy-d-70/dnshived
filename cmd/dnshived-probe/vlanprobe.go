@@ -32,6 +32,9 @@ type vlanProbeResponse struct {
 	InUse  []string         `json:"in_use,omitempty"`
 }
 
+// maxVLANProbeOffers bounds the answer: anything on the VLAN can reply, under as many server ids as it likes.
+const maxVLANProbeOffers = 16
+
 var (
 	vlanProbeMu        sync.Mutex
 	vlanProbeWait      = 4 * time.Second
@@ -112,7 +115,7 @@ func runVLANProbe(helper vlanProbeHelper, knownPath, dev string, req vlanProbeRe
 		seen := map[string]bool{}
 		for _, o := range res.Offers {
 			server := o.ServerID.String()
-			if o.ServerID == nil || seen[server] {
+			if o.ServerID == nil || seen[server] || len(resp.Offers) == maxVLANProbeOffers {
 				continue
 			}
 			seen[server] = true

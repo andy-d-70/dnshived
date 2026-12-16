@@ -80,3 +80,20 @@ func TestRunVLANProbe(t *testing.T) {
 		}
 	})
 }
+
+func TestRunVLANProbeCapsTheAnswers(t *testing.T) {
+	oldProbe, oldExists := dhcpProbeFn, ifaceExistsFn
+	t.Cleanup(func() { dhcpProbeFn, ifaceExistsFn = oldProbe, oldExists })
+	ifaceExistsFn = func(string) (*net.Interface, error) { return &net.Interface{}, nil }
+	dhcpProbeFn = func(string, time.Duration, dhcpprobe.Options) (dhcpprobe.Result, error) {
+		var res dhcpprobe.Result
+		for i := 0; i < 500; i++ {
+			res.Offers = append(res.Offers, dhcpprobe.Offer{ServerID: net.IPv4(10, 1, byte(i>>8), byte(i)), YourIP: net.IPv4(10, 0, 0, 7)})
+		}
+		return res, nil
+	}
+	resp, err := runVLANProbe(&fakeVLANProbeHelper{}, filepath.Join(t.TempDir(), "known.json"), "trunk0", vlanProbeRequest{VLANID: 120, Discover: true})
+	if err != nil || len(resp.Offers) != maxVLANProbeOffers {
+		t.Fatalf("%d offers, %v", len(resp.Offers), err)
+	}
+}
