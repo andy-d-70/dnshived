@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-25) unstable; urgency=medium
+
+  * Development build: probe any seen VLAN for DHCP and create a scope from an answer.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 08:42:37 +0100
+
 dnshived (0.9.8.13~dev-24) unstable; urgency=medium
 
   * Development build: VLANs seen list inside its tab, VIP default in Probe and create, fixes from a code audit.

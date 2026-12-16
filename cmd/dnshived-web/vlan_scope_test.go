@@ -86,7 +86,7 @@ func TestVLANScopePagesRender(t *testing.T) {
 		w := httptest.NewRecorder()
 		renderTemplate(w, vlanScopeTmpl, page, "t")
 		b := w.Body.String()
-		if !strings.Contains(b, "Scope from VLAN 120") || strings.Contains(b, "<i>") || strings.Contains(b, "<b>x</b>") {
+		if !strings.Contains(b, "VLAN 120") || strings.Contains(b, "<i>") || strings.Contains(b, "<b>x</b>") {
 			t.Errorf("%s page broken or unescaped:\n%s", name, b)
 		}
 	}
@@ -128,5 +128,37 @@ func TestVLANFormVIPDefault(t *testing.T) {
 				t.Fatalf("got %s, want %s", f.VIP, tt.want)
 			}
 		})
+	}
+}
+
+func TestVLANProbeResultPage(t *testing.T) {
+	offer := []vlanPick{{vlanScopeForm: vlanScopeForm{Server: "10.20.120.1"}, OfferJSON: "{}"}}
+	tests := []struct {
+		name         string
+		page         vlanScopePage
+		want, unwant string
+	}{
+		{"an answer, no scope yet", vlanScopePage{VLAN: 120, Probed: true, Offers: offer}, "Create a scope from this", "This VLAN is scope"},
+		{"an answer on a scope's VLAN", vlanScopePage{VLAN: 120, Probed: true, Scope: "office", Offers: offer}, "This VLAN is scope", "Create a scope from this"},
+		{"no answer", vlanScopePage{VLAN: 120, Probed: true}, "No DHCP server answered", "Create a scope from this"},
+		{"no answer on a scope's VLAN", vlanScopePage{VLAN: 120, Probed: true, Scope: "office"}, "Probe again", "by hand"},
+		{"the probe failed", vlanScopePage{VLAN: 120, Errors: []string{"the probe host did not answer"}}, "did not answer", "No DHCP server answered"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			renderTemplate(w, vlanScopeTmpl, tt.page, "t")
+			if b := w.Body.String(); !strings.Contains(b, tt.want) || strings.Contains(b, tt.unwant) {
+				t.Fatalf("want %q and not %q in:\n%s", tt.want, tt.unwant, b)
+			}
+		})
+	}
+}
+
+func TestVLANsSeenEveryRowCanBeProbed(t *testing.T) {
+	w := httptest.NewRecorder()
+	renderTemplate(w, vlansSeenTmpl, vlansSeenData{Rows: []vlansSeenRow{{Host: "p", Probe: true}, {Host: "p", Probe: true, AddURL: "/scopes/wizard"}}}, "t")
+	if n := strings.Count(w.Body.String(), ">Probe DHCP<"); n != 2 {
+		t.Fatalf("%d buttons", n)
 	}
 }

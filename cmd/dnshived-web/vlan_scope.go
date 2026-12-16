@@ -96,6 +96,10 @@ type vlanScopeForm struct {
 }
 
 type vlanScopePage struct {
+	Host, Interface string
+	// Scope is the scope this VLAN already is, if any.
+	Scope  string
+	Probed bool
 	Errors []string
 	Offers []vlanPick
 	Form   *vlanScopeForm
@@ -416,7 +420,13 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 			http.Error(w, "could not read current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		page := vlanScopePage{VLAN: vlan}
+		page := vlanScopePage{VLAN: vlan, Host: host.Addr, Interface: iface}
+		for _, name := range slices.Sorted(maps.Keys(c.Scopes)) {
+			if sc := c.Scopes[name]; sc.VLANID == vlan && sc.Parent == iface {
+				page.Scope = name
+				break
+			}
+		}
 		switch r.PostForm.Get("action") {
 		case "pick":
 			var o vlanOffer
@@ -460,15 +470,10 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 			return
 		default:
 			reply, err := vlanProbeCall(host, iface, vlan, true, nil)
-			switch {
-			case err != nil:
+			if err != nil {
 				page.Errors = []string{err.Error()}
-			case len(reply.Offers) == 0:
-				page.Errors = []string{fmt.Sprintf("No DHCP server answered on VLAN %d. You can still add the scope by hand.", vlan)}
-			case len(reply.Offers) == 1:
-				f := vlanFormFromOffer(c, host.Addr, iface, vlan, reply.Offers[0])
-				page.Form = &f
-			default:
+			} else {
+				page.Probed = true
 				for _, o := range reply.Offers {
 					js, err := json.Marshal(o)
 					if err != nil {
@@ -483,21 +488,26 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 	}
 }
 
+const vlanProbeAgainHTML = `<div style="display:flex;gap:.5rem;align-items:center"><a href="/probes#tab-vlans" class="btn-cancel">Back</a>
+<form method="post" action="/probes/vlans/scope"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit">Probe again</button></form>
+{{if not .Scope}}<a class="lbtn" href="/scopes/wizard?vlan_id={{.VLAN}}">Add a scope by hand…</a>{{end}}</div>`
+
 var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype html>
 <title>dnshived-web — scope from VLAN {{.VLAN}}</title>
 ` + styleHTML + navHTML + `
-<div class="pagehead"><h1>Scope from VLAN {{.VLAN}}</h1></div>
+<div class="pagehead"><h1>{{if .Form}}Scope from VLAN {{.VLAN}}{{else}}DHCP on VLAN {{.VLAN}}{{end}}</h1></div>
 {{range .Errors}}<p class="crit" role="alert">{{.}}</p>{{end}}
 {{if .Offers}}
-<p class="warn" title="One of them may not belong on this VLAN: check before you take its values over.">{{len .Offers}} DHCP servers answer on VLAN {{.VLAN}}. Choose whose values to start from.</p>
+{{if gt (len .Offers) 1}}<p class="warn" title="One of them may not belong on this VLAN: check before you take its values over.">{{len .Offers}} DHCP servers answer on VLAN {{.VLAN}}.</p>{{else}}<p class="ok">One DHCP server answers on VLAN {{.VLAN}}.</p>{{end}}
+{{with .Scope}}<p class="dim">This VLAN is scope <a href="/scopes/{{.}}">{{.}}</a>.</p>{{end}}
 <div class="card-grid" style="grid-template-rows:auto">{{range .Offers}}<section class="card"><h2 class="mono">{{.Server}}</h2>
 <table class="kv-table small"><tr><td>Offered</td><td>{{.Offered}}</td></tr><tr><td>Network</td><td>{{.Network}}</td></tr>
 <tr><td>Gateway</td><td>{{or .Gateway "not sent"}}</td></tr><tr><td>DNS</td><td>{{or .DNS "not sent"}}</td></tr>
 <tr><td>Domain</td><td>{{or .Domain "not sent"}}</td></tr><tr><td>Lease time</td><td>{{or .Lease "not sent"}}</td></tr></table>
-<form method="post" action="/probes/vlans/scope"><input type="hidden" name="action" value="pick"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="offer" value="{{.OfferJSON}}">
-<p class="form-actions"><button type="submit" class="btn-primary">Use this one</button></p></form>
+{{if not $.Scope}}<form method="post" action="/probes/vlans/scope"><input type="hidden" name="action" value="pick"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="offer" value="{{.OfferJSON}}">
+<p class="form-actions"><button type="submit" class="btn-primary">Create a scope from this…</button></p></form>{{end}}
 </section>{{end}}</div>
-<p><a href="/probes/vlans" class="btn-cancel">Cancel</a></p>
+` + vlanProbeAgainHTML + `
 {{else}}{{with .Form}}
 <section class="card pend-card" style="max-width:1100px">
 <form method="post" action="/probes/vlans/scope">
@@ -524,6 +534,8 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <p class="form-actions"><a href="/probes/vlans" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the addresses and stage</button></p>
 </form>
 </section>
-{{else}}<p><a href="/probes/vlans" class="btn-cancel">Back</a> <a class="lbtn" href="/scopes/wizard?vlan_id={{.VLAN}}">Add a scope by hand…</a></p>
+{{else}}{{if .Probed}}<p>No DHCP server answered on VLAN {{.VLAN}} within 4 seconds.</p>
+{{with .Scope}}<p class="dim">This VLAN is scope <a href="/scopes/{{.}}">{{.}}</a>.</p>{{end}}{{end}}
+` + vlanProbeAgainHTML + `
 {{end}}{{end}}
 `))
