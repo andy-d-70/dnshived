@@ -210,7 +210,9 @@ func zoneTTL(s string) (int, bool) {
 		if unit == 0 || err != nil || n < 0 || n > 1<<31 {
 			return 0, false
 		}
-		total += n * unit
+		if total += n * unit; total >= 1<<31 {
+			return 0, false
+		}
 		start = i + 1
 	}
 	return total, start > 0 && start == len(s) && total < 1<<31

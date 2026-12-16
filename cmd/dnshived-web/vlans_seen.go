@@ -31,6 +31,7 @@ type vlansSeenServer struct {
 }
 
 type vlansSeenData struct {
+	Part    bool
 	Rows    []vlansSeenRow
 	Errs    []string
 	NoHosts bool
@@ -126,14 +127,14 @@ func sortStrings(s []string) {
 	}
 }
 
-var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`<!doctype html>
+var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`{{if not .Part}}<!doctype html>
 <title>dnshived-web — VLANs seen</title>
 ` + styleHTML + `
 ` + navHTML + `
 <h1>VLANs seen</h1>
 <p><a href="/probes">&larr; back to Probes</a></p>
 <p class="dim">What the probe host hears on its trunk, without sending anything: VLAN tags, DHCP servers answering there and the networks the addresses point to. A VLAN without a scope can be turned into one; the wizard opens with the VLAN and the network filled in, and nothing is saved until you finish it.</p>
-{{if .NoHosts}}<p class="dim">No probe host is configured.</p>{{end}}
+{{end}}{{if .NoHosts}}<p class="dim">No probe host is configured.</p>{{end}}
 {{range .Errs}}<p class="warn" title="The probe host did not answer GET /api/v1/vlans-seen.">{{.}}</p>{{end}}
 {{if .Rows}}<table class="list" style="width:100%;table-layout:fixed">
 <colgroup><col style="width:6rem"><col style="width:8rem"><col style="width:10rem"><col><col style="width:16rem"><col style="width:8rem"><col style="width:12rem"></colgroup>
@@ -152,7 +153,7 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`<!doctype htm
 func handleVLANsSeen(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := ref.Load()
-		data := vlansSeenData{NoHosts: len(cfg.ProbeHosts) == 0}
+		data := vlansSeenData{NoHosts: len(cfg.ProbeHosts) == 0, Part: r.URL.Query().Get("part") == "1"}
 		if !data.NoHosts {
 			c, _, _, err := currentEditableConfig(nodesIncludingSelf(cfg))
 			if err != nil {

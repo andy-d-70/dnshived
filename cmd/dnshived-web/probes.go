@@ -839,7 +839,24 @@ never accepts a second server.</p>
 <section class="tab-pane" id="tab-vlans" data-tab="VLANs seen" data-tab-order="6">
 <h3 id="vlans">VLANs seen</h3>
 <p class="dim">The VLANs, DHCP servers and networks the probe host hears on its trunk, without sending anything. A VLAN without a scope can be turned into one.
-<a href="/probes/vlans">Open the list</a>.</p>
+</p>
+<div id="vlans-list"><p class="dim">Loading&hellip; <a href="/probes/vlans">Open as a page</a></p></div>
+<script>
+(function(){
+  var box = document.getElementById('vlans-list');
+  var seen = new IntersectionObserver(function(es){
+    if (!es.some(function(e){ return e.isIntersecting; })) return;
+    seen.disconnect();
+    fetch('/probes/vlans?part=1').then(function(r){
+      if (!r.ok || r.redirected) throw new Error(r.status);
+      return r.text();
+    }).then(function(t){ box.innerHTML = t; }).catch(function(){
+      box.innerHTML = '<p class="warn">The list could not be loaded. <a href="/probes/vlans">Open as a page</a></p>';
+    });
+  });
+  seen.observe(document.getElementById('tab-vlans'));
+})();
+</script>
 </section>
 
 <section class="tab-pane" id="tab-behavior" data-tab="Behavior" data-tab-order="5">

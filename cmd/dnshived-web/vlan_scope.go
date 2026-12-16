@@ -164,10 +164,8 @@ func vlanFormFromOffer(c config.Cluster, host, iface string, vlan int, o vlanOff
 		if p, err := a.Prefix(bits); err == nil {
 			f.Network = p.String()
 			suffix := uint64(250)
-			if d := c.ScopeDefaults; d != nil {
-				if n, err := strconv.Atoi(d.VIPSuffix); err == nil && n > 0 {
-					suffix = uint64(n)
-				}
+			if n, err := strconv.Atoi(scopeVIPSuffix(c)); err == nil && n > 0 && n < 255 {
+				suffix = uint64(n)
 			}
 			if vip := batchNum4(ip4Base(p) + suffix); p.Contains(vip) {
 				f.VIP = vip.String()
@@ -271,8 +269,8 @@ func vlanAddrList(field, s string) ([]string, error) {
 func vlanBuildScope(c config.Cluster, f vlanScopeForm) (config.ScopeConfig, []string) {
 	var errs []string
 	add := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
-	if f.Name == "" {
-		add("name: enter a name")
+	if !config.ValidScopeName(f.Name) {
+		add("name: %q cannot be used as a scope name", f.Name)
 	} else if _, taken := c.Scopes[f.Name]; taken {
 		add("name: a scope called %s exists already", f.Name)
 	}
@@ -440,7 +438,8 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 			if p, err := netip.ParsePrefix(sc.VIP); err == nil {
 				check = append(check, vlanCoreAddrs(c, p.Masked())...)
 			}
-			reply, err := vlanProbeCall(host, iface, vlan, false, check)
+			// On the interface the scope will use, which need not be the one the VLAN was heard on.
+			reply, err := vlanProbeCall(host, f.Parent, f.VLAN, false, check)
 			if err != nil {
 				page.Errors = []string{"Nothing was staged, because the addresses could not be checked: " + err.Error()}
 				break

@@ -13,6 +13,9 @@ type importLine struct {
 	text, note, bad string
 }
 
+// maxParenthesisLines bounds how far a ( is followed to its ).
+const maxParenthesisLines = 500
+
 const dnsmasqAddressNote = "dnsmasq answers this for every name below it as well; only the name itself is imported"
 
 // importLines splits pasted text into record lines: a record in parentheses becomes one line, a hosts line with several
@@ -28,6 +31,9 @@ func importLines(text string) (out []importLine, cut bool) {
 			raw, i = joined, last
 		}
 		out = append(out, expandImportLine(raw)...)
+		if len(out) > importMaxLines {
+			return out[:importMaxLines], true
+		}
 	}
 	return out, cut
 }
@@ -66,7 +72,7 @@ func joinParentheses(raws []string, i int) (joined string, last int, ok bool) {
 	}
 	var b strings.Builder
 	b.WriteString(clean)
-	for j := i + 1; j < len(raws); j++ {
+	for j := i + 1; j < len(raws) && j-i < maxParenthesisLines; j++ {
 		c, o := scanParentheses(raws[j])
 		b.WriteString(" " + c)
 		if open += o; open <= 0 {
@@ -134,6 +140,9 @@ func expandHostRecord(trim string) []importLine {
 	for _, name := range names {
 		for _, addr := range addrs {
 			typ, _ := addrType(addr)
+			if len(out) > importMaxLines {
+				return out
+			}
 			out = append(out, importLine{text: dnsmasqZoneLine(name, ttl, addr, typ)})
 		}
 	}

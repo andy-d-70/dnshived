@@ -48,6 +48,8 @@ func TestVLANBuildScopeRefuses(t *testing.T) {
 		edit func(*vlanScopeForm)
 		want string
 	}{
+		{"name with a path", func(f *vlanScopeForm) { f.Name = "../etc" }, "cannot be used as a scope name"},
+		{"no name", func(f *vlanScopeForm) { f.Name = "" }, "cannot be used as a scope name"},
 		{"existing name", func(f *vlanScopeForm) { f.Name = "office" }, "exists already"},
 		{"existing VLAN", func(f *vlanScopeForm) { f.VLAN = 200 }, "already scope office"},
 		{"unknown interface", func(f *vlanScopeForm) { f.Parent = "eth9" }, "serving interfaces"},
@@ -104,5 +106,27 @@ func TestVLANBuildScopeStagesDisabled(t *testing.T) {
 	}
 	if want := []string{"15,av.example.lan", "42,10.20.0.123", "43,01:04:0a"}; !slices.Equal(sc.DHCPOptions, want) {
 		t.Fatalf("options %q", sc.DHCPOptions)
+	}
+}
+
+func TestVLANFormVIPDefault(t *testing.T) {
+	o := vlanOffer{Offered: "10.20.120.143"}
+	tests := []struct {
+		name, suffix, mgmt, want string
+	}{
+		{"the vip suffix wins", "7", "192.0.2.10/24", "10.20.120.7"},
+		{"empty: the management VIP's last number", "", "192.0.2.10/24", "10.20.120.10"},
+		{"neither", "", "", "10.20.120.250"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := config.Cluster{ScopeDefaults: &config.ScopeDefaults{VIPSuffix: tt.suffix}}
+			if tt.mgmt != "" {
+				c.MgmtVIP = &config.MgmtVIPConfig{VIP: tt.mgmt}
+			}
+			if f := vlanFormFromOffer(c, "p", "trunk1", 120, o); f.VIP != tt.want {
+				t.Fatalf("got %s, want %s", f.VIP, tt.want)
+			}
+		})
 	}
 }

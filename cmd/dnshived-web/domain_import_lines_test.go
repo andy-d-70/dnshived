@@ -73,3 +73,23 @@ func TestPlanAllImportReadsTheSameFormats(t *testing.T) {
 		t.Fatalf("%+v", g)
 	}
 }
+
+func TestImportLinesAreBounded(t *testing.T) {
+	list := func(item string) string { return strings.Repeat(item, 4000) }
+	for name, text := range map[string]string{
+		"host-record with many names and addresses": "host-record=" + list("a,") + list("10.0.0.1,"),
+		"hosts line with many names":                "10.0.0.1" + strings.Repeat(" h", importMaxLines+100),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if lines, cut := importLines(text); len(lines) != importMaxLines || !cut {
+				t.Fatalf("%d lines, cut %v", len(lines), cut)
+			}
+		})
+	}
+}
+
+func TestZoneTTLDoesNotOverflow(t *testing.T) {
+	if n, ok := zoneTTL(strings.Repeat("2000000000w", 9000)); ok {
+		t.Fatalf("accepted as %d", n)
+	}
+}
