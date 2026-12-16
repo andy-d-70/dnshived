@@ -237,6 +237,7 @@ func shelfRemove(c config.Cluster, entries []shelfEntry) config.Cluster {
 }
 
 type shelfPageData struct {
+	Bulk    *bulkResult
 	Entries []shelfEntry
 	Scopes  []string
 }
@@ -248,6 +249,7 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 ` + styleHTML + navHTML + `
 <div class="pagehead"><h1>Reservation shelf</h1></div>
 ` + shelfTabs + `
+{{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
 <section class="card pend-card">
 <p class="dim">Reservations kept for later. Nothing serves them. The shelf belongs to the whole cluster, not to a scope. Shelve reservations from a scope's list or import them straight onto it; copy them to any scope: when the address does not fit the network of that scope, the same host part is offered, or you pick a free address.</p>
 {{if .Entries}}
@@ -334,7 +336,14 @@ func handleShelfPage(ref *configRef) http.HandlerFunc {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		renderTemplate(w, shelfPageTmpl, shelfPageData{Entries: shelfEntries(c), Scopes: resImportScopeNames(c)}, "shelf")
+		data := shelfPageData{Entries: shelfEntries(c), Scopes: resImportScopeNames(c)}
+		if id := r.URL.Query().Get("bulk"); id != "" {
+			user, _ := userFromContext(r)
+			if res, ok := bulkResults.get(id, user.Name); ok {
+				data.Bulk = &res
+			}
+		}
+		renderTemplate(w, shelfPageTmpl, data, "shelf")
 	}
 }
 

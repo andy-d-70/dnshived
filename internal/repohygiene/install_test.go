@@ -506,7 +506,7 @@ func TestInstallRestartsAfterSwitchingTheDNSStoreOn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			snippet := `source "$1"; DNS_STORE_FILE=$2/dns-store.enable; RESTART_SETTLE=0; interactive=1
+			snippet := `source "$1"; DNS_STORE_FILE=$2/dns-store.enable; DNS_STORE_DECLINED=$2/no-dns-store; RESTART_SETTLE=0; interactive=1
 is_core() { return 0; }
 ask_syslog() { echo SYSLOG; }
 ask_snmp() { echo SNMP; }
@@ -577,5 +577,35 @@ ask_secret() { printf -v "$2" Abcdefgh1; }
 				t.Fatalf("the remembered no was kept: %v", err)
 			}
 		})
+	}
+}
+
+func TestInstallRemembersADeclinedDNSStore(t *testing.T) {
+	script, err := filepath.Abs(filepath.Join(repoRoot, "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	run := func(call string) string {
+		out, err := exec.Command("bash", "-c", `source "$1"; DNS_STORE_FILE=$2/dns-store.enable DNS_STORE_DECLINED=$2/no-dns-store; interactive=1; dns_store_switched=0
+is_core() { return 0; }
+no_yes() { echo "ASKED"; return 1; }
+`+call, "bash", script, dir).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return string(out)
+	}
+	if out := run("ask_dns_store"); !strings.Contains(out, "ASKED") || !strings.Contains(out, "--dns-store") {
+		t.Fatalf("first run:\n%s", out)
+	}
+	if out := run("ask_dns_store"); strings.Contains(out, "ASKED") {
+		t.Fatalf("asked again after a no:\n%s", out)
+	}
+	if out := run(`ask_dns_store force; echo "switched=$dns_store_switched"`); strings.Contains(out, "ASKED") || !strings.Contains(out, "switched=1") {
+		t.Fatalf("--dns-store:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "no-dns-store")); !os.IsNotExist(err) {
+		t.Fatalf("the remembered no was kept: %v", err)
 	}
 }

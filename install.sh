@@ -31,7 +31,7 @@ GO_VERSION=1.26.12
 GO_SHA256_amd64=625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f
 GO_SHA256_arm64=f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428
 
-usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME | --list] | --syslog | --snmp | --uninstall [--purge]"
+usage="usage: sudo ./install.sh [--non-interactive] [--setup proxy] [--version TAG | --branch NAME | --list] | --dns-store | --syslog | --snmp | --uninstall [--purge]"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 step() { echo; echo "==> $*"; }
@@ -537,6 +537,7 @@ uninstall_all() {
 DNS_STORE_FILE=${DNS_STORE_FILE:-/etc/dnshived/dns-store.enable}
 SYSLOG_DROPIN=${SYSLOG_DROPIN:-/etc/rsyslog.d/50-dnshived-forward.conf}
 SNMP_CONF=${SNMP_CONF:-/etc/snmp/snmpd.conf}
+DNS_STORE_DECLINED=${DNS_STORE_DECLINED:-$ETC_DIR/install-no-dns-store}
 SYSLOG_DECLINED=${SYSLOG_DECLINED:-$ETC_DIR/install-no-syslog}
 SNMP_DECLINED=${SNMP_DECLINED:-$ETC_DIR/install-no-snmp}
 MARK_BEGIN="# BEGIN dnshived (managed by install.sh)"
@@ -600,15 +601,26 @@ ask_secret() {   # ask_secret PROMPT VAR: no echo; asked twice
 }
 
 ask_dns_store() {
-    is_core || return 0
-    [[ ! -e $DNS_STORE_FILE ]] || return 0
+    local force=${1-}
+    if ! is_core; then
+        [[ -z $force ]] || die "the DNS store runs on a core, and this node is not one"
+        return 0
+    fi
+    if [[ -e $DNS_STORE_FILE ]]; then
+        [[ -z $force ]] || echo "The DNS store is switched on already."
+        return 0
+    fi
+    [[ -n $force || ! -e $DNS_STORE_DECLINED ]] || return 0
     echo
     echo "The DNS store is a database for bulk DNS data (zones, hosts, records), off by default."
     echo "Switching it on only starts the store; your records move at a separate, guarded step."
-    if no_yes "Switch the DNS store on for this core?"; then
+    if [[ -n $force ]] || no_yes "Switch the DNS store on for this core?"; then
         enable_dns_store
+        rm -f "$DNS_STORE_DECLINED"
         dns_store_switched=1
         echo "Created $DNS_STORE_FILE."
+    else
+        declined "$DNS_STORE_DECLINED" --dns-store
     fi
 }
 
@@ -723,7 +735,7 @@ parse_args() {
             --non-interactive) interactive=0 ;;
             --setup) [[ ${2-} == proxy ]] || die "$usage"; setup=$2; shift ;;
             --list) list=1 ;;
-            --syslog|--snmp) [[ -z $only ]] || die "$usage"; only=${1#--} ;;
+            --dns-store|--syslog|--snmp) [[ -z $only ]] || die "$usage"; only=${1#--} ;;
             --version) [[ ${2-} =~ ^v[0-9][0-9.]*([~-][0-9A-Za-z.]+)?$ ]] || die "$usage"; want_version=$2; shift ;;
             --branch) [[ ${2-} =~ ^[A-Za-z0-9._/-]+$ ]] || die "$usage"; want_branch=$2; shift ;;
             --uninstall) uninstall=1 ;;
@@ -745,7 +757,14 @@ install_or_update() {
     if [[ -n $only ]]; then
         ((interactive)) || die "--$only needs a terminal"
         load_proxy
-        "ask_$only" force
+        case $only in
+            dns-store)
+                dns_store_switched=0
+                ask_dns_store force
+                if ((dns_store_switched)); then restart_for_dns_store; fi
+                ;;
+            *) "ask_$only" force ;;
+        esac
         return 0
     fi
     if ((list)); then

@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-22) unstable; urgency=medium
+
+  * Development build: the shelf shows the result of an import, the installer remembers a no to the DNS store.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 16 Dec 2026 07:50:51 +0100
+
 dnshived (0.9.8.13~dev-21) unstable; urgency=medium
 
   * Development build: the installer remembers a no to syslog and SNMP, --syslog and --snmp set them up later.

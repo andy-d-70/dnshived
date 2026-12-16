@@ -734,7 +734,7 @@ var resImportPreviewTmpl = template.Must(newTemplate("import-preview").Parse(res
 <thead><tr><th>Take</th><th>Line</th><th>IP</th><th>MAC</th><th>Hostname</th><th>Result</th><th>Note</th></tr></thead><tbody>
 {{range .Rows}}<tr><td style="text-align:center">{{if .Takeable}}<input type="checkbox" name="take" value="{{.Index}}"{{if .DefaultTake}} checked{{end}} aria-label="Take line {{.Line}}">{{end}}</td><td>{{.Line}}</td><td class="mono">{{.IP}}</td><td class="mono">{{.MAC}}</td><td title="{{.Descr}}">{{.Host}}</td><td class="{{.Class}}">{{.Label}}</td><td title="{{.Note}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Note}}</td></tr>
 {{end}}</tbody></table></div>
-<p class="dim">The description is kept with the reservation. Staging changes nothing yet; review and commit on Pending changes.</p>
+<p class="dim">The description is kept with the reservation. {{if .Shelf}}The ticked lines are saved to the shelf at once; nothing on the shelf is served.{{else}}Staging changes nothing yet; review and commit on Pending changes.{{end}}</p>
 <p class="form-actions"><a href="/reservations/import" class="btn-cancel">Back</a><button type="submit" class="btn-primary">{{if .Shelf}}Import the ticked lines{{else}}Stage the ticked lines{{end}}</button></p>
 </form>
 </section>

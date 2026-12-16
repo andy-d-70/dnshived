@@ -78,9 +78,9 @@ proxy.golang.org, directly or through an HTTP proxy (it asks on a first
 install; `--setup proxy` asks again).
 
 On a terminal the script then offers three optional things, each off unless
-you say yes, and each asked only while it is not set up yet. A no to syslog or
-SNMP is remembered; `sudo /opt/dnshived/install.sh --syslog` or `--snmp` sets
-either one up later or changes it, without updating anything:
+you say yes, and each asked only while it is not set up yet. A no is
+remembered; `sudo /opt/dnshived/install.sh --dns-store`, `--syslog` or `--snmp`
+sets one up later (the last two also change it), without updating anything:
 
 - **DNS store.** Creates `/etc/dnshived/dns-store.enable` on a core. The store
   is a database for bulk DNS data; switching it on only starts it, your records

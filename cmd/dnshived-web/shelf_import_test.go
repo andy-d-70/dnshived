@@ -30,3 +30,12 @@ func TestShelfPageOffersTheImport(t *testing.T) {
 		}
 	}
 }
+
+func TestShelfPageShowsTheResult(t *testing.T) {
+	w := httptest.NewRecorder()
+	renderTemplate(w, shelfPageTmpl, shelfPageData{Bulk: &bulkResult{Done: "1 reservation(s) imported onto the shelf", Skipped: []string{"<b>left out</b>"}}}, "shelf")
+	b := w.Body.String()
+	if !strings.Contains(b, "1 reservation(s) imported onto the shelf") || !strings.Contains(b, "&lt;b&gt;left out") {
+		t.Fatalf("result not shown, or not escaped:\n%s", b)
+	}
+}
