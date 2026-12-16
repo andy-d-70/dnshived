@@ -284,3 +284,31 @@ func TestResImportAnIPWithTwelveDigitsIsNotAMAC(t *testing.T) {
 		t.Fatalf("%+v", rows[1])
 	}
 }
+
+func TestResImportLeaseTimeAndNamesCountAsAChange(t *testing.T) {
+	c := config.Cluster{Scopes: map[string]config.ScopeConfig{"office": {VIP: "10.20.30.1/24", Reservations: []config.Reservation{
+		{MAC: "02:00:5e:00:00:01", IP: "10.20.30.10", Hostname: "pc-1", ID: "id-1", LeaseTime: "1h", Names: []string{"B.example", "a.example"}},
+	}}}}
+	row := resImportRow{Line: 1, IP: "10.20.30.10", MAC: "02:00:5e:00:00:01", Host: "pc-1"}
+	tests := []struct {
+		name, lease, names string
+		want               resImportStatus
+	}{
+		{"nothing given", "", "", resSame},
+		{"same lease", "1h", "", resSame},
+		{"same names in another order and case", "", "a.example b.example", resSame},
+		{"other lease", "12h", "", resExists},
+		{"other names", "", "a.example c.example", resExists},
+		{"a name fewer", "", "a.example", resExists},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			in := row
+			in.Lease, in.Names = tt.lease, tt.names
+			got := resCheckImport(c, "office", []resImportRow{in})[0]
+			if got.Status != tt.want {
+				t.Fatalf("%s (%s), want %s", got.Status, got.Note(), tt.want)
+			}
+		})
+	}
+}

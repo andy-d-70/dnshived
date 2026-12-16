@@ -412,6 +412,18 @@ func (c checkedRow) Takeable() bool { return c.Status != resErr && c.Status != r
 // DefaultTake is whether the row is ticked at first: new rows yes, replacing an existing one only on purpose.
 func (c checkedRow) DefaultTake() bool { return c.Status == resOK || c.Status == resWarn }
 
+func sameNames(a, b []string) bool {
+	norm := func(in []string) []string {
+		out := make([]string, len(in))
+		for i, n := range in {
+			out[i] = strings.ToLower(n)
+		}
+		slices.Sort(out)
+		return out
+	}
+	return slices.Equal(norm(a), norm(b))
+}
+
 func firstLabel(name string) string {
 	name = strings.ToLower(strings.TrimSuffix(name, "."))
 	if i := strings.IndexByte(name, '.'); i >= 0 {
@@ -572,7 +584,7 @@ func resCheckImportTo(c config.Cluster, scope string, rows []resImportRow, shelf
 		switch {
 		case len(errs) > 0:
 			cr.Status, cr.Notes = resErr, errs
-		case have && old.IP == res.IP && strings.EqualFold(old.Hostname, res.Hostname) && old.ClientID == res.ClientID && old.Description == res.Description:
+		case have && old.IP == res.IP && strings.EqualFold(old.Hostname, res.Hostname) && old.ClientID == res.ClientID && old.Description == res.Description && old.LeaseTime == res.LeaseTime && sameNames(old.Names, res.Names):
 			cr.Status = resSame
 			cr.Notes = append([]string{"already reserved exactly like this"}, cr.Notes...)
 		case have:
