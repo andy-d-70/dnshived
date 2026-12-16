@@ -22,7 +22,7 @@ func importedLines(t *testing.T, domain, text string) []string {
 
 func TestImportReadsBareHostnamesCSVAndHostsFiles(t *testing.T) {
 	got := importedLines(t, "office.lan", "printer 10.0.0.5\nnas.office.lan 10.0.0.6\noffice.lan 10.0.0.7\n10.0.0.8 cam1 cam1-alias\nv6host fd00::5\n")
-	want := []string{"A|printer|10.0.0.5", "A|nas|10.0.0.6", "A|@|10.0.0.7", "A|cam1|10.0.0.8", "AAAA|v6host|fd00::5"}
+	want := []string{"A|printer|10.0.0.5", "A|nas|10.0.0.6", "A|@|10.0.0.7", "A|cam1|10.0.0.8", "A|cam1-alias|10.0.0.8", "AAAA|v6host|fd00::5"}
 	if len(got) != len(want) {
 		t.Fatalf("%v", got)
 	}

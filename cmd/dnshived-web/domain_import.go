@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -114,14 +115,14 @@ func parseZoneRecord(domain, last string, fields []string, defTTL int) (config.L
 	var h config.LocalDomainHost
 	owner := last
 	i := 0
-	if len(fields) > 0 && !isZoneTTL(fields[0]) && !strings.EqualFold(fields[0], "IN") && (!zoneTypes[strings.ToUpper(fields[0])] || ownerNamedLikeAType(fields)) {
+	if len(fields) > 0 && !isPlainNumber(fields[0]) && !strings.EqualFold(fields[0], "IN") && (!zoneTypes[strings.ToUpper(fields[0])] || ownerNamedLikeAType(fields)) {
 		owner = fields[0]
 		i = 1
 	}
 	h.TTL = defTTL
 	for i < len(fields) {
-		if isZoneTTL(fields[i]) {
-			h.TTL, _ = strconv.Atoi(fields[i])
+		if ttl, ok := zoneTTL(fields[i]); ok {
+			h.TTL = ttl
 			i++
 		} else if strings.EqualFold(fields[i], "IN") {
 			i++
@@ -154,6 +155,13 @@ func parseZoneRecord(domain, last string, fields []string, defTTL int) (config.L
 		if err := need(1); err != nil {
 			return h, owner, err
 		}
+		a, err := netip.ParseAddr(data[0])
+		switch {
+		case typ == "A" && (err != nil || !a.Is4()):
+			return h, owner, fmt.Errorf("%q is not an IPv4 address", data[0])
+		case typ == "AAAA" && (err != nil || !a.Is6()):
+			return h, owner, fmt.Errorf("%q is not an IPv6 address", data[0])
+		}
 		h.Value = data[0]
 	case "CNAME", "PTR":
 		if err := need(1); err != nil {
@@ -184,7 +192,37 @@ func parseZoneRecord(domain, last string, fields []string, defTTL int) (config.L
 	return h, owner, nil
 }
 
+var zoneTTLUnits = map[byte]int{'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800}
+
+// zoneTTL reads a TTL in seconds or in the zone-file units, such as 1h or 1h30m.
+func zoneTTL(s string) (int, bool) {
+	if isPlainNumber(s) {
+		n, err := strconv.Atoi(s)
+		return n, err == nil
+	}
+	total, start := 0, 0
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			continue
+		}
+		unit := zoneTTLUnits[s[i]|0x20]
+		n, err := strconv.Atoi(s[start:i])
+		if unit == 0 || err != nil || n < 0 || n > 1<<31 {
+			return 0, false
+		}
+		total += n * unit
+		start = i + 1
+	}
+	return total, start > 0 && start == len(s) && total < 1<<31
+}
+
 func isZoneTTL(s string) bool {
+	_, ok := zoneTTL(s)
+	return ok
+}
+
+// isPlainNumber is what tells a TTL from an owner at the start of a line: a host may be called 1h.
+func isPlainNumber(s string) bool {
 	_, err := strconv.Atoi(s)
 	return err == nil
 }
@@ -195,16 +233,21 @@ func parseImport(domain string, existing []config.LocalDomainHost, text string) 
 	var rows []importRow
 	have := append([]config.LocalDomainHost(nil), existing...)
 	defTTL, last := 0, "@"
-	for n, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
-		if n >= importMaxLines {
-			rows = append(rows, importRow{Status: "skipped", Note: fmt.Sprintf("only the first %d lines are read", importMaxLines)})
-			break
-		}
+	base := strings.ToLower(strings.TrimSuffix(domain, "."))
+	origin := base
+	lines, cut := importLines(text)
+	for _, line := range lines {
+		raw := line.text
 		trim := strings.TrimSpace(raw)
 		if trim == "" || strings.HasPrefix(trim, ";") || strings.HasPrefix(trim, "#") {
 			continue
 		}
 		row := importRow{Raw: trim}
+		if line.bad != "" {
+			row.Status, row.Note = "skipped", line.bad
+			rows = append(rows, row)
+			continue
+		}
 		var h config.LocalDomainHost
 		var err error
 		switch {
@@ -213,7 +256,10 @@ func parseImport(domain string, existing []config.LocalDomainHost, text string) 
 		case strings.HasPrefix(trim, "$"):
 			f := splitZoneFields(trim)
 			if strings.EqualFold(f[0], "$TTL") && len(f) > 1 {
-				defTTL, _ = strconv.Atoi(f[1])
+				defTTL, _ = zoneTTL(f[1])
+			}
+			if strings.EqualFold(f[0], "$ORIGIN") && len(f) > 1 {
+				origin = originName(f[1], origin)
 			}
 			continue
 		default:
@@ -231,8 +277,19 @@ func parseImport(domain string, existing []config.LocalDomainHost, text string) 
 			if raw[0] == ' ' || raw[0] == '\t' {
 				f = append([]string{last}, f...)
 			}
+			if origin != base {
+				f[0] = originOwner(f[0], origin)
+			}
 			h, owner, err = parseZoneRecord(domain, last, f, defTTL)
 			last = owner
+			if err == nil && origin != base {
+				switch h.Type {
+				case "CNAME", "PTR":
+					h.Value = originTarget(h.Value, origin, domain)
+				case "MX", "SRV":
+					h.Target = originTarget(h.Target, origin, domain)
+				}
+			}
 		}
 		if err != nil {
 			row.Status, row.Note = "skipped", err.Error()
@@ -247,10 +304,13 @@ func parseImport(domain string, existing []config.LocalDomainHost, text string) 
 				row.Status, row.Note = "conflict", perr.Error()
 			}
 		} else {
-			row.Status = "new"
+			row.Status, row.Note = "new", line.note
 			have = append(have, h)
 		}
 		rows = append(rows, row)
+	}
+	if cut {
+		rows = append(rows, importRow{Status: "skipped", Note: fmt.Sprintf("only the first %d lines are read", importMaxLines)})
 	}
 	return rows
 }

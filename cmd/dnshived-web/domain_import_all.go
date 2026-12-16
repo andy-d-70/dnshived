@@ -59,6 +59,7 @@ func allImportDomain(known []string, name, def string) (domain, host string, ok 
 
 type allImportLine struct {
 	trim string
+	note string
 	f    []string
 	// domain is set when the line has a column of its own for it: the domain is then exactly that, whatever dots the
 	// host holds.
@@ -88,13 +89,18 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		plan.Skipped = append(plan.Skipped, importRow{Raw: raw, Status: "skipped", Note: note})
 	}
 	var parsed []allImportLine
-	for n, raw := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n") {
-		if n >= importMaxLines {
-			skip("", fmt.Sprintf("only the first %d lines are read", importMaxLines))
-			break
-		}
+	input, cut := importLines(text)
+	if cut {
+		skip("", fmt.Sprintf("only the first %d lines are read", importMaxLines))
+	}
+	for _, line := range input {
+		raw := line.text
 		trim := strings.TrimSpace(raw)
 		if trim == "" || strings.HasPrefix(trim, ";") || strings.HasPrefix(trim, "#") {
+			continue
+		}
+		if line.bad != "" {
+			skip(trim, line.bad)
 			continue
 		}
 		if strings.HasPrefix(trim, "$") || raw[0] == ' ' || raw[0] == '\t' || importAppLineRe.MatchString(trim) {
@@ -124,7 +130,7 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 			skip(trim, "use the punycode form (xn--…) for a name with other characters than ASCII")
 			continue
 		}
-		parsed = append(parsed, allImportLine{trim: trim, f: f})
+		parsed = append(parsed, allImportLine{trim: trim, note: line.note, f: f})
 	}
 	// Names below no known domain create one. The shortest of the candidates wins wherever the lines are, so
 	// hostname.x.foo.bar and a.foo.bar both go into foo.bar, never into two domains depending on their order.
@@ -158,6 +164,7 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		}
 	}
 	lines := map[string][]string{}
+	notes := map[string][]string{}
 	var order []string
 	for _, l := range parsed {
 		domain, host, ok := l.domain, l.f[0], true
@@ -175,11 +182,14 @@ func planAllImport(domains []config.LocalDomain, def, text string) allImportPlan
 		if _, seen := lines[domain]; !seen {
 			order = append(order, domain)
 		}
+		if l.note != "" && !slices.Contains(notes[domain], l.note) {
+			notes[domain] = append(notes[domain], l.note)
+		}
 		lines[domain] = append(lines[domain], withOwner(host, l.f[1:]))
 	}
 	for _, domain := range order {
 		d, had := existing[domain]
-		g := &allImportGroup{Domain: domain, NewDomain: !had, Linked: d.ForkedFrom}
+		g := &allImportGroup{Domain: domain, NewDomain: !had, Linked: d.ForkedFrom, Notes: notes[domain]}
 		if g.Linked != "" {
 			for _, l := range lines[domain] {
 				g.Rows = append(g.Rows, importRow{Raw: l, Status: "skipped", Note: "this domain is linked to " + g.Linked + "; import into the original"})

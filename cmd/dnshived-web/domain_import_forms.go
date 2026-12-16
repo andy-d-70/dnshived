@@ -63,6 +63,12 @@ func importLineFields(raw, domain string) (fields []string, header bool) {
 				}
 				return nil, false
 			}
+			if isImportType(rec[1]) {
+				return append([]string{name, "IN", rec[1]}, splitZoneFields(strings.Join(rec[2:], " "))...), false
+			}
+			if len(rec) < 4 {
+				return nil, false
+			}
 			out := []string{name}
 			ttl := rec[1]
 			if ttl != "" {
@@ -73,13 +79,13 @@ func importLineFields(raw, domain string) (fields []string, header bool) {
 		}
 	}
 	f := splitZoneFields(raw)
-	if len(f) == 2 && !isImportType(f[0]) && !isZoneTTL(f[0]) {
+	if len(f) == 2 && !isImportType(f[0]) && !isPlainNumber(f[0]) {
 		if t, ok := addrType(f[1]); ok {
 			return []string{relativeTo(f[0], domain), t, f[1]}, false
 		}
 	}
 	if len(f) >= 2 {
-		if t, ok := addrType(f[0]); ok && !isImportType(f[1]) && !strings.EqualFold(f[1], "IN") && !isZoneTTL(f[1]) {
+		if t, ok := addrType(f[0]); ok && !isImportType(f[1]) && !strings.EqualFold(f[1], "IN") && !isPlainNumber(f[1]) {
 			return []string{relativeTo(f[1], domain), t, f[0]}, false
 		}
 	}
