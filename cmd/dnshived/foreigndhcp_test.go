@@ -29,3 +29,13 @@ func TestForeignDHCPListsRecentServers(t *testing.T) {
 		t.Errorf("without a relay: %+v", got)
 	}
 }
+
+func TestForeignDHCPListsUnanswered(t *testing.T) {
+	w := &foreignDHCPWatch{relay: fakeRelayStatus{raw: `{"vlans":{
+		"e.20":{"watch":{"alarm":true,"scope":"b"}},
+		"e.10":{"watch":{"alarm":true,"scope":"a"}},
+		"e.30":{"watch":{"scope":"quiet"}}}}`}}
+	if got := w.unanswered(); len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Errorf("got %v", got)
+	}
+}

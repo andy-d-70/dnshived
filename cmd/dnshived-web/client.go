@@ -110,7 +110,9 @@ type nodeStatus struct {
 	PlaneWarnings  []string `json:"plane_warnings"`
 	// ForeignDHCP is absent on a daemon that does not report it.
 	ForeignDHCP []nodeForeignDHCP `json:"foreign_dhcp,omitempty"`
-	StateSince  string            `json:"state_since"`
+	// DHCPUnanswered: scopes with requests this core heard go unanswered; absent on an older daemon.
+	DHCPUnanswered []string `json:"dhcp_unanswered,omitempty"`
+	StateSince     string   `json:"state_since"`
 	// MgmtVIPState / HoldsMgmtVIP: this node's own last-sampled VRRP
 	// state for the separate management-VIP keepalived instance.
 	MgmtVIPState string `json:"mgmt_vip_state,omitempty"`

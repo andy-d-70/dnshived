@@ -43,6 +43,14 @@ func smtpPort(s webauth.SMTPSettings) int {
 	return 587
 }
 
+// smtpSecurity is the mode used on the wire: port 465 speaks TLS from the start (RFC 8314).
+func smtpSecurity(s webauth.SMTPSettings) string {
+	if s.Port == 465 {
+		return "tls"
+	}
+	return s.Security
+}
+
 func smtpTLSConfig(s webauth.SMTPSettings) (*tls.Config, error) {
 	pool, err := x509.SystemCertPool()
 	if err != nil || pool == nil {
@@ -65,8 +73,9 @@ func dialSMTP(s webauth.SMTPSettings) (*smtp.Client, error) {
 	}
 	addr := net.JoinHostPort(s.Host, strconv.Itoa(smtpPort(s)))
 	dialer := &net.Dialer{Timeout: smtpDialTimeout}
+	security := smtpSecurity(s)
 	var conn net.Conn
-	if s.Security == "tls" {
+	if security == "tls" {
 		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
 	} else {
 		conn, err = dialer.Dial("tcp", addr)
@@ -88,7 +97,7 @@ func dialSMTP(s webauth.SMTPSettings) (*smtp.Client, error) {
 		c.Close()
 		return nil, fmt.Errorf("EHLO: %w", err)
 	}
-	if s.Security != "tls" && s.Security != "none" {
+	if security != "tls" && security != "none" {
 		if ok, _ := c.Extension("STARTTLS"); !ok {
 			c.Close()
 			return nil, errors.New("the server does not offer STARTTLS — choose TLS or none")
@@ -221,7 +230,7 @@ var mailTmpl = template.Must(newTemplate("mail").Parse(`<!doctype html>
 <table border="1" cellpadding="4">
 <tr><td>SMTP server</td><td><input name="host" value="{{.SMTP.Host}}" placeholder="mail.example.org" size="30"></td></tr>
 <tr><td>Port</td><td><input name="port" value="{{if .SMTP.Port}}{{.SMTP.Port}}{{end}}" placeholder="587 / 465 / 25" size="8"></td></tr>
-<tr><td>Security <span class="info-ico" title="STARTTLS: plain connection upgraded to TLS (usually port 587). TLS: encrypted from the start (usually 465). None: unencrypted — a login is then refused, so the password is never sent in clear.">ⓘ</span></td><td><select name="security" class="js-combo">
+<tr><td>Security <span class="info-ico" title="STARTTLS: plain connection upgraded to TLS (usually port 587). TLS: encrypted from the start, always used on port 465. None: unencrypted — a login is then refused, so the password is never sent in clear.">ⓘ</span></td><td><select name="security" class="js-combo">
 <option value="starttls" {{if or (eq .SMTP.Security "starttls") (eq .SMTP.Security "")}}selected{{end}}>STARTTLS</option>
 <option value="tls" {{if eq .SMTP.Security "tls"}}selected{{end}}>TLS</option>
 <option value="none" {{if eq .SMTP.Security "none"}}selected{{end}}>none</option>
@@ -241,6 +250,7 @@ var mailTmpl = template.Must(newTemplate("mail").Parse(`<!doctype html>
 
 func mailPage(store *webauth.Store) mailPageData {
 	smtpCfg, publicURL := store.MailSettings()
+	smtpCfg.Security = smtpSecurity(smtpCfg)
 	data := mailPageData{SMTP: smtpCfg, HasPassword: smtpCfg.Password != "", PublicURL: publicURL}
 	data.SMTP.Password = ""
 	return data
@@ -282,6 +292,7 @@ func mailSettingsFromForm(r *http.Request, stored webauth.SMTPSettings) (webauth
 		}
 		s.Port = n
 	}
+	s.Security = smtpSecurity(s)
 	if s.Host != "" && strings.ContainsAny(s.Host, " /:\r\n") {
 		return s, "", fmt.Errorf("invalid SMTP server %q (host name or address, port separately)", s.Host)
 	}

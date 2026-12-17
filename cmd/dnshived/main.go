@@ -941,6 +941,7 @@ func main() {
 			"decommissioning":   decommissioning.Load(),
 			"reach_targets":     reachStatus(),
 			"foreign_dhcp":      foreignDHCP.list(),
+			"dhcp_unanswered":   foreignDHCP.unanswered(),
 			"os":                osName(),
 			"features":          featuresOf(fresh),
 		}

@@ -82,3 +82,28 @@ func TestMailGet_NeverShowsPassword(t *testing.T) {
 		t.Error("page does not say a password is stored")
 	}
 }
+
+func TestSMTPPort465UsesTLS(t *testing.T) {
+	for _, mode := range []string{"starttls", "none", "tls", ""} {
+		if got := smtpSecurity(webauth.SMTPSettings{Port: 465, Security: mode}); got != "tls" {
+			t.Errorf("port 465, %q: %q", mode, got)
+		}
+	}
+	for _, port := range []int{0, 25, 587} {
+		if got := smtpSecurity(webauth.SMTPSettings{Port: port, Security: "starttls"}); got != "starttls" {
+			t.Errorf("port %d: %q", port, got)
+		}
+	}
+
+	form := url.Values{"host": {"mail.example.org"}, "port": {"465"}, "security": {"starttls"}, "from": {"a@example.org"}}
+	if s, _, err := mailSettingsFromForm(mailForm(form), webauth.SMTPSettings{}); err != nil || s.Security != "tls" {
+		t.Errorf("form: %q %v", s.Security, err)
+	}
+
+	store := &webauth.Store{SMTP: &webauth.SMTPSettings{Host: "mail.example.org", Port: 465, Security: "starttls"}}
+	w := httptest.NewRecorder()
+	handleMailGet(store)(w, httptest.NewRequest(http.MethodGet, "/config/mail", nil))
+	if !strings.Contains(w.Body.String(), `<option value="tls" selected>`) {
+		t.Error("stored port 465 is not shown as TLS")
+	}
+}

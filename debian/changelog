@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-36) unstable; urgency=medium
+
+  * Development build: SMTP port 465 always uses TLS; notification categories, rogue DHCP and probe alerts.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 17 Dec 2026 12:00:00 +0100
+
 dnshived (0.9.8.13~dev-35) unstable; urgency=medium
 
   * Development build: size limits on lease sync, configuration relay and node adoption requests.

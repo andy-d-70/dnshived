@@ -108,6 +108,8 @@ type Settings struct {
 	Destinations []Destination       `json:"destinations,omitempty"`
 	Matrix       map[string][]string `json:"matrix,omitempty"`
 	Schedules    []Schedule          `json:"schedules,omitempty"`
+	// Muted maps a destination to the categories it does not receive.
+	Muted map[string][]string `json:"muted,omitempty"`
 }
 
 var Minutes = []int{0, 15, 30, 45}
@@ -212,6 +214,12 @@ func (s Settings) Clone() Settings {
 	if len(out.Schedules) == 0 {
 		out.Schedules = nil
 	}
+	if s.Muted != nil {
+		out.Muted = make(map[string][]string, len(s.Muted))
+		for k, v := range s.Muted {
+			out.Muted[k] = append([]string(nil), v...)
+		}
+	}
 	out.Matrix = make(map[string][]string, len(s.Matrix))
 	for k, v := range s.Matrix {
 		out.Matrix[k] = append([]string(nil), v...)
@@ -296,6 +304,11 @@ func (s Settings) Validate() error {
 			if !ids[t] {
 				return fmt.Errorf("schedule %s covers an unknown destination %q", sc.Name, t)
 			}
+		}
+	}
+	for id := range s.Muted {
+		if !ids[id] {
+			return fmt.Errorf("categories are set for an unknown destination %q", id)
 		}
 	}
 	for k, list := range s.Matrix {
@@ -402,6 +415,7 @@ func (s *Settings) RemoveDestination(id string) {
 		}
 		return out
 	}
+	delete(s.Muted, id)
 	s.Summary.Targets = drop(s.Summary.Targets)
 	keep := s.Schedules[:0:0]
 	for _, sc := range s.Schedules {

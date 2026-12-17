@@ -23,8 +23,11 @@ func Quiet(prefix string) bool { return quiet[strings.ToUpper(prefix)] }
 func ClassifyEvent(level, prefix, message string) Impact {
 	p := strings.ToUpper(prefix)
 	switch {
-	case p == "PROBE:DHCP_FAIL", p == "PROBE:DNS_FAIL", p == "PROBE:WATCH_FAIL":
+	case p == "PROBE:DHCP_FAIL", p == "PROBE:DNS_FAIL", p == "PROBE:WATCH_FAIL",
+		p == "PROBE:ROGUE", p == "DHCP:ROGUE", p == "DHCP:UNANSWERED", p == "STORE:PROBLEM":
 		return ServiceDegraded
+	case p == "PROBEHOST:UNREACHABLE":
+		return Warning
 	case p == "OUTAGE" && strings.HasPrefix(message, "scopes are held"):
 		return ServiceDegraded
 	case p == "OUTAGE":

@@ -31,30 +31,47 @@ type foreignDHCPWatch struct {
 	mu   sync.Mutex
 	at   time.Time
 	last []foreignDHCPServer
+	// silent are the scopes whose requests the relay heard go unanswered.
+	silent []string
 }
 
 func (f *foreignDHCPWatch) list() []foreignDHCPServer {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.refresh()
+	return f.last
+}
+
+func (f *foreignDHCPWatch) unanswered() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refresh()
+	return f.silent
+}
+
+func (f *foreignDHCPWatch) refresh() {
 	if !f.at.IsZero() && time.Since(f.at) < foreignDHCPCache {
-		return f.last
+		return
 	}
-	f.at, f.last = time.Now(), nil
+	f.at, f.last, f.silent = time.Now(), nil, nil
 	raw, err := f.relay.Status()
 	if err != nil {
-		return nil // no relay on this node
+		return // no relay on this node
 	}
 	var st struct {
 		VLANs map[string]dhcprelay.VLANSnapshot `json:"vlans"`
 	}
 	if json.Unmarshal(raw, &st) != nil {
-		return nil
+		return
 	}
 	for _, v := range st.VLANs {
+		if w := v.Watch; w != nil && w.Alarm && w.Scope != "" {
+			f.silent = append(f.silent, w.Scope)
+		}
 		if w := v.Watch; w != nil && w.ForeignServer != "" && time.Duration(w.ForeignAgeSecs)*time.Second < foreignDHCPKeep {
 			f.last = append(f.last, foreignDHCPServer{Scope: w.Scope, Server: w.ForeignServer, AgeSecs: w.ForeignAgeSecs})
 		}
 	}
 	sort.Slice(f.last, func(i, j int) bool { return f.last[i].Scope < f.last[j].Scope })
-	return f.last
+	sort.Strings(f.silent)
 }

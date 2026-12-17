@@ -49,6 +49,12 @@ type notifyState struct {
 	Unserved      []string  `json:"unserved,omitempty"`
 	UnservedSeen  []string  `json:"unserved_seen,omitempty"`
 	UnservedSince time.Time `json:"unserved_since,omitempty"`
+	// Probe hosts have their own clocks: one mark per host, and the start for a host without one.
+	ProbesSince time.Time            `json:"probes_since,omitempty"`
+	ProbeMarks  map[string]time.Time `json:"probe_marks,omitempty"`
+	// Seen are the conditions of the last tick, Active those already reported.
+	Seen   []string `json:"seen,omitempty"`
+	Active []string `json:"active,omitempty"`
 }
 
 func loadNotifyState(path string) notifyState {
@@ -75,6 +81,7 @@ func saveNotifyState(path string, st notifyState) error {
 type notifyDeps struct {
 	settings func() notify.Settings
 	nodes    func() []statusRow
+	probes   func() []NodeConfig
 	events   func(NodeConfig) ([]event, error)
 	self     func() string
 	cluster  string
@@ -141,6 +148,9 @@ func (d notifyDeps) tick() {
 	if st.LastEvents.IsZero() {
 		st.LastEvents, changed = now, true
 	}
+	if st.ProbesSince.IsZero() {
+		st.ProbesSince, changed = now, true
+	}
 
 	var lost []string
 	for _, r := range rows {
@@ -164,11 +174,11 @@ func (d notifyDeps) tick() {
 		}
 		switch {
 		case len(confirmed) > 0 && !equalStrings(confirmed, st.Unserved) && !subset(confirmed, st.Unserved):
-			d.deliverAlarm(s, "alert: "+notify.ServiceDegraded.String(), s.Route(notify.ServiceDegraded),
+			d.deliverAlarm(s, "alert: "+notify.ServiceDegraded.String(), s.Wanting(s.Route(notify.ServiceDegraded), notify.CategoryService),
 				unservedMessage(confirmed, d.cluster, d.link(), st.UnservedSince, now, d.loc))
 			st.Unserved, changed = confirmed, true
 		case len(cur) == 0 && len(st.Unserved) > 0:
-			d.deliverAlarm(s, "recover", s.Route(notify.Info), servedAgainMessage(st.Unserved, d.cluster, d.link(), now))
+			d.deliverAlarm(s, "recover", s.Wanting(s.Route(notify.Info), notify.CategoryService), servedAgainMessage(st.Unserved, d.cluster, d.link(), now))
 			st.Unserved, st.UnservedSince, changed = nil, time.Time{}, true
 		case len(confirmed) < len(st.Unserved) && len(confirmed) > 0:
 			st.Unserved, changed = confirmed, true
@@ -190,6 +200,23 @@ func (d notifyDeps) tick() {
 			}
 		}
 		st.LastEvents, changed = last, true
+	}
+
+	probeFresh, deadProbes := d.probeEvents(st.ProbesSince, st.ProbeMarks)
+	if len(probeFresh) > 0 {
+		d.sendAlerts(s, probeFresh)
+		if st.ProbeMarks == nil {
+			st.ProbeMarks = map[string]time.Time{}
+		}
+		for _, e := range probeFresh {
+			if e.Time.After(st.ProbeMarks[e.Node]) {
+				st.ProbeMarks[e.Node] = e.Time
+			}
+		}
+		changed = true
+	}
+	if d.checkConditions(s, rows, deadProbes, &st, now) {
+		changed = true
 	}
 
 	if s.Summary.Due(st.LastSummary, now, d.loc) {
@@ -388,11 +415,31 @@ func (d notifyDeps) sendAlerts(s notify.Settings, events []notify.Event) {
 	}
 	for _, i := range notify.Impacts {
 		list := by[i]
-		dests := s.Route(i)
-		if len(list) == 0 || len(dests) == 0 {
+		if len(list) == 0 {
 			continue
 		}
-		d.deliverAlarm(s, "alert: "+i.String(), dests, notify.Alert(i, d.cluster, list, d.loc, d.link()))
+		// Destinations with the same categories switched off share one message.
+		var order []string
+		groups := map[string][]notify.Destination{}
+		for _, dest := range s.Route(i) {
+			key := strings.Join(s.Muted[dest.ID], ",")
+			if _, ok := groups[key]; !ok {
+				order = append(order, key)
+			}
+			groups[key] = append(groups[key], dest)
+		}
+		for _, key := range order {
+			dests := groups[key]
+			var wanted []notify.Event
+			for _, e := range list {
+				if !s.IsMuted(dests[0].ID, notify.CategoryOf(e.Prefix)) {
+					wanted = append(wanted, e)
+				}
+			}
+			if len(wanted) > 0 {
+				d.deliverAlarm(s, "alert: "+i.String(), dests, notify.Alert(i, d.cluster, wanted, d.loc, d.link()))
+			}
+		}
 	}
 }
 
@@ -453,7 +500,7 @@ func (d notifyDeps) sendLoss(s notify.Settings, lost []string, total int, now ti
 	if !isLoss {
 		i, reason = notify.Info, "recover"
 	}
-	d.deliverAlarm(s, reason, s.Route(i), lossMessage(i, isLoss, d.cluster, d.link(), lost, total, now, d.loc))
+	d.deliverAlarm(s, reason, s.Wanting(s.Route(i), notify.CategoryCluster), lossMessage(i, isLoss, d.cluster, d.link(), lost, total, now, d.loc))
 }
 
 // sendSummary sends the daily report and returns the lease total it saw, to
@@ -489,6 +536,9 @@ func (d notifyDeps) sendSummary(s notify.Settings, rows []statusRow, st notifySt
 		facts.UpdateState, facts.Latest, facts.LatestURL = d.update(facts.Version)
 	}
 	facts.Events = d.collect(rows, st.LastSummary)
+	probed, _ := d.probeEvents(st.LastSummary, nil)
+	facts.Events = append(facts.Events, probed...)
+	sort.SliceStable(facts.Events, func(i, j int) bool { return facts.Events[i].Time.Before(facts.Events[j].Time) })
 	if d.backups != nil {
 		if every := d.backups(); every > 0 {
 			expected := int(to.Sub(st.LastSummary) / every)
@@ -681,6 +731,7 @@ func runNotifier(ctx context.Context, store *webauth.Store, ref *configRef, self
 			return fetchAllStatus(cfg, nodesIncludingSelf(cfg))
 		},
 		events: func(n NodeConfig) ([]event, error) { return fetchEvents(n, notifyEventWindow) },
+		probes: func() []NodeConfig { return ref.Load().ProbeHosts },
 		self:   self,
 		send: func(dst notify.Destination, m notify.Message) error {
 			return sendNotification(store, dst, m)
@@ -744,6 +795,16 @@ type notifyRow struct {
 	Cells  []notifyCell
 }
 
+type notifyCategoryRow struct {
+	Category notify.Category
+	Cells    []notifyCategoryCell
+}
+
+type notifyCategoryCell struct {
+	Key, ID string
+	On      bool
+}
+
 type notifyScheduleRow struct {
 	ID, Name, Days, Window, Applies string
 }
@@ -753,6 +814,7 @@ var weekdayNames = []string{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"}
 type notifyPageData struct {
 	Settings  notify.Settings
 	Rows      []notifyRow
+	CatRows   []notifyCategoryRow
 	SummaryOn map[string]bool
 	Weekdays  []string
 	Schedules []notifyScheduleRow
@@ -832,8 +894,13 @@ one the web UIs can reach, so one message goes out, not one per core.</p>
 <tr><th>Impact</th>{{range .Settings.Destinations}}<th>{{.Name}}</th>{{end}}</tr>
 {{range .Rows}}<tr><td title="{{.Impact.Describe}}"><b>{{.Impact}}</b> <span class="dim">{{.Impact.Describe}}</span></td>
 {{range .Cells}}<td style="text-align:center"><label style="display:block;cursor:pointer"><input type="checkbox" name="m_{{.Impact}}_{{.ID}}" {{if .On}}checked{{end}}></label></td>{{end}}</tr>{{end}}
+<tr><th>Category</th>{{range .Settings.Destinations}}<th>{{.Name}}</th>{{end}}</tr>
+{{range .CatRows}}<tr><td title="{{.Category.Describe}}"><b>{{.Category}}</b> <span class="dim">{{.Category.Describe}}</span></td>
+{{range .Cells}}<td style="text-align:center"><label style="display:block;cursor:pointer"><input type="checkbox" name="c_{{.Key}}_{{.ID}}" {{if .On}}checked{{end}}></label></td>{{end}}</tr>{{end}}
 </table>
-<p class="dim">A tick sends the events of one impact class as a single message per destination, with a count per kind of event.</p>
+<p class="dim">A tick sends the events of one impact class as a single message per destination, with a count per kind of event.
+Untick a category to keep its alerts from a destination.</p>
+<input type="hidden" name="categories" value="1">
 <p><button name="action" value="save_matrix" class="btn-success">Save routes</button></p>
 </form>
 
@@ -910,6 +977,13 @@ func notifyPage(store *webauth.Store, loc *time.Location, last time.Time) notify
 			row.Cells = append(row.Cells, notifyCell{Impact: int(i), ID: d.ID, On: on[d.ID]})
 		}
 		data.Rows = append(data.Rows, row)
+	}
+	for _, c := range notify.Categories {
+		row := notifyCategoryRow{Category: c}
+		for _, d := range s.Destinations {
+			row.Cells = append(row.Cells, notifyCategoryCell{Key: string(c), ID: d.ID, On: !s.IsMuted(d.ID, c)})
+		}
+		data.CatRows = append(data.CatRows, row)
 	}
 	switch {
 	case !s.Summary.Enabled || len(s.Summary.Targets) == 0:
@@ -1008,6 +1082,17 @@ func handleNotifyPost(store *webauth.Store, repl *authSync, ref *configRef, stat
 					for _, d := range s.Destinations {
 						if r.FormValue(fmt.Sprintf("m_%d_%s", int(i), d.ID)) == "on" {
 							s.Matrix[notify.Key(i)] = append(s.Matrix[notify.Key(i)], d.ID)
+						}
+					}
+				}
+				// A form from before the categories has no boxes for them and must not switch all off.
+				if r.FormValue("categories") == "1" {
+					s.Muted = map[string][]string{}
+					for _, d := range s.Destinations {
+						for _, c := range notify.Categories {
+							if r.FormValue("c_"+string(c)+"_"+d.ID) != "on" {
+								s.Muted[d.ID] = append(s.Muted[d.ID], string(c))
+							}
 						}
 					}
 				}

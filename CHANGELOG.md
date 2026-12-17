@@ -3,6 +3,10 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Mail settings: port 465 now always uses TLS. With STARTTLS selected for that port, the test and every mail failed with "SMTP greeting ... i/o timeout".
+- Notify: alerts have a category (Cluster, Service, Security, System, Data and backup) that each destination can switch off.
+- Notify: new alerts for a rogue DHCP server, unanswered DHCP requests, store problems and an unreachable probe host.
+- Fixed: probe host events (DHCP, DNS, watched networks) were never sent.
 - The lease sync, configuration relay and node adoption endpoints limit the size of the request they read.
 - Overview, Cluster nodes: node names get more room, and the columns can be resized by dragging the borders in the header row (remembered per browser, double-click resets).
 - Fixed: the status banner on the Overview kept its old colour until the page was reloaded, so "PRODUCTION ACTIVE" could stay amber.
