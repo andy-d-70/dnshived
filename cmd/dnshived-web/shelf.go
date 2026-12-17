@@ -29,6 +29,14 @@ func (e shelfEntry) Names() string { return strings.Join(e.Res.Names, ", ") }
 
 // shelfAll is the whole shelf: the cluster's list, then the entries older versions kept with a scope (read, never
 // written back there), one per MAC address.
+// Vendor is the registered owner of the entry's MAC address.
+func (e shelfEntry) Vendor() string {
+	name, _ := vendorOf(e.Res.MAC)
+	return name
+}
+
+func (e shelfEntry) Symbol() template.HTML { return deviceSymbol(e.Vendor()) }
+
 func shelfAll(c config.Cluster) []config.Reservation {
 	out := slices.Clone(c.ReservationShelf)
 	seen := map[string]bool{}
@@ -256,7 +264,7 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 {{if .Entries}}
 {{with .Dest}}<p>Tick the reservations to add to <b>{{.}}</b>, then choose <b>Copy to the ticked scopes</b>. {{.}} is ticked already.</p>{{end}}
 <div class="listbar">
-<input type="search" data-list-q="shelf" placeholder="Filter: name, IP, MAC…" aria-label="Filter the shelf">
+<input type="search" data-list-q="shelf" placeholder="Filter: name, IP, MAC, vendor…" aria-label="Filter the shelf">
 <span class="grow"></span>
 <form class="selform" data-sel="shelf" method="post" action="/shelf/action" hidden>
 <span class="sel-count"></span>
@@ -269,12 +277,12 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <a class="lbtn" href="/reservations/import?shelf=1">Import…</a>
 </div>
 <div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
-<colgroup><col class="sel-col"><col style="width:16%"><col style="width:18%"><col style="width:20%"><col style="width:22%"><col></colgroup>
-<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th></tr></thead>
+<colgroup><col class="sel-col"><col style="width:13%"><col style="width:15%"><col style="width:18%"><col style="width:17%"><col style="width:18%"><col></colgroup>
+<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="vendor">Vendor</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th></tr></thead>
 <tbody data-list="shelf" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="shelf">
-{{range .Entries}}<tr data-ip="{{.Res.IP}}" data-mac="{{.Res.MAC}}" data-name="{{.Res.Hostname}}" data-names="{{.Names}}" data-descr="{{.Res.Description}}">
+{{range .Entries}}<tr data-ip="{{.Res.IP}}" data-mac="{{.Res.MAC}}" data-vendor="{{.Vendor}}" data-name="{{.Res.Hostname}}" data-names="{{.Names}}" data-descr="{{.Res.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="shelf" value="{{.Key}}" aria-label="Select {{.Res.MAC}}"></td>
-<td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
+<td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Vendor}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Symbol}}{{.Vendor}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-shelf">[]</script>
 {{else}}<p class="dim">The shelf is empty. Import reservations, or select some in a scope and choose Shelve.</p>

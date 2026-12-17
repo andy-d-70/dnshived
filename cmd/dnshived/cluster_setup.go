@@ -226,6 +226,9 @@ type webConfigNode struct {
 	Addr       string `json:"addr"`
 	TLS        bool   `json:"tls"`
 	AdminToken string `json:"admin_token"`
+	// The proven certificate of a probe host; with it the web UI talks to it over TLS only.
+	TLSPort        string `json:"tls_port,omitempty"`
+	TLSFingerprint string `json:"tls_fingerprint,omitempty"`
 }
 
 type generatedWebConfig struct {
@@ -287,6 +290,15 @@ func buildWebConfig(allNodes []clusterNode, adminToken, probeAdminToken, vipHost
 		cfg.TLSKey = webUITLSKeyFile
 	}
 	return cfg
+}
+
+// pinProbeHosts records in wc the certificates the probe hosts proved at adoption, by address.
+func pinProbeHosts(wc *generatedWebConfig, pins map[string]probeTLSPin) {
+	for i, h := range wc.ProbeHosts {
+		if pin := pins[h.Addr]; pin.Fingerprint != "" {
+			wc.ProbeHosts[i].TLSPort, wc.ProbeHosts[i].TLSFingerprint = pin.Port, pin.Fingerprint
+		}
+	}
 }
 
 // startWebUI best-effort starts dnshived-web on this node via the helper.
@@ -453,11 +465,6 @@ func probeInterfaceMap(p *config.Platform, role string) map[string]string {
 	return out
 }
 
-func pushProbeAdopt(addr, otp string, probeJSON []byte) error {
-	_, err := pushProbeAdoptInfo(addr, otp, probeJSON)
-	return err
-}
-
 // probeTLSPin is the certificate a probe host reported when it was adopted.
 // It is set only when the probe proved the fingerprint with the join code.
 type probeTLSPin struct {
@@ -465,7 +472,7 @@ type probeTLSPin struct {
 	Fingerprint string
 }
 
-// pushProbeAdoptInfo is pushProbeAdopt plus the probe's proven TLS
+// pushProbeAdoptInfo adopts a probe host and returns its proven TLS
 // fingerprint, so the adopter can pin it at once. A probe that does not
 // answer with one (older build) or whose proof does not verify yields an
 // empty pin and no error.
@@ -511,7 +518,7 @@ func provenProbePin(addr, otp string, reply []byte) probeTLSPin {
 	return probeTLSPin{Port: r.TLSPort, Fingerprint: r.TLSFingerprint}
 }
 
-// probeAdoptTarget derives pushProbeAdopt's real destination.
+// probeAdoptTarget derives the probe adoption's real destination.
 func probeAdoptTarget(addr string) (string, error) {
 	_, probePort, err := net.SplitHostPort(probeListenAddr)
 	if err != nil {
@@ -892,7 +899,40 @@ func bootstrapCommitHandler(cfgPath string, state *builderState) http.HandlerFun
 			tlsCertPEM, tlsKeyPEM = string(cert), string(key)
 		}
 
-		webConfigRaw, err := json.MarshalIndent(buildWebConfig(nodes, secrets.AdminToken, secrets.ProbeAdminToken, vipHost, true), "", "  ")
+		// The probe hosts come first: the web configuration pushed to the cores carries their certificate pins.
+		var probeResults []pushResult
+		pins := map[string]probeTLSPin{}
+		for _, n := range probeOnlyNodes(nodes) {
+			pc, err := buildProbeConfig(secrets, nodes, n, mgmt)
+			if err != nil {
+				probeResults = append(probeResults, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: "build config: " + err.Error()})
+				continue
+			}
+			if len(pc.ClusterNodes) > 0 && pc.ClusterNodes[0].TLS {
+				pc.ClusterCertPEM = tlsCertPEM
+			}
+			raw, err := json.MarshalIndent(pc, "", "  ")
+			if err != nil {
+				probeResults = append(probeResults, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: "marshal config: " + err.Error()})
+				continue
+			}
+			pin, err := pushProbeAdoptInfo(n.Addr, n.OTP, raw)
+			if err != nil {
+				probeResults = append(probeResults, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: err.Error()})
+				continue
+			}
+			pins[n.Addr] = pin
+			if pin.Fingerprint != "" {
+				if err := closeProbePlain(n.Addr, pin, secrets.ProbeAdminToken); err != nil {
+					loglevel.Warnf("[BOOTSTRAP:PROBE] %s is pinned, but its plain HTTP port stays open (%v): close it on the Probes page", n.Addr, err)
+				}
+			}
+			probeResults = append(probeResults, pushResult{Addr: n.Addr, Role: n.Role, OK: true})
+		}
+
+		webConfig := buildWebConfig(nodes, secrets.AdminToken, secrets.ProbeAdminToken, vipHost, true)
+		pinProbeHosts(&webConfig, pins)
+		webConfigRaw, err := json.MarshalIndent(webConfig, "", "  ")
 		if err != nil {
 			http.Error(w, "marshal web config: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -951,26 +991,7 @@ func bootstrapCommitHandler(cfgPath string, state *builderState) http.HandlerFun
 			results = append(results, pushResult{Addr: n.Addr, Role: n.Role, OK: true})
 		}
 
-		for _, n := range probeOnlyNodes(nodes) {
-			pc, err := buildProbeConfig(secrets, nodes, n, mgmt)
-			if err != nil {
-				results = append(results, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: "build config: " + err.Error()})
-				continue
-			}
-			if len(pc.ClusterNodes) > 0 && pc.ClusterNodes[0].TLS {
-				pc.ClusterCertPEM = tlsCertPEM
-			}
-			raw, err := json.MarshalIndent(pc, "", "  ")
-			if err != nil {
-				results = append(results, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: "marshal config: " + err.Error()})
-				continue
-			}
-			if err := pushProbeAdopt(n.Addr, n.OTP, raw); err != nil {
-				results = append(results, pushResult{Addr: n.Addr, Role: n.Role, OK: false, Message: err.Error()})
-				continue
-			}
-			results = append(results, pushResult{Addr: n.Addr, Role: n.Role, OK: true})
-		}
+		results = append(results, probeResults...)
 
 		allOK := true
 		for _, res := range results {

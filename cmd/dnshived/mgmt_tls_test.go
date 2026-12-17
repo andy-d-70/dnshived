@@ -597,3 +597,14 @@ func TestBuildProbeConfig_NoCoreNodeIsAnError(t *testing.T) {
 		t.Error("buildProbeConfig with no core node returned no error")
 	}
 }
+
+func TestPinProbeHosts(t *testing.T) {
+	wc := generatedWebConfig{ProbeHosts: []webConfigNode{{Name: "probe", Addr: "192.0.2.40"}, {Name: "old", Addr: "192.0.2.41"}}}
+	pinProbeHosts(&wc, map[string]probeTLSPin{"192.0.2.40": {Port: "9445", Fingerprint: "sha256:ab"}, "192.0.2.41": {}})
+	if h := wc.ProbeHosts[0]; h.TLSPort != "9445" || h.TLSFingerprint != "sha256:ab" {
+		t.Errorf("not pinned: %+v", h)
+	}
+	if h := wc.ProbeHosts[1]; h.TLSPort != "" || h.TLSFingerprint != "" {
+		t.Errorf("pinned without a proof: %+v", h)
+	}
+}

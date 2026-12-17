@@ -7,6 +7,8 @@
   "nav.scopes.title": "manage dhcp scopes, defaults for new scopes, topology",
   "nav.probes": "Probes",
   "nav.probes.title": "dhcp and dns checks from the probe host",
+  "nav.shelf": "Shelf",
+  "nav.shelf.title": "reservations kept for later",
   "nav.dhcp": "DHCP",
   "nav.dhcp.title": "hosts, default DHCP options, option sets, DNS server for clients",
   "nav.dns": "DNS",

@@ -249,6 +249,7 @@ document.addEventListener('mouseover',function(e){var ico=e.target.closest&&e.ta
 <a href="/probes" class="nav-item" title="{{t "nav.probes.title"}}" data-match="/probes,/config/probe-parallel"><span class="nav-name">{{t "nav.probes"}}</span></a>
 <span class="nav-sep" aria-hidden="true"></span>
 <a href="/hosts" class="nav-item" title="{{t "nav.dhcp.title"}}" data-match="/hosts,/simulator,/config/dhcp,/optionsets,/groups,/rollout"><span class="nav-name">{{t "nav.dhcp"}}</span></a>
+<a href="/shelf" class="nav-item" title="{{t "nav.shelf.title"}}" data-match="/shelf"><span class="nav-name">{{t "nav.shelf"}}</span></a>
 <a href="/config/domains" class="nav-item" title="{{t "nav.dns.title"}}" data-match="/config/dns,/config/domains,/templates,/dns/store"><span class="nav-name">{{t "nav.dns"}}</span></a>
 <a href="/users" class="nav-item" title="{{t "nav.security.title"}}" data-match="/security,/users,/config/mail,/password"><span class="nav-name">{{t "nav.security"}}</span></a>
 <a href="/notify" class="nav-item" title="{{t "nav.notify.title"}}" data-match="/notify"><span class="nav-name">{{t "nav.notify"}}</span></a>

@@ -7,6 +7,8 @@
   "nav.scopes.title": "DHCP-Scopes verwalten, Vorgaben für neue Scopes, Topologie",
   "nav.probes": "Prüfungen",
   "nav.probes.title": "DHCP- und DNS-Prüfungen vom Probe-Host",
+  "nav.shelf": "Ablage",
+  "nav.shelf.title": "zurückgelegte Reservierungen",
   "nav.dhcp": "DHCP",
   "nav.dhcp.title": "Hosts, DHCP-Standardoptionen, Optionssätze, DNS-Server für Clients",
   "nav.dns": "DNS",

@@ -3,6 +3,9 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Reservation shelf: its own entry in the top menu, and a sortable vendor column with a device symbol taken from the MAC address.
+- Fixed: the preview of a reservation shelf import compared against pending changes, although the import is saved against the live configuration.
+- Fixed (security): the founding wizard did not pin the probe host's certificate, so the web UI sent the probe's admin token unencrypted until it was pinned by hand. Founding now also closes the probe's unencrypted port, as adding a probe does. Existing clusters: pin the probe host on the Probes page ("pin"), which also replaces the token.
 - Mail settings: port 465 now always uses TLS. With STARTTLS selected for that port, the test and every mail failed with "SMTP greeting ... i/o timeout".
 - Notify: alerts have a category (Cluster, Service, Security, System, Data and backup) that each destination can switch off.
 - Notify: new alerts for a rogue DHCP server, unanswered DHCP requests, store problems and an unreachable probe host.

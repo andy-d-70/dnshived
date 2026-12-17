@@ -790,7 +790,14 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 		if shelf {
 			target = ""
 		}
-		c, _, _, err := currentEditableConfig(nodesIncludingSelf(ref.Load()))
+		// A shelf import with the journal is saved at once, so it is compared with the live configuration.
+		var c config.Cluster
+		var err error
+		if nodes := nodesIncludingSelf(ref.Load()); shelf && journalActive(nodes) {
+			c, _, err = firstReachableConfig(nodes)
+		} else {
+			c, _, _, err = currentEditableConfig(nodes)
+		}
 		if err != nil {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
