@@ -79,13 +79,27 @@ dnshived           controller daemon (unprivileged with helper)
 dnshived-helper    privileged helper (root, Unix socket)
 dnshived-dhcp-relay     DHCP relay and DHCP server
 dnshived-dnsrelay  DNS relay (active-active, separate module)
-dnshived-probe     external DHCP/DNS validation host
+dnshived-probe     optional probe host (see below)
 dnshived-web       operator web UI (TLS by default, + dnshived-web-helper)
 dnshived-top       interactive operator console
 dnshived-status    monitoring tool (Nagios-compatible)
 dnshived-validate  invariant validation framework
 dnshived-dhcp-probe  CLI DHCP dual-active detector
 ```
+
+## The probe host is optional
+
+A cluster serves DHCP and DNS completely without a probe host. No serving decision depends on one, and it is not a
+cluster member: it only looks from outside and reports.
+
+Adding one (any small Linux host with a trunk port) gives you:
+
+- **Checks from outside:** real DHCP and DNS requests on every scope's VLAN, with history, so you see what a client sees.
+- **VLANs seen:** which VLANs carry traffic on the trunk, and which DHCP servers answer there, without sending anything.
+- **Scope from a VLAN:** ask a VLAN's DHCP server what it hands out and create a scope from the answer.
+- **Find clients:** on your command only, list the devices on a VLAN and take them over as leases or reservations.
+
+Without a probe host these four are not available; everything else works the same.
 
 ## Quick start
 

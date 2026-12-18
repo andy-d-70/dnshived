@@ -277,8 +277,10 @@ func discardCandidateScope(node NodeConfig, scope string) error {
 
 // pushCandidateAndRenderResult is pushConfigAndRenderResult's staged-save
 // counterpart.
-// notices are lines about other parts of the same action, shown above the node table.
-func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, notices ...string) {
+// pageNotice is a line about another part of the same action, shown above the node table; Class is ok or crit.
+type pageNotice struct{ Class, Text string }
+
+func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, notices ...pageNotice) {
 	// The link can carry a name from the request path; backText is our own markup.
 	backLink = template.HTMLEscapeString(backLink)
 	nodes := nodesIncludingSelf(cfg)
@@ -332,7 +334,7 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 		}
 	}
 	for _, n := range notices {
-		fmt.Fprintf(w, "<p class=\"crit\">%s</p>\n", template.HTMLEscapeString(n))
+		fmt.Fprintf(w, "<p class=\"%s\">%s</p>\n", template.HTMLEscapeString(n.Class), template.HTMLEscapeString(n.Text))
 	}
 	fmt.Fprintf(w, "<p><a href=\"%s\">%s</a> &nbsp;|&nbsp; <a href=\"/pending\">go to pending changes &rarr;</a></p>\n", backLink, backText)
 	fmt.Fprint(w, `<table border="1" cellpadding="4"><tr><th>Node</th><th>Result</th></tr>`+"\n")

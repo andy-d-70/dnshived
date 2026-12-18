@@ -60,9 +60,13 @@ func deleteUnlessProbing(key string, del func() error) (busy bool, err error) {
 	return false, del()
 }
 
-type vlanProbeHelper interface {
+type vlanIfaceHelper interface {
 	CreateInterface(parent string, vlanID int, addr string) error
 	DeleteInterface(parent string, vlanID int, addr string) error
+}
+
+type vlanProbeHelper interface {
+	vlanIfaceHelper
 	ARPCheck(parent string, vlanID int, addrs []string) ([]string, error)
 	DHCPDiscover(parent string, vlanID int, mac string, params []byte) ([]probehelper.DHCPOffer, error)
 }
@@ -121,22 +125,12 @@ func probeVLAN(helper vlanProbeHelper, knownPath, dev string, req vlanProbeReque
 	markProbing(key, true)
 	defer markProbing(key, false)
 
-	iface := realIfaceName(dev, req.VLANID)
-	if _, statErr := ifaceExistsFn(iface); statErr != nil {
-		if err := helper.CreateInterface(dev, req.VLANID, ""); err != nil {
-			return resp, fmt.Errorf("create %s: %w", iface, err)
-		}
-		defer func() {
-			// A scope or manual probe may have claimed the VLAN while we listened.
-			if _, known := loadKnownVLANs(knownPath)[vlanKey(dev, req.VLANID)]; known {
-				return
-			}
-			if derr := helper.DeleteInterface(dev, req.VLANID, ""); derr != nil {
-				log.Printf("[PROBE:VLAN-PROBE:ERROR] remove temporary %s: %v", iface, derr)
-			}
-		}()
-		time.Sleep(vlanProbeSettle)
+	done, err := bringUpVLAN(helper, knownPath, dev, req.VLANID)
+	if err != nil {
+		return resp, err
 	}
+	defer done()
+	iface := realIfaceName(dev, req.VLANID)
 
 	if req.Discover {
 		if resp.Offers, err = discoverOnVLAN(helper, dev, req.VLANID); err != nil {
@@ -149,6 +143,28 @@ func probeVLAN(helper vlanProbeHelper, knownPath, dev string, req vlanProbeReque
 		}
 	}
 	return resp, nil
+}
+
+// bringUpVLAN creates the VLAN interface if it is not there; done removes what it created. The caller holds the
+// VLAN's probing mark.
+func bringUpVLAN(helper vlanIfaceHelper, knownPath, dev string, vlanID int) (done func(), err error) {
+	iface := realIfaceName(dev, vlanID)
+	if _, statErr := ifaceExistsFn(iface); statErr == nil {
+		return func() {}, nil
+	}
+	if err := helper.CreateInterface(dev, vlanID, ""); err != nil {
+		return nil, fmt.Errorf("create %s: %w", iface, err)
+	}
+	time.Sleep(vlanProbeSettle)
+	return func() {
+		// A scope or manual probe may have claimed the VLAN while we listened.
+		if _, known := loadKnownVLANs(knownPath)[vlanKey(dev, vlanID)]; known {
+			return
+		}
+		if derr := helper.DeleteInterface(dev, vlanID, ""); derr != nil {
+			log.Printf("[PROBE:VLAN-PROBE:ERROR] remove temporary %s: %v", iface, derr)
+		}
+	}, nil
 }
 
 // The interface has no address, so the exchange runs on a packet socket in the helper.

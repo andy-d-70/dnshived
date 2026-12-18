@@ -170,6 +170,9 @@ node directly. See `docs/SECURITY.md`.
 
 ## Probe hosts
 
-Optional hosts running `dnshived-probe` check every scope's real DHCP
-and DNS from outside the cluster. They are API clients, not cluster
-members, and only report; see `docs/DESIGN_DECISIONS.md`.
+**A probe host is optional.** The cluster serves DHCP and DNS completely
+without one, and no serving decision depends on it. A host running
+`dnshived-probe` adds checks of every scope's real DHCP and DNS from outside
+the cluster, the list of VLANs heard on its trunk, a scope created from a
+VLAN's DHCP offer, and the client search. Probe hosts are API clients, not
+cluster members; see `docs/DESIGN_DECISIONS.md`.

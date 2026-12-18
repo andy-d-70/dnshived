@@ -134,6 +134,7 @@ func startAPIServer(cfg *ProbeConfig, cfgPath string, store *resultStore, tracke
 	})
 
 	mux.HandleFunc("POST /api/v1/vlan-probe", authMw.RequireAdmin(vlanProbeHandler(cfg)))
+	mux.HandleFunc("POST /api/v1/vlan-clients", authMw.RequireAdmin(vlanClientsHandler(cfg)))
 
 	mux.HandleFunc("GET /api/v1/watch", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

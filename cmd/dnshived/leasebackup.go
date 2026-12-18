@@ -123,7 +123,7 @@ func handleLeaseRestore(ag *agent.Agent, events func(string)) http.HandlerFunc {
 			applied = max(applied, ag.SeedPeerLeasesFromRestore(old))
 		}
 		out["applied"] = applied
-		events("restored " + strconv.Itoa(applied) + " lease(s) from backup")
+		events("wrote " + strconv.Itoa(applied) + " lease(s) from a backup restore or client import")
 		writeJSON(w, http.StatusOK, out)
 	}
 }

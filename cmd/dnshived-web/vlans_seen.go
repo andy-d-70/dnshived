@@ -228,7 +228,7 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`{{if not .Par
 </div>
 <p class="dim" data-vnone hidden>No VLAN matches the filter.</p>
 <table class="list" data-vlans style="width:100%;table-layout:fixed">
-<colgroup><col style="width:6rem"><col style="width:8rem"><col style="width:10rem"><col><col style="width:16rem"><col style="width:8rem"><col style="width:19rem"></colgroup>
+<colgroup><col style="width:6rem"><col style="width:8rem"><col style="width:10rem"><col><col style="width:16rem"><col style="width:8rem"><col style="width:25rem"></colgroup>
 <thead><tr><th>VLAN</th><th>Interface</th><th>Network</th><th>DHCP server</th><th>Scope</th><th>Last heard</th><th></th></tr></thead>
 <tbody>{{range .Rows}}<tr data-vlan="{{.VLAN}}" data-trunk="{{.Interface}}" data-text="{{.Text}}"{{if .Served}} data-served{{end}}>
 <td>{{.VLAN}}</td><td>{{.Interface}}</td>
@@ -236,7 +236,7 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`{{if not .Par
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{range .Servers}}{{.IP}}{{if .Ours}} is this cluster (scope {{.Ours}}){{end}}{{if .Router}} router {{.Router}}{{end}}; {{end}}">{{range .Servers}}{{if .Ours}}<a href="/scopes/{{.Ours}}" title="Served by this cluster: scope {{.Ours}}">{{.IP}}</a>{{else}}{{.IP}}{{end}} {{else}}<span class="dim">none heard</span>{{end}}</td>
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Used}}">{{if .Used}}{{.Used}}{{else}}<span class="dim">no scope yet</span>{{end}}</td>
 <td style="white-space:nowrap">{{.LastAge}}</td>
-<td style="white-space:nowrap">{{if .Probe}}<form method="post" action="/probes/vlans/scope" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit" class="btn-primary" title="Sends one DHCPDISCOVER on this VLAN and shows who answers. No lease is taken.">Probe DHCP</button></form> {{end}}{{if .AddURL}}<a class="lbtn" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
+<td style="white-space:nowrap">{{if .Probe}}<form method="post" action="/probes/vlans/scope" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit" class="btn-primary" title="Sends one DHCPDISCOVER on this VLAN and shows who answers. No lease is taken.">Probe DHCP</button></form> <form method="post" action="/probes/vlans/clients" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="network" value="{{.Subnet}}"><button type="submit" class="lbtn" title="Search this VLAN for the clients that are on it now. Nothing is sent until you press Find on the next page.">Clients…</button></form> {{end}}{{if .AddURL}}<a class="lbtn" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
 </tr>{{end}}</tbody></table>
 {{else if not .NoHosts}}<p class="dim">Nothing heard yet. The probe host listens on the trunk interfaces it is configured with; give it a few minutes of traffic.</p>{{end}}
 {{if not .Part}}` + vlansSeenScript + `{{end}}

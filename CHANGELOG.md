@@ -3,6 +3,8 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Find clients on a seen VLAN: on your command only, the probe host asks the subnet who is there and lists address, MAC and vendor. Per client you choose to skip it, keep its address as a lease, or reserve it. Optionally from a free address, which also reads the names devices announce.
+- Documentation: the probe host is optional; what it adds is listed.
 - Copy scope, in the menu of the scope view: a prefilled form for name, parent, VLAN id, subnet and addresses, optionally with the reservations moved into the new subnet. The copy is added to the pending changes.
 - Fixed: on a cluster that serves DHCP itself, a backup did not contain the current leases, and restoring leases did not reach the DHCP server. Backups now hold them with their scope and client identifier, and a restore writes them into the lease database without replacing anything newer. Leases restored from an older backup are matched to a scope by address.
 - Fixed: on such a cluster, one DNS server entry the relay cannot use stopped all forwarding. The entry is now left out and logged, and the other servers are used.

@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/probehelper"
 	"dnshived/internal/vlanseen"
 	"encoding/json"
@@ -54,6 +55,8 @@ type Request struct {
 	Lines   int    `json:"lines,omitempty"`
 	// Addrs is for arp-check only.
 	Addrs []string `json:"addrs,omitempty"`
+	// Network is for arp-sweep only; Addr is then the optional source address.
+	Network string `json:"network,omitempty"`
 	// MAC and Params (option 55) are for dhcp-discover only.
 	MAC    string `json:"mac,omitempty"`
 	Params []byte `json:"params,omitempty"`
@@ -61,12 +64,13 @@ type Request struct {
 
 // Response matches internal/probehelper.Client's wire shape.
 type Response struct {
-	OK           bool            `json:"ok"`
-	Error        string          `json:"error,omitempty"`
-	Throttled    bool            `json:"throttled,omitempty"`
-	JournalLines []string        `json:"journal_lines,omitempty"`
-	VLANsSeen    []vlanseen.Seen `json:"vlans_seen,omitempty"`
-	InUse        []string        `json:"in_use,omitempty"`
+	OK           bool             `json:"ok"`
+	Error        string           `json:"error,omitempty"`
+	Throttled    bool             `json:"throttled,omitempty"`
+	JournalLines []string         `json:"journal_lines,omitempty"`
+	VLANsSeen    []vlanseen.Seen  `json:"vlans_seen,omitempty"`
+	InUse        []string         `json:"in_use,omitempty"`
+	Hosts        []addrprobe.Host `json:"hosts,omitempty"`
 
 	Offers []probehelper.DHCPOffer `json:"offers,omitempty"`
 }
@@ -341,6 +345,17 @@ func handleConn(conn net.Conn) {
 		}
 		log.Printf("[PROBE-HELPER:OK] arp-check %s.%d (%d addresses, %d in use)", req.Parent, req.VLANID, len(req.Addrs), len(inUse))
 		respond(conn, Response{OK: true, InUse: inUse})
+
+	case "arp-sweep":
+		conn.SetDeadline(time.Now().Add(arpSweepWait + 5*time.Second))
+		hosts, err := arpSweep(req)
+		if err != nil {
+			log.Printf("[PROBE-HELPER:ERROR] arp-sweep %s.%d %q: %v", req.Parent, req.VLANID, req.Network, err)
+			respond(conn, Response{OK: false, Error: err.Error()})
+			return
+		}
+		log.Printf("[PROBE-HELPER:OK] arp-sweep %s.%d %s: %d host(s)", req.Parent, req.VLANID, req.Network, len(hosts))
+		respond(conn, Response{OK: true, Hosts: hosts})
 
 	case "dhcp-discover":
 		conn.SetDeadline(time.Now().Add(dhcpDiscoverWait + 5*time.Second))

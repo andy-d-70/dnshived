@@ -4,6 +4,7 @@
 package probehelper
 
 import (
+	"dnshived/internal/addrprobe"
 	"dnshived/internal/vlanseen"
 	"encoding/json"
 	"fmt"
@@ -22,7 +23,8 @@ type Request struct {
 	Unit  string `json:"unit,omitempty"`
 	Lines int    `json:"lines,omitempty"`
 	// Addrs (arp-check only).
-	Addrs []string `json:"addrs,omitempty"`
+	Addrs   []string `json:"addrs,omitempty"`
+	Network string   `json:"network,omitempty"`
 	// MAC and Params (dhcp-discover only).
 	MAC    string `json:"mac,omitempty"`
 	Params []byte `json:"params,omitempty"`
@@ -35,9 +37,10 @@ type Response struct {
 	Throttled    bool     `json:"throttled,omitempty"`
 	JournalLines []string `json:"journal_lines,omitempty"`
 	// VLANsSeen answers vlans-seen.
-	VLANsSeen []vlanseen.Seen `json:"vlans_seen,omitempty"`
-	InUse     []string        `json:"in_use,omitempty"`
-	Offers    []DHCPOffer     `json:"offers,omitempty"`
+	VLANsSeen []vlanseen.Seen  `json:"vlans_seen,omitempty"`
+	InUse     []string         `json:"in_use,omitempty"`
+	Offers    []DHCPOffer      `json:"offers,omitempty"`
+	Hosts     []addrprobe.Host `json:"hosts,omitempty"`
 }
 
 // DHCPOffer is one server's answer to dhcp-discover.
@@ -248,6 +251,29 @@ func (c *Client) ARPCheck(parent string, vlanID int, addrs []string) ([]string, 
 		return nil, fmt.Errorf("probehelper: %s", resp.Error)
 	}
 	return resp.InUse, nil
+}
+
+// ARPSweep lists the hosts answering on parent.vlanID in network; source is the optional sender address.
+func (c *Client) ARPSweep(parent string, vlanID int, network, source string) ([]addrprobe.Host, error) {
+	conn, err := net.DialTimeout("unix", c.socketPath, c.timeout)
+	if err != nil {
+		return nil, fmt.Errorf("probehelper connect: %w", err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(70 * time.Second)); err != nil {
+		return nil, fmt.Errorf("probehelper deadline: %w", err)
+	}
+	if err := json.NewEncoder(conn).Encode(Request{Command: "arp-sweep", Parent: parent, VLANID: vlanID, Network: network, Addr: source}); err != nil {
+		return nil, fmt.Errorf("probehelper send: %w", err)
+	}
+	var resp Response
+	if err := json.NewDecoder(conn).Decode(&resp); err != nil {
+		return nil, fmt.Errorf("probehelper recv: %w", err)
+	}
+	if !resp.OK {
+		return nil, fmt.Errorf("probehelper: %s", resp.Error)
+	}
+	return resp.Hosts, nil
 }
 
 // DHCPDiscover sends one DHCPDISCOVER on parent.vlanID and returns one offer per answering server.

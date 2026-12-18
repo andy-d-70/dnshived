@@ -799,10 +799,10 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 		payload.Scopes = restored.Cluster.Scopes
 		keepOwnTrust(&payload, current)
 
-		var notices []string
+		var notices []pageNotice
 		if r.PostFormValue("restore_leases") != "" && restored.DHCPLeases != nil && len(restored.DHCPLeases.Leases) > 0 {
 			if n := restoreLeaseNotice(cfg, restored.DHCPLeases.Leases); n != "" {
-				notices = append(notices, n)
+				notices = append(notices, pageNotice{"crit", n})
 			}
 		}
 

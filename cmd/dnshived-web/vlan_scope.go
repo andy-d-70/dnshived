@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"dnshived/internal/backup"
 	"dnshived/internal/config"
 )
 
@@ -96,6 +97,9 @@ type vlanScopeForm struct {
 	TakeNTP, TakeMTU        bool
 	Extra                   []vlanExtraOption
 	WPADDNS                 string
+	// Clients are the hosts chosen in a client search (JSON), imported with the scope.
+	Clients     string
+	ClientCount int
 }
 
 type vlanScopePage struct {
@@ -308,6 +312,8 @@ func vlanFormFromPost(c config.Cluster, r *http.Request) vlanScopeForm {
 		}
 		f.Extra = append(f.Extra, vlanExtraOption{Code: n, Hex: h, Taken: slices.Contains(taken, e)})
 	}
+	f.Clients = r.PostForm.Get("clients")
+	f.ClientCount, _ = strconv.Atoi(r.PostForm.Get("client_count"))
 	return f
 }
 
@@ -545,10 +551,35 @@ func handleVLANScope(ref *configRef) http.HandlerFunc {
 				candidate = map[string]config.ScopeConfig{}
 			}
 			candidate[f.Name] = sc
+			var leases []backup.LeaseEntry
+			if f.Clients != "" {
+				var picks []vlanClient
+				if err := json.Unmarshal([]byte(f.Clients), &picks); err != nil {
+					http.Error(w, "bad client list", http.StatusBadRequest)
+					return
+				}
+				var next config.ScopeConfig
+				next, leases, errs = planClients(c, f.Name, sc, picks, time.Now())
+				if len(errs) == 0 {
+					candidate, errs = copyFindings(c, f.Name, next)
+				}
+				if len(errs) > 0 {
+					page.Errors = errs
+					break
+				}
+			}
+			if f.Clients != "" {
+				user, _ := userFromContext(r)
+				auditClientImport(cfg, user.Name, f.VLAN, f.Name, len(leases), len(candidate[f.Name].Reservations))
+			}
+			var notices []pageNotice
+			if len(leases) > 0 {
+				notices = append(notices, writeClientLeases(cfg, leases))
+			}
 			payload := clusterPushPayloadFrom(c)
 			payload.Scopes = candidate
 			user, _ := userFromContext(r)
-			pushCandidateAndRenderResult(w, cfg, payload, user, "/probes/vlans", "back to VLANs seen")
+			pushCandidateAndRenderResult(w, cfg, payload, user, "/probes/vlans", "back to VLANs seen", notices...)
 			return
 		default:
 			reply, err := vlanProbeCall(host, iface, vlan, true, nil)
@@ -598,7 +629,7 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 {{else}}{{with .Form}}
 <section class="card pend-card" style="max-width:1100px">
 <form method="post" action="/probes/vlans/scope">
-<input type="hidden" name="action" value="stage"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="server" value="{{.Server}}">
+<input type="hidden" name="action" value="stage"><input type="hidden" name="host" value="{{.Host}}">{{if .Clients}}<input type="hidden" name="clients" value="{{.Clients}}"><input type="hidden" name="client_count" value="{{.ClientCount}}">{{end}}<input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="server" value="{{.Server}}">
 <div class="table-wrap"><table class="list-table" border="1" cellpadding="4" cellspacing="0" style="table-layout:fixed;width:100%">
 <colgroup><col style="width:13rem"><col><col style="width:15rem"><col style="width:4rem"></colgroup>
 <thead><tr><th>Setting</th><th>Value</th><th>Where it comes from</th><th>Take</th></tr></thead><tbody>
@@ -618,6 +649,7 @@ var vlanScopeTmpl = template.Must(newTemplate("vlan-scope").Parse(`<!doctype htm
 <tr><td>Core addresses</td><td class="mono">{{if .CoreAddrs}}{{.CoreAddrs}}{{else}}<span class="dim">given when the change is committed</span>{{end}}</td><td class="warn" title="From the address suffixes in the scope defaults.">checked before staging</td><td></td></tr>
 <tr><td>DHCP range</td><td><input type="text" name="start" value="{{.Start}}" placeholder="from" required style="width:48%"> – <input type="text" name="end" value="{{.End}}" placeholder="to" required style="width:48%"></td><td class="warn">an offer does not tell</td><td></td></tr>
 </tbody></table></div>
+{{with .ClientCount}}<p>{{.}} chosen client(s) come with this scope. Pool clients need an address inside the DHCP range; their leases are written now and run for the scope's lease time.</p>{{end}}
 <p class="dim">{{with .Server}}Filled in from the offer of {{.}}. {{end}}The scope is staged disabled and waits on Pending changes. Import its reservations on the scope's page, and enable it when you decide to: if the old DHCP server is still on by then, both will answer on this VLAN.</p>
 <p class="form-actions"><a href="/probes/vlans" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Check the addresses and stage</button></p>
 </form>
