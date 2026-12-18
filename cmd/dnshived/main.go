@@ -49,6 +49,7 @@ import (
 	"dnshived/internal/dnscentralrender"
 	"dnshived/internal/dnsmasqlog"
 	"dnshived/internal/dnsrelayrender"
+	"dnshived/internal/dnsstore"
 	"dnshived/internal/eventlog"
 	"dnshived/internal/fencing"
 	"dnshived/internal/fsm"
@@ -165,12 +166,11 @@ var planeWarnings = &planeWarningStore{}
 // backupPayloadFor builds what a backup's own plaintext actually marshals.
 func backupPayloadFor(cfg *config.Cluster, ag *agent.Agent, observer *cluster.Observer) backup.Payload {
 	payload := backup.Payload{Cluster: *cfg}
-	merged := ag.MergedDHCPLeaseSnapshot()
-	if len(merged) > 0 {
-		entries := make([]backup.LeaseEntry, 0, len(merged))
-		for _, l := range merged {
-			entries = append(entries, backup.LeaseEntry{MAC: l.MAC, IP: l.IP, ExpiresAt: l.ExpiresAt, Hostname: l.Hostname})
-		}
+	var view *dnsstore.View
+	if l := leaseStore.Load(); l != nil {
+		view = l.store.View()
+	}
+	if entries := backupLeases(view, ag.MergedDHCPLeaseSnapshot(), time.Now()); len(entries) > 0 {
 		payload.DHCPLeases = &backup.LeaseData{Leases: entries}
 	}
 	local := ag.TrunkReliabilitySnapshot()
@@ -780,18 +780,9 @@ func main() {
 		leaseSyncHandler.SetTrustedHosts(trustedHostsWithFallback)
 		leaseSyncHandler.AddRoutes(mux)
 
-		mux.HandleFunc("POST /api/v1/leasesync/restore", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
-			var req struct {
-				Leases []leasesync.SyncedLease `json:"leases"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
-				return
-			}
-			applied := ag.SeedPeerLeasesFromRestore(req.Leases)
-			events.Add("INFO", "AGENT:LEASESYNC", fmt.Sprintf("restored %d lease(s) from backup", applied))
-			writeJSON(w, http.StatusOK, map[string]any{"applied": applied})
-		}))
+		mux.HandleFunc("POST /api/v1/leasesync/restore", authMw.RequireAdmin(handleLeaseRestore(ag, func(msg string) {
+			events.Add("INFO", "AGENT:LEASESYNC", msg)
+		})))
 	}
 
 	// Scope-beacon targets, worker-trunk fallback paths and trusted_hosts.

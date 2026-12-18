@@ -799,11 +799,10 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 		payload.Scopes = restored.Cluster.Scopes
 		keepOwnTrust(&payload, current)
 
+		var notices []string
 		if r.PostFormValue("restore_leases") != "" && restored.DHCPLeases != nil && len(restored.DHCPLeases.Leases) > 0 {
-			if self, ok := selfNodeConfig(cfg); ok {
-				if err := restoreLeasesOnNode(self, restored.DHCPLeases.Leases); err != nil {
-					log.Printf("[BACKUP] restore lease shadow data on %s: %v", self.displayName(), err)
-				}
+			if n := restoreLeaseNotice(cfg, restored.DHCPLeases.Leases); n != "" {
+				notices = append(notices, n)
 			}
 		}
 
@@ -815,7 +814,7 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 			}
 		}
 
-		pushCandidateAndRenderResult(w, cfg, payload, user, "/backup", "back to config management")
+		pushCandidateAndRenderResult(w, cfg, payload, user, "/backup", "back to config management", notices...)
 	}
 }
 
@@ -830,31 +829,70 @@ func keepOwnTrust(p *configPushPayload, current config.Cluster) {
 	}
 }
 
+// A restore commits in batches; with many leases that takes longer than httpClient allows.
+var leaseRestoreClient = &http.Client{Timeout: 2 * time.Minute, Transport: clusterTransport}
+
+// leaseRestoreAnswer is what a core says it did with the leases of a backup.
+type leaseRestoreAnswer struct {
+	LeaseStore struct {
+		Superseded  int `json:"superseded"`
+		Conflicts   int `json:"conflicts"`
+		NoScope     int `json:"no_scope"`
+		Unsupported int `json:"unsupported"`
+	} `json:"lease_store"`
+}
+
+// restoreLeaseNotice restores the leases through this node and says what the operator has to know, "" when every
+// lease that is still running was taken.
+func restoreLeaseNotice(cfg *WebConfig, leases []backup.LeaseEntry) string {
+	self, ok := selfNodeConfig(cfg)
+	if !ok {
+		return "The DHCP leases were NOT restored: this web interface does not know its own core."
+	}
+	ans, err := restoreLeasesOnNode(self, leases)
+	if err != nil {
+		log.Printf("[BACKUP] restore leases on %s: %v", self.displayName(), err)
+		return "The DHCP leases were NOT (all) restored: " + err.Error()
+	}
+	s := ans.LeaseStore
+	left := s.Superseded + s.Conflicts + s.NoScope + s.Unsupported
+	if left == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%d of %d DHCP leases were not restored: %d changed since the backup, %d addresses held by another client, %d in no scope, %d unreadable.",
+		left, len(leases), s.Superseded, s.Conflicts, s.NoScope, s.Unsupported)
+}
+
 // restoreLeasesOnNode POSTs leases to n's own POST /api/v1/leasesync/
 // restore — mirrors createBackupOnNode's own request shape exactly.
-func restoreLeasesOnNode(n NodeConfig, leases []backup.LeaseEntry) error {
+func restoreLeasesOnNode(n NodeConfig, leases []backup.LeaseEntry) (leaseRestoreAnswer, error) {
+	var ans leaseRestoreAnswer
 	body, err := json.Marshal(map[string][]backup.LeaseEntry{"leases": leases})
 	if err != nil {
-		return err
+		return ans, err
 	}
 	req, err := http.NewRequest(http.MethodPost, n.baseURL()+"/api/v1/leasesync/restore", bytes.NewReader(body))
 	if err != nil {
-		return err
+		return ans, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if n.AdminToken != "" {
 		req.Header.Set("Authorization", "Bearer "+n.AdminToken)
 	}
-	resp, err := httpClient.Do(req)
+	resp, err := leaseRestoreClient.Do(req)
 	if err != nil {
-		return err
+		return ans, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("status %d: %s", resp.StatusCode, string(respBody))
+		return ans, fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
 	}
-	return nil
+	// A core of an older version answers without the counts.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&ans); err != nil {
+		return ans, fmt.Errorf("unreadable answer: %w", err)
+	}
+	return ans, nil
 }
 
 // restoreReliabilityOnNode POSTs a trunk-reliability snapshot to n's own

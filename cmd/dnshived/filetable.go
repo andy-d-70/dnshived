@@ -147,20 +147,30 @@ func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
 	f.setDirect(c, leases, problem)
 }
 
-// directServers returns the cluster's DNS servers in the form the relay takes.
-func directServers(c *config.Cluster) ([]string, string) {
-	out := []string{}
+// usableServers splits the cluster's DNS servers into those the relay takes and those it cannot use.
+func usableServers(c *config.Cluster) (ok, bad []string) {
+	ok = []string{}
 	if c.ScopeDefaults == nil {
-		return out, ""
+		return ok, nil
 	}
 	for _, s := range c.ScopeDefaults.Upstream {
 		s = strings.TrimSpace(s)
-		if !dnsrelayrender.ValidServer(s) {
-			return nil, "the relay cannot forward to " + s
+		if dnsrelayrender.ValidServer(s) {
+			ok = append(ok, s)
+		} else {
+			bad = append(bad, s)
 		}
-		out = append(out, s)
 	}
-	return out, ""
+	return ok, bad
+}
+
+// directServers returns the cluster's DNS servers in the form the relay takes, or why one of them cannot be used.
+func directServers(c *config.Cluster) ([]string, string) {
+	ok, bad := usableServers(c)
+	if len(bad) > 0 {
+		return nil, "the relay cannot forward to " + bad[0]
+	}
+	return ok, ""
 }
 
 // setDirect points the relay at the cluster's DNS servers. Without own_servers that happens only when nothing is left
@@ -171,6 +181,12 @@ func (f *fileTable) setDirect(c *config.Cluster, leases *[]config.DNSRecord, pro
 		return
 	}
 	servers, why := directServers(c)
+	var left []string
+	if c.OwnServers {
+		// There is no dnsmasq to go back to: one bad entry must not end all forwarding.
+		servers, left = usableServers(c)
+		why = ""
+	}
 	if !c.OwnServers {
 		switch {
 		case problem != "":
@@ -187,8 +203,11 @@ func (f *fileTable) setDirect(c *config.Cluster, leases *[]config.DNSRecord, pro
 		}
 	}
 	dnsrelayrender.SetDirectUpstreams(servers)
-	if state := why + strings.Join(servers, ","); state != f.why {
+	if state := why + strings.Join(servers, ",") + "|" + strings.Join(left, ","); state != f.why {
 		f.why = state
+		if len(left) > 0 {
+			loglevel.Warnf("[DNSDIRECT] DNS server(s) the relay cannot use are left out: %s", strings.Join(left, ", "))
+		}
 		if why != "" {
 			loglevel.Infof("[DNSDIRECT] DNS still goes through dnsmasq: %s", why)
 		} else {

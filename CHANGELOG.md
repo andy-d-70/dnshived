@@ -3,6 +3,8 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Fixed: on a cluster that serves DHCP itself, a backup did not contain the current leases, and restoring leases did not reach the DHCP server. Backups now hold them with their scope and client identifier, and a restore writes them into the lease database without replacing anything newer. Leases restored from an older backup are matched to a scope by address.
+- Fixed: on such a cluster, one DNS server entry the relay cannot use stopped all forwarding. The entry is now left out and logged, and the other servers are used.
 - Reservation shelf: its own entry in the top menu, and a sortable vendor column with a device symbol taken from the MAC address.
 - Fixed: the preview of a reservation shelf import compared against pending changes, although the import is saved against the live configuration.
 - Fixed (security): the founding wizard did not pin the probe host's certificate, so the web UI sent the probe's admin token unencrypted until it was pinned by hand. Founding now also closes the probe's unencrypted port, as adding a probe does. Existing clusters: pin the probe host on the Probes page ("pin"), which also replaces the token.

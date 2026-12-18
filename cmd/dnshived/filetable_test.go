@@ -106,6 +106,24 @@ func TestFileTable_LeaseNamesAndDirectForwarding(t *testing.T) {
 			t.Errorf("%s: upstreams %q, want dnsmasq", name, got)
 		}
 	}
+	// Without dnsmasq one unusable server is left out; the others still get the queries.
+	for name, tc := range map[string]struct {
+		servers []string
+		want    string
+	}{
+		"one bad": {[]string{"resolver.example", "9.9.9.9"}, "9.9.9.9"},
+		"all bad": {[]string{"resolver.example"}, ""},
+	} {
+		own := cfg(nil, tc.servers...)
+		own.OwnServers = true
+		f.update(own, leases)
+		if got := upstreams(own); got != tc.want {
+			t.Errorf("own servers, %s: upstreams %q, want %q", name, got, tc.want)
+		}
+		if _, why := directServers(own); why == "" {
+			t.Errorf("own servers, %s: saving must still be refused", name)
+		}
+	}
 	logging := cfg(nil, "9.9.9.9")
 	logging.CoreDNSQueryLogging = true
 	f.update(logging, leases)

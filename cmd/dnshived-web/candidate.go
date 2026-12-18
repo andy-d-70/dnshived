@@ -277,7 +277,8 @@ func discardCandidateScope(node NodeConfig, scope string) error {
 
 // pushCandidateAndRenderResult is pushConfigAndRenderResult's staged-save
 // counterpart.
-func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string) {
+// notices are lines about other parts of the same action, shown above the node table.
+func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, notices ...string) {
 	// The link can carry a name from the request path; backText is our own markup.
 	backLink = template.HTMLEscapeString(backLink)
 	nodes := nodesIncludingSelf(cfg)
@@ -329,6 +330,9 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 				"<p>Nothing is applied until you commit. Check <a href=\"/pending\">Pending changes</a> before you submit again: "+
 				"the change may already be listed there.</p>\n", staged, len(nodes))
 		}
+	}
+	for _, n := range notices {
+		fmt.Fprintf(w, "<p class=\"crit\">%s</p>\n", template.HTMLEscapeString(n))
 	}
 	fmt.Fprintf(w, "<p><a href=\"%s\">%s</a> &nbsp;|&nbsp; <a href=\"/pending\">go to pending changes &rarr;</a></p>\n", backLink, backText)
 	fmt.Fprint(w, `<table border="1" cellpadding="4"><tr><th>Node</th><th>Result</th></tr>`+"\n")

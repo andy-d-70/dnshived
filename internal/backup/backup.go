@@ -110,13 +110,16 @@ type LeaseData struct {
 	Leases []LeaseEntry `json:"leases,omitempty"`
 }
 
-// LeaseEntry mirrors internal/leasesync.SyncedLease's own JSON shape
-// field-for-field.
+// LeaseEntry is one lease in a backup. The first four fields match internal/leasesync.SyncedLease's JSON; the rest
+// are filled from the lease store and are empty in older backups.
 type LeaseEntry struct {
 	MAC       string `json:"mac"`
 	IP        string `json:"ip"`
 	ExpiresAt int64  `json:"expires_at,omitempty"`
 	Hostname  string `json:"hostname,omitempty"`
+	Scope     string `json:"scope,omitempty"`
+	ClientID  string `json:"client_id,omitempty"`
+	LeaseSecs uint32 `json:"lease_secs,omitempty"`
 }
 
 // Dir returns the directory this package reads/writes backups in, given
