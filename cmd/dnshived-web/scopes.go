@@ -722,7 +722,7 @@ func renderScopeDetail(w http.ResponseWriter, r *http.Request, data scopeDetailD
 	renderTemplate(w, scopeDetailTmpl, data, "scope-detail")
 }
 
-var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSectionsHTML + `<!doctype html>
+var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSectionsHTML + scopeCopyFormHTML + `<!doctype html>
 <title>dnshived-web — scope {{.Scope}}</title>
 ` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + scopeViewStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
 <h1 class="scope-title">Scope: {{.Scope}}</h1>
@@ -740,9 +740,11 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 {{if .ConfigOK}}<details class="row-menu"><summary aria-haspopup="menu" title="actions for this scope">&#9776;</summary><div class="row-menu-list" role="menu">
 <form method="post" action="/scopes/{{.Scope}}/toggle-disabled" onsubmit="return confirm('This will stage a pending change on every configured node ({{if .EditScope.DNSMasqDisabled}}enable{{else}}disable{{end}} scope {{.Scope}}) — nothing is applied until you commit from Pending changes. {{if not .EditScope.DNSMasqDisabled}}DHCP, DNS and probing stop for this scope; the VIP and VRRP are released; the VLAN interface and node addresses stay up.{{end}} Continue?')"><button type="submit" role="menuitem" class="{{if .EditScope.DNSMasqDisabled}}btn-success{{else}}btn-warn{{end}}">{{if .EditScope.DNSMasqDisabled}}Enable this scope{{else}}Disable this scope (DHCP + DNS + probing off, VIP released){{end}}</button></form>
 {{if .EditScope.PreferredWorker}}<form method="post" action="/scopes/{{.Scope}}/rebalance" onsubmit="return confirm('Approve a rebalance to the preferred core ({{.EditScope.PreferredWorker}}) for scope {{.Scope}}? This stages the approval as a pending change on every configured node — nothing moves until you commit from Pending changes, and even then only once {{.EditScope.PreferredWorker}} is confirmed alive and stable. Continue?')"><button type="submit" role="menuitem" title="a scope never moves back to its preferred core automatically while a different node is already serving it correctly — this explicitly approves doing so now">Rebalance to preferred ({{.EditScope.PreferredWorker}}) now</button></form>{{end}}
+<button type="button" role="menuitem" onclick="document.getElementById('copy-scope').showModal()">Copy this scope…</button>
 <form method="post" action="/scopes/{{.Scope}}/delete" onsubmit="return confirm('Really delete scope {{.Scope}}? This stages its removal as a pending change on every configured node — nothing is torn down until you commit from Pending changes, and the interface/dnsmasq unit only actually stop on the next daemon restart. Continue?')"><button type="submit" role="menuitem" class="btn-danger">Delete this scope</button></form>
 </div></details>{{end}}
 </div>
+{{if .ConfigOK}}<dialog id="copy-scope" class="sel-dialog"><h3 style="margin:0 0 .4rem">Copy scope {{.Scope}}</h3>{{template "copyscope" .Copy}}</dialog>{{end}}
 {{if .ConfigOK}}
 {{if .EditScope.DNSMasqDisabled}}<p class="warn">DISABLED — DHCP and DNS stopped for this scope (not relayed on any node), probing off; the VIP and VRRP are released (clients cannot reach the gateway VIP); the VLAN interface and node addresses stay up</p>{{end}}
 <div class="sc-usage"><span>Leases</span><div class="sc-bar {{.PoolBarClass}}"><i style="width:{{.PoolUsagePct}}%"></i></div><span class="sc-num">{{.PoolUsed}} / {{.PoolSize}} ({{.PoolUsagePct}}%) &middot; {{len .EditScope.Reservations}} reserved</span></div>
@@ -884,6 +886,7 @@ func renderScopePreview(scopeName string, sc config.ScopeConfig, defaultDHCPOpti
 
 type scopeDetailData struct {
 	BackHref, BackText string
+	Copy               scopeCopyForm
 	Scope              string
 	NotFound           bool
 	FetchError         string
@@ -1099,6 +1102,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 				data.PoolSize = size
 			}
 			data.EditScope = sc
+			data.Copy = newScopeCopyForm(c, scope)
 			data.ColorPalette = scopeColorPalette
 			data.DNSRecordsText = formatDNSRecordLines(sc.DNSRecords)
 			data.DHCPOptionsText = strings.Join(sc.DHCPOptions, "\n")

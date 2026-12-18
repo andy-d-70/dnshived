@@ -1,3 +1,15 @@
+dnshived (0.9.8.13~dev-39) unstable; urgency=medium
+
+  * Development build: copy scope leaves node addresses to each core.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 18 Dec 2026 09:58:25 +0100
+
+dnshived (0.9.8.13~dev-38) unstable; urgency=medium
+
+  * Development build: current leases in backup and restore, one unusable DNS server no longer stops forwarding, copy scope.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 18 Dec 2026 09:41:16 +0100
+
 dnshived (0.9.8.13~dev-37) unstable; urgency=medium
 
   * Development build: founding pins the probe host's certificate and closes its plain port; shelf import preview reads the live configuration; shelf in the top menu, with vendor and symbol.

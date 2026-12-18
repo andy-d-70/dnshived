@@ -3,6 +3,7 @@
 ## 0.9.8.13 — in development
 
 **Added**
+- Copy scope, in the menu of the scope view: a prefilled form for name, parent, VLAN id, subnet and addresses, optionally with the reservations moved into the new subnet. The copy is added to the pending changes.
 - Fixed: on a cluster that serves DHCP itself, a backup did not contain the current leases, and restoring leases did not reach the DHCP server. Backups now hold them with their scope and client identifier, and a restore writes them into the lease database without replacing anything newer. Leases restored from an older backup are matched to a scope by address.
 - Fixed: on such a cluster, one DNS server entry the relay cannot use stopped all forwarding. The entry is now left out and logged, and the other servers are used.
 - Reservation shelf: its own entry in the top menu, and a sortable vendor column with a device symbol taken from the MAC address.

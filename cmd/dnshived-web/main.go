@@ -194,6 +194,7 @@ func main() {
 	mux.HandleFunc("POST /scopes/bulk", requirePermission(store, webauth.PermEditScopes, handleScopesBulk(ref)))
 	mux.HandleFunc("GET /scopes/bulk/download/{id}", requirePermission(store, webauth.PermEditScopes, handleScopesBulkDownload()))
 	mux.HandleFunc("POST /scopes/rebalance-all", requirePermission(store, webauth.PermEditScopes, handleScopeRebalanceAll(ref)))
+	mux.HandleFunc("POST /scopes/{name}/copy", requirePermission(store, webauth.PermEditScopes, handleScopeCopy(ref)))
 	mux.HandleFunc("POST /scopes/{name}/delete", requirePermission(store, webauth.PermEditScopes, handleScopeDelete(ref)))
 	mux.HandleFunc("/probes", requirePermission(store, webauth.PermViewStatus, handleProbes(ref)))
 	mux.HandleFunc("/probes/{scope}/{worker}", requirePermission(store, webauth.PermViewStatus, handleProbeDetail(ref)))
