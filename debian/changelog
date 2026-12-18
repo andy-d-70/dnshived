@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-40) unstable; urgency=medium
+
+  * Development build: find the clients on a seen VLAN and take them over.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 18 Dec 2026 12:06:26 +0100
+
 dnshived (0.9.8.13~dev-39) unstable; urgency=medium
 
   * Development build: copy scope leaves node addresses to each core.
