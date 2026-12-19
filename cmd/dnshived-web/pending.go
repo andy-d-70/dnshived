@@ -571,6 +571,8 @@ type pendingPageData struct {
 	// NodeOp is the one staged node action (onboard-as-probe/replace/
 	// offboard), if any.
 	NodeOp *pendingNodeOp
+	// NewFindings are entries the staged changes would add to what cannot be used.
+	NewFindings []string
 }
 
 // Count is the number of staged items: the node action, each cluster-wide
@@ -648,6 +650,10 @@ function submitNodeOpCommit(form, title, steps){
 </form>
 {{end}}
 </div>
+{{with .NewFindings}}
+<div class="banner warn"><strong>Committing this leaves {{len .}} entry(ies) unused</strong><span class="banner-detail">each is reported on the findings page afterwards</span></div>
+<ul class="card-list">{{range .}}<li>{{.}}</li>{{end}}</ul>
+{{end}}
 {{if .Authors.Show}}
 <h2>Who changed what</h2>
 <section class="card pend-card">
@@ -713,6 +719,7 @@ func handlePending(ref *configRef) http.HandlerFunc {
 			data.RestartWarningFields = restartWarningFieldsFrom(data.ClusterDiffs)
 			data.ScopeDiffs = diffScopes(live.Scopes, candidate.Scopes, candidate.GlobalDNSRecords, candidate.DefaultDHCPOptions)
 			data.HasChanges = len(data.ClusterDiffs) > 0 || len(data.ScopeDiffs) > 0
+			data.NewFindings = pendingFindings(live, candidate)
 		}
 		renderTemplate(w, pendingTmpl, data, "pending")
 	}

@@ -30,6 +30,7 @@ const (
 	devicePeerPath  = dataPeerPrefix + "devices"
 	deviceStepEvery = 5 * time.Second
 	deviceSystem    = "dnshived"
+	pruneEvery      = time.Hour
 )
 
 // deviceWrites orders every device write on the leading core: what a write was checked against cannot change before
@@ -167,6 +168,11 @@ func (j *cfgJournalRuntime) deviceStep(everyCoreReady func() bool) error {
 	if err != nil || !moved && !everyCoreReady() {
 		return err
 	}
+	if moved && time.Since(j.lastPrune) >= pruneEvery {
+		if err := j.pruneKept(); err != nil {
+			return err
+		}
+	}
 	// Loading the configuration from disk costs time on a large cluster: only when there is something to do.
 	if moved {
 		list, err := devices.List(j.store.View())
@@ -204,6 +210,20 @@ func (j *cfgJournalRuntime) deviceStep(everyCoreReady func() bool) error {
 		return err
 	}
 	return j.commitOps(ops, deviceSystem)
+}
+
+func (j *cfgJournalRuntime) pruneKept() error {
+	deviceWrites.Lock()
+	defer deviceWrites.Unlock()
+	ops := devices.Prune(j.store.View(), time.Now())
+	if len(ops) > 0 {
+		if err := j.commitOps(ops, deviceSystem); err != nil {
+			return fmt.Errorf("remove old kept entries: %w", err)
+		}
+		loglevel.Infof("[DEVICES] %d kept entries older than 90 days removed", len(ops))
+	}
+	j.lastPrune = time.Now()
+	return nil
 }
 
 // takeShelfRows writes the shelf of cfg as device rows, reads them back, and only then takes it out of the

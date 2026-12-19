@@ -111,7 +111,7 @@ func (j *cfgJournalRuntime) syncPlatformRolesLocked(now time.Time) {
 	if cur == nil || cur.Platform == nil || !isCoreRole(cur.Role) {
 		return
 	}
-	tree, _, _, err := j.platformRolesDoc.Load()
+	tree, _, err := j.readDocLocked(platformRolesDoc, j.platformRolesDoc)
 	if err != nil {
 		return
 	}
@@ -128,7 +128,7 @@ func (j *cfgJournalRuntime) syncPlatformRolesLocked(now time.Time) {
 		} else {
 			loglevel.Infof("[CFGJOURNAL:PLATFORM] %s's interface names shared: %v", cur.Role, own)
 		}
-		if tree, _, _, err = j.platformRolesDoc.Load(); err != nil {
+		if tree, _, err = j.readDocLocked(platformRolesDoc, j.platformRolesDoc); err != nil {
 			return
 		}
 		doc, _ = tree.(map[string]any)

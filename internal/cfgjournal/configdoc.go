@@ -56,15 +56,25 @@ func sumTree(t any) (string, error) {
 }
 
 func (d *ConfigDoc) Load() (tree any, rev uint64, contentSum string, err error) {
-	c, err := datastore.Load(d.Path)
+	type held struct {
+		tree any
+		sum  string
+	}
+	v, shared, err := datastore.Memo(d.Path, "journal", func(c *config.Cluster) (any, error) {
+		t, err := Replicated(c)
+		if err != nil {
+			return nil, err
+		}
+		s, err := sumTree(t)
+		return held{t, s}, err
+	})
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("%w: %w", ErrJournal, err)
 	}
-	if tree, err = Replicated(c); err != nil {
-		return nil, 0, "", err
-	}
-	if contentSum, err = sumTree(tree); err != nil {
-		return nil, 0, "", err
+	h := v.(held)
+	tree, contentSum = h.tree, h.sum
+	if shared {
+		tree = deepCopy(tree) // Apply changes the tree it is given
 	}
 	if rev, _, err = stampRev(vfs.OS{}, d.stampPath(), contentSum); err != nil {
 		return nil, 0, "", fmt.Errorf("%s: %w", d.Path, err)
@@ -239,6 +249,7 @@ func (d *ConfigDoc) Restore(fallback *config.Cluster, tree any, rev uint64) erro
 	if err := datastore.Save(d.Path, next); err != nil {
 		return fmt.Errorf("%w: save %s: %w", ErrJournal, d.Path, err)
 	}
+	datastore.Forget(d.Path) // the check is of the files, not of what is held
 	if _, err := datastore.Load(d.Path); err != nil {
 		if err := config.Rewrite(d.Path, next); err != nil {
 			return fmt.Errorf("%w: rewrite %s: %w", ErrJournal, d.Path, err)

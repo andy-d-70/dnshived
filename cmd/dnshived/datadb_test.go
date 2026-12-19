@@ -87,6 +87,9 @@ func (d *dataCluster) settle(state string) {
 			if err != nil || serr != nil || rerr != nil {
 				sum = errors.Join(err, serr, rerr).Error()
 			}
+			if dataSourceIsDatabase(c.j.dataDir) != (s.State == datadb.Database) {
+				sum += " (source not recorded yet)"
+			}
 			sums[sum], states[s.State] = true, true
 		}
 		if len(sums) == 1 && len(states) == 1 && states[state] {

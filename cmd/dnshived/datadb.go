@@ -41,6 +41,7 @@ const (
 	dataOrigin       = 7
 	dataVerifyWait   = 20 * time.Second
 	keptCopies       = 20
+	dataVerifyEvery  = 10 * time.Minute
 )
 
 var dataMigration sync.Mutex
@@ -145,15 +146,17 @@ func (j *cfgJournalRuntime) rowsDocument(v *dnsstore.View) (doc any, sum string,
 }
 
 func (j *cfgJournalRuntime) fileSum() (string, error) {
-	c, err := datastore.Load(j.path)
+	v, _, err := datastore.Memo(j.path, "rows", func(c *config.Cluster) (any, error) {
+		t, err := cfgjournal.Replicated(c)
+		if err != nil {
+			return "", err
+		}
+		return datadb.Sum(t)
+	})
 	if err != nil {
 		return "", err
 	}
-	t, err := cfgjournal.Replicated(c)
-	if err != nil {
-		return "", err
-	}
-	return datadb.Sum(t)
+	return v.(string), nil
 }
 
 // markDataSource remembers the source across restarts. The peers are told nothing: the files are written with every
@@ -209,10 +212,17 @@ func (j *cfgJournalRuntime) reconcileDataLocked() error {
 			return err
 		}
 		j.dataIsSource, j.dataKnown = database, true
+		j.dataVerified = time.Time{}
 		loglevel.Infof("[DATADB] the %s are the source of the configuration", map[bool]string{true: "database rows", false: "files"}[database])
 	}
+	datastore.Keep(j.path, database)
 	if !database {
 		return nil
+	}
+	// Now and then the files are read again and compared with the rows as a whole.
+	if time.Since(j.dataVerified) >= dataVerifyEvery {
+		datastore.Forget(j.path)
+		j.dataCheckedRev, j.dataCheckedStamp, j.dataVerified = 0, "", time.Now()
 	}
 	stamp, err := configStamp(j.path)
 	if err != nil {

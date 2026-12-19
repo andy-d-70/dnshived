@@ -28,6 +28,7 @@ type shelfImportRequest struct {
 	// The rest is read only once the devices hold the shelf.
 	Removes []config.Reservation `json:"removes,omitempty"`
 	Leaving []config.Reservation `json:"leaving,omitempty"`
+	Discard []config.Reservation `json:"discard,omitempty"`
 	Scopes  []string             `json:"scopes,omitempty"`
 }
 
@@ -91,7 +92,7 @@ func applyShelfImport(c *config.Cluster, items []shelfImportItem) shelfImportAns
 }
 
 func (j *cfgJournalRuntime) handleDeviceWrite(w http.ResponseWriter, req shelfImportRequest) {
-	out := devices.Request{Author: req.Author, Origin: "shelf", Removes: req.Removes, Leaving: req.Leaving, Scopes: req.Scopes}
+	out := devices.Request{Author: req.Author, Origin: "shelf", Removes: req.Removes, Leaving: req.Leaving, Discard: req.Discard, Scopes: req.Scopes}
 	for _, it := range req.Items {
 		out.Puts = append(out.Puts, devices.Put{Res: it.Res, Was: it.Was})
 	}
@@ -141,7 +142,7 @@ func (j *cfgJournalRuntime) handleShelfImport(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 		return
 	}
-	if n := max(len(req.Items), len(req.Removes), len(req.Leaving)); n == 0 || n > config.MaxShelfEntries || !moved && len(req.Items) == 0 {
+	if n := max(len(req.Items), len(req.Removes), len(req.Leaving), len(req.Discard)); n == 0 || n > config.MaxShelfEntries || !moved && len(req.Items) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "nothing to import, or too much at once"})
 		return
 	}

@@ -322,19 +322,14 @@ func (t *reservationSet) add(r *Reservation) error {
 // DropBadReservations leaves out every reservation that would make Validate refuse the scope, the first of two that
 // collide staying, and returns why for each. The lease limits of s must be set.
 func (s *Scope) DropBadReservations() []string {
-	if !s.Subnet.IsValid() || !s.Subnet.Addr().Is4() {
+	bad := s.BadReservations()
+	if len(bad) == 0 {
 		return nil
 	}
-	seen := newReservationSet(s.Subnet.Masked())
-	lo, hi := time.Duration(s.MinLease), time.Duration(s.MaxLease)
 	var why []string
 	kept := make([]Reservation, 0, len(s.Reservations))
-	for _, r := range s.Reservations {
-		if lt := time.Duration(r.LeaseTime); lt != 0 && r.LeaseTime != InfiniteLease && (lt < lo || lt > hi) {
-			why = append(why, fmt.Sprintf("reservation %v: lease time %v is outside [%v, %v]", r.IP, lt, lo, hi))
-			continue
-		}
-		if err := seen.add(&r); err != nil {
+	for i, r := range s.Reservations {
+		if err, ok := bad[i]; ok {
 			why = append(why, err.Error())
 			continue
 		}
@@ -342,6 +337,26 @@ func (s *Scope) DropBadReservations() []string {
 	}
 	s.Reservations = kept
 	return why
+}
+
+// BadReservations says, by position, which reservations Validate would refuse and why. It changes nothing.
+func (s *Scope) BadReservations() map[int]error {
+	if !s.Subnet.IsValid() || !s.Subnet.Addr().Is4() {
+		return nil
+	}
+	seen := newReservationSet(s.Subnet.Masked())
+	lo, hi := time.Duration(s.MinLease), time.Duration(s.MaxLease)
+	bad := map[int]error{}
+	for i, r := range s.Reservations {
+		if lt := time.Duration(r.LeaseTime); lt != 0 && r.LeaseTime != InfiniteLease && (lt < lo || lt > hi) {
+			bad[i] = fmt.Errorf("reservation %v: lease time %v is outside [%v, %v]", r.IP, lt, lo, hi)
+			continue
+		}
+		if err := seen.add(&r); err != nil {
+			bad[i] = err
+		}
+	}
+	return bad
 }
 
 func validProbe(m string) bool {

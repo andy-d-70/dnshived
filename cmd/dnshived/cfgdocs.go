@@ -66,7 +66,7 @@ func (j *cfgJournalRuntime) docAnswerFor(name string) (docAnswer, error) {
 	if err != nil {
 		return docAnswer{}, err
 	}
-	tree, rev, _, err := doc.Load()
+	tree, rev, err := j.readDocLocked(name, doc)
 	if err != nil {
 		return docAnswer{}, err
 	}

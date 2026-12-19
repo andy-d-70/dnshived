@@ -1,3 +1,15 @@
+dnshived (0.9.8.13~dev-43) unstable; urgency=medium
+
+  * Development build: the configuration is held in memory on database clusters.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 19 Dec 2026 13:13:18 +0100
+
+dnshived (0.9.8.13~dev-42) unstable; urgency=medium
+
+  * Development build: findings page, removed shelf entries, configuration read from the database.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 19 Dec 2026 06:38:47 +0100
+
 dnshived (0.9.8.13~dev-41) unstable; urgency=medium
 
   * Development build: the shelf is kept in database rows.

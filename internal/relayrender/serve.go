@@ -62,6 +62,10 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		return nil, "the scope is not complete (VIP, gateway, range)"
 	}
 	lease, err := ParseLeaseTime(ans.LeaseTime)
+	if opts.SkipBadOptions && (err != nil || !leaseWithinLimits(lease)) {
+		opts.skip("lease time %q cannot be used, the default is used", ans.LeaseTime)
+		lease, err = dhcpserver.DefaultLeaseTime, nil
+	}
 	if err != nil {
 		return nil, err.Error()
 	}
@@ -111,29 +115,17 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		return nil, why
 	}
 	for _, r := range sc.Reservations {
-		ip, err := netip.ParseAddr(r.IP)
+		res, err := convertReservation(r)
 		if err != nil {
 			if opts.SkipBadOptions {
-				opts.skip("reservation %q has no valid address", r.IP)
+				opts.skip("%v", err)
 				continue
 			}
-			return nil, fmt.Sprintf("reservation %q has no valid address", r.IP)
+			return nil, err.Error()
 		}
-		res := dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip}
-		if r.LeaseTime != "" {
-			d, err := ParseLeaseTime(r.LeaseTime)
-			if err != nil {
-				if opts.SkipBadOptions {
-					opts.skip("reservation %q: %v", r.IP, err)
-					continue
-				}
-				return nil, fmt.Sprintf("reservation %q: %v", r.IP, err)
-			}
-			res.LeaseTime = dhcpserver.Duration(d)
-			// A time above the ceiling must not raise the scope's limit past it, or the whole scope is refused.
-			if res.LeaseTime != dhcpserver.InfiniteLease && d <= dhcpserver.LeaseCeiling {
-				out.MaxLease = max(out.MaxLease, res.LeaseTime)
-			}
+		// A time above the ceiling must not raise the scope's limit past it, or the whole scope is refused.
+		if res.LeaseTime != dhcpserver.InfiniteLease && time.Duration(res.LeaseTime) <= dhcpserver.LeaseCeiling {
+			out.MaxLease = max(out.MaxLease, res.LeaseTime)
 		}
 		out.Reservations = append(out.Reservations, res)
 	}
@@ -147,6 +139,26 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 		return nil, err.Error()
 	}
 	return &check.Scopes[0], ""
+}
+
+func convertReservation(r config.Reservation) (dhcpserver.Reservation, error) {
+	ip, err := netip.ParseAddr(r.IP)
+	if err != nil {
+		return dhcpserver.Reservation{}, fmt.Errorf("reservation %q has no valid address", r.IP)
+	}
+	res := dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip}
+	if r.LeaseTime != "" {
+		d, err := ParseLeaseTime(r.LeaseTime)
+		if err != nil {
+			return dhcpserver.Reservation{}, fmt.Errorf("reservation %q: %w", r.IP, err)
+		}
+		res.LeaseTime = dhcpserver.Duration(d)
+	}
+	return res, nil
+}
+
+func leaseWithinLimits(d time.Duration) bool {
+	return d == time.Duration(dhcpserver.InfiniteLease) || d >= dhcpserver.DefaultMinLease && d <= dhcpserver.LeaseCeiling
 }
 
 // floodInputs returns the scope's lease time in seconds and pool size for the relay's flood report; 0 where

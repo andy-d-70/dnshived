@@ -156,6 +156,7 @@ var scopesTmpl = template.Must(newTemplate("scopes").Parse(`<!doctype html>
 ` + styleHTML + `
 ` + navHTML + `
 ` + scopesListHead + `
+{{with .Findings}}` + findingsNoticeHTML + `{{end}}
 <div class="listbar">
 <form method="get" action="/scopes">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Filter: name, VLAN, subnet…" aria-label="Filter scopes"></form>
 {{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
@@ -231,6 +232,7 @@ Subnet is the scope's network address/prefix, not its VIP address.</p>
 `))
 
 type scopesPageData struct {
+	Findings   findingsNotice
 	Rows       []scopeRow
 	Total      int
 	Page       int
@@ -339,7 +341,9 @@ func handleScopes(ref *configRef) http.HandlerFunc {
 		startBatch := config.DefaultScopeStartBatch
 		configScopes := map[string]config.ScopeConfig{}
 		var parkedScopes map[string]config.ScopeConfig
+		var found findingsNotice
 		if c, _, err := firstReachableConfig(nodesIncludingSelf(cfg)); err == nil {
+			found = newFindingsNotice(c)
 			configScopes = c.Scopes
 			parkedScopes = c.ParkedScopes
 			if c.ScopeStartBatch > 0 {
@@ -429,6 +433,7 @@ func handleScopes(ref *configRef) http.HandlerFunc {
 		data := scopesPageData{
 			StartBatch:    startBatch,
 			AskAbove:      config.ScopeStartAskFactor * startBatch,
+			Findings:      found,
 			AllNames:      allNames,
 			Cores:         cores,
 			Parked:        parkedRows,

@@ -55,12 +55,22 @@ var (
 // cfgJournalRuntime is the configuration change journal on this core: its store, its replication and the single
 // writer that orders changes while this core leads.
 type cfgJournalRuntime struct {
-	path    string
-	store   *dnsstore.Store
-	node    *dnsrepl.Node
-	writer  *cfgjournal.Writer
-	doc     *cfgjournal.ConfigDoc
-	dataDir string
+	// lastPrune is read and written by the device loop alone.
+	lastPrune time.Time
+	// docCurrent is the revision up to which the rows of each shared document were found current; docStale is the
+	// answer at docStaleRev. rowsProven names the rows that were compared with their file.
+	docCurrent  map[string]uint64
+	docStale    map[string]bool
+	docStaleRev uint64
+	rowsProven  map[string]bool
+	// dataVerified is when the files were last read again and compared with the rows.
+	dataVerified time.Time
+	path         string
+	store        *dnsstore.Store
+	node         *dnsrepl.Node
+	writer       *cfgjournal.Writer
+	doc          *cfgjournal.ConfigDoc
+	dataDir      string
 
 	pendingWriter *cfgjournal.Writer
 	pendingDoc    *cfgjournal.Document
@@ -265,6 +275,12 @@ func (j *cfgJournalRuntime) build() *dnsrepl.Driver {
 	j.secretIdxWriter = cfgjournal.NewWriter(journal, j.secretIdxDoc, j.store.View)
 	j.platformRolesDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: platformRolesDoc, Path: filepath.Join(j.dataDir, "platform-roles.json"), Mode: 0o600, Empty: emptyPlatformRoles}
 	j.platformRolesWriter = cfgjournal.NewWriter(journal, j.platformRolesDoc, j.store.View)
+	for name, w := range map[string]*cfgjournal.Writer{
+		cfgjournal.PendingDoc: j.pendingWriter, templatesDoc: j.templatesWriter,
+		platformRolesDoc: j.platformRolesWriter, secretIndexDoc: j.secretIdxWriter,
+	} {
+		w.Extra = func(tree any) ([]dnsstore.Op, error) { return j.inlineDocRows(name, tree) }
+	}
 	j.writer.Validate = func(tree any) error {
 		c, err := j.doc.Candidate(tree)
 		if err != nil {
@@ -373,6 +389,9 @@ func (j *cfgJournalRuntime) applyLoop() {
 		if _, err := j.syncLocked(); err == nil {
 			j.fixOwnAddressingLocked(time.Now())
 			j.syncPlatformRolesLocked(time.Now())
+			if err := j.fillDocRowsLocked(); err != nil {
+				loglevel.Warnf("[DATADB] copy the shared documents into the database: %v", err)
+			}
 		}
 		cfgWriteMu.Unlock()
 	}

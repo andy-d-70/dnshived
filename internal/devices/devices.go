@@ -8,6 +8,7 @@ package devices
 import (
 	"cmp"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,8 @@ type Marker struct {
 
 // Kept is an earlier or refused content of a device.
 type Kept struct {
+	// ID is the row's, in hex; set when the entries are listed and not stored.
+	ID     string          `json:"id,omitempty"`
 	V      int             `json:"v"`
 	Reason string          `json:"reason"`
 	TimeMs int64           `json:"time_ms"`
@@ -192,6 +195,8 @@ type Request struct {
 	Removes []config.Reservation `json:"removes,omitempty"`
 	// Leaving marks entries that go once every named scope holds them.
 	Leaving []config.Reservation `json:"leaving,omitempty"`
+	// Discard are entries that were never on the shelf and only have to be kept: left out of a scope.
+	Discard []config.Reservation `json:"discard,omitempty"`
 	Scopes  []string             `json:"scopes,omitempty"`
 	Origin  string               `json:"origin,omitempty"`
 	// KeepClashes stores a refused Put as a kept row, for writers with no person to answer to.
@@ -360,6 +365,16 @@ func Plan(v *dnsstore.View, req Request, now time.Time) ([]dnsstore.Op, Answer, 
 		p.ops = append(p.ops, dnsstore.Op{Kind: dnsstore.OpPut, Type: TypeDevice, ID: cur.ID, Body: b})
 		p.ans.Done++
 	}
+	for _, res := range req.Discard {
+		b, err := json.Marshal(Device{Reservation: res, Origin: strings.Join(req.Scopes, ",")})
+		if err != nil {
+			return nil, Answer{}, err
+		}
+		if err := p.keep("left out", b); err != nil {
+			return nil, Answer{}, err
+		}
+		p.ans.Done++
+	}
 	return p.ops, p.ans, nil
 }
 
@@ -420,6 +435,7 @@ func KeptEntries(v *dnsstore.View, max int) ([]Kept, error) {
 			err = fmt.Errorf("%w %x: %v", ErrRow, id, err)
 			return false
 		}
+		k.ID = hex.EncodeToString(id[:])
 		out = append(out, k)
 		return true
 	})
@@ -428,4 +444,25 @@ func KeptEntries(v *dnsstore.View, max int) ([]Kept, error) {
 	}
 	slices.SortFunc(out, func(a, b Kept) int { return cmp.Compare(b.TimeMs, a.TimeMs) })
 	return out[:min(len(out), max)], nil
+}
+
+const (
+	// KeptFor is how long an earlier content stays restorable.
+	KeptFor = 90 * 24 * time.Hour
+	// pruneAtOnce bounds one pass, so a clock that jumps ahead cannot take everything before it is noticed.
+	pruneAtOnce = 500
+)
+
+// Prune removes kept rows older than KeptFor. An unreadable row stays.
+func Prune(v *dnsstore.View, now time.Time) []dnsstore.Op {
+	var ops []dnsstore.Op
+	limit := now.Add(-KeptFor).UnixMilli()
+	v.Range(TypeKept, func(id dnsstore.ID, _ uint64, body []byte) bool {
+		var k Kept
+		if json.Unmarshal(body, &k) == nil && k.TimeMs > 0 && k.TimeMs < limit {
+			ops = append(ops, dnsstore.Op{Kind: dnsstore.OpDel, Type: TypeKept, ID: id})
+		}
+		return len(ops) < pruneAtOnce
+	})
+	return ops
 }

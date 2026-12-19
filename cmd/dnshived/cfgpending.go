@@ -29,7 +29,7 @@ func (j *cfgJournalRuntime) pendingLocked() (cfgjournal.Pending, error) {
 	if _, _, err := j.pendingWriter.Sync(); err != nil {
 		return nil, err
 	}
-	tree, _, _, err := j.pendingDoc.Load()
+	tree, _, err := j.readDocLocked(cfgjournal.PendingDoc, j.pendingDoc)
 	if err != nil {
 		return nil, err
 	}

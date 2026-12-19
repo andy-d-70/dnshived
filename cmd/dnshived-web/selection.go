@@ -49,6 +49,7 @@ function paint(k){
  var hidden=s.length-shown;
  all('form.selform[data-sel="'+k+'"]').forEach(function(f){
   f.hidden=!s.length;
+  if(f.id)all('[form="'+f.id+'"]').forEach(function(b){b.disabled=!s.length});
   var c=f.querySelector('.sel-count');if(c)c.textContent=s.length+' selected'+(hidden?' ('+hidden+' not shown)':'');
  });
  all('[data-sel-idle="'+k+'"]').forEach(function(e){e.hidden=s.length>0});
@@ -68,7 +69,7 @@ document.addEventListener('click',function(e){
  var a=e.target.closest('a.allsel');
  if(a){e.preventDefault();save(a.dataset.sel,matching(a.dataset.sel).slice());paint(a.dataset.sel);return}
  var c=e.target.closest('.sel-clear');
- if(c){e.preventDefault();var k=c.closest('form.selform').dataset.sel;save(k,[]);paint(k)}
+ if(c){e.preventDefault();var k=(c.closest('form.selform')||c.form).dataset.sel;save(k,[]);paint(k)}
 });
 function fill(f){
  all('input[data-sel-name]').forEach(function(i){if(i.form===f)i.remove()});

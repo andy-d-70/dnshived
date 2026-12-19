@@ -1292,6 +1292,12 @@ func load(path string) (*Cluster, error) {
 	return &c, nil
 }
 
+// AsLoaded gives a configuration that was just saved what Load would add to it.
+func (c *Cluster) AsLoaded() {
+	c.LegacyDryRun = false
+	c.fillLocalNodeIPs()
+}
+
 // fillLocalNodeIPs gives every scope without a node_ip this core's own address on it: the scope's override for this
 // role, else the cluster's suffix for this role, else the last octet of this core's control address. node_ip is not
 // replicated, so a scope that arrived through the configuration journal has none.

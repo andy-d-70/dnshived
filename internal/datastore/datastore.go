@@ -71,10 +71,6 @@ func current() Backend {
 // Source names the storage in use.
 func Source() string { return current().Name() }
 
-func Load(path string) (*config.Cluster, error) { return current().Load(path) }
-
-func Save(path string, c *config.Cluster) error { return current().Save(path, c) }
-
 func Create(path string, raw []byte) error { return current().Create(path, raw) }
 
 // LoadPending returns the staged configuration; false when nothing is staged.

@@ -12,6 +12,11 @@
 - Release binaries no longer contain the build machine's source paths.
 
 **Added**
+- With the configuration in the database, the daemon keeps it in memory instead of reading the files again and again, so changes on large clusters are applied faster. It is compared with the database at start and every 10 minutes.
+- With the configuration in the database, pending changes, templates and platform roles are kept there as entries too and read from there. Their files are still written, and are used whenever the database is behind or does not agree.
+- **Findings** page: every entry the cluster's own DHCP and DNS servers cannot use as written, with its reason and effect, and the choices to correct it, leave it out (a copy of a reservation is kept) or keep a reservation for later on the shelf. Overview and Scopes show a notice while there are findings, and Pending changes names what a staged change would newly leave unused.
+- An unusable lease time of a scope no longer leaves the scope unanswered: the default lease time is used and the value is reported.
+- Shelf: its actions are in one menu, and **Removed entries** lists what was deleted, replaced, left out or refused during the last 90 days, with Restore. Older kept entries are removed.
 - VLANs seen: **Ignore** on a VLAN you know and will not move greys it out and lists it last, until you undo it. It applies to the VLAN number on every trunk and is shared by all web interfaces.
 - Menu: the Scopes pages have one head with List, Topology and Defaults; the table editor is opened from the list; the shelf is only in the top menu; Option sets, Scope groups and Mass rollout are tabs under DHCP; tool pages show where they belong.
 - On a cluster that serves DHCP itself, one reservation or client DNS server entry that cannot be used no longer stops the whole scope from being answered: only that item is left out, kept as stored, and logged and reported like a skipped option line.

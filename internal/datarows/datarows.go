@@ -124,7 +124,20 @@ func entryKey(v any, keys []string) string {
 }
 
 // Split returns the rows of doc.
-func Split(doc any) ([]Row, error) {
+func Split(doc any) ([]Row, error) { return split(doc, layout) }
+
+// SplitMaps returns the rows of a document whose maps are opened into their entries down to depth; everything else
+// is one value each. Assemble reads both forms.
+func SplitMaps(doc any, depth int) ([]Row, error) {
+	return split(doc, func(path []string) (kind, []string) {
+		if len(path) < depth {
+			return kindMap, nil
+		}
+		return kindValue, nil
+	})
+}
+
+func split(doc any, layout func([]string) (kind, []string)) ([]Row, error) {
 	b, err := Canonical(doc)
 	if err != nil {
 		return nil, err
@@ -232,26 +245,22 @@ func items(rows []Row) ([]item, error) {
 	var out []item
 	parts := map[string][]part{}
 	for _, r := range rows {
-		var probe struct {
-			Count int `json:"n"`
+		// A row is an item or a part of one; only a part has a count.
+		var row struct {
+			item
+			Index int    `json:"i"`
+			Count int    `json:"n"`
+			Chunk []byte `json:"c"`
 		}
-		if err := json.Unmarshal(r.Body, &probe); err != nil {
+		if err := json.Unmarshal(r.Body, &row); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrRows, err)
 		}
-		if probe.Count > 0 {
-			var p part
-			if err := json.Unmarshal(r.Body, &p); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrRows, err)
-			}
-			key := strings.Join(p.Path, "\x00")
-			parts[key] = append(parts[key], p)
+		if row.Count > 0 {
+			key := strings.Join(row.Path, "\x00")
+			parts[key] = append(parts[key], part{Path: row.Path, Index: row.Index, Count: row.Count, Chunk: row.Chunk})
 			continue
 		}
-		var it item
-		if err := json.Unmarshal(r.Body, &it); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrRows, err)
-		}
-		out = append(out, it)
+		out = append(out, row.item)
 	}
 	for _, ps := range parts {
 		slices.SortFunc(ps, func(a, b part) int { return a.Index - b.Index })

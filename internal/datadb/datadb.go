@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"dnshived/internal/datarows"
 	"dnshived/internal/dnsstore"
@@ -30,6 +31,18 @@ const (
 
 	batchBytes = 8 << 20
 	batchOps   = 20000
+)
+
+// Row types of the other shared documents, one per document, and of the mark that says up to which change the rows
+// of a document are current.
+const (
+	TypePendingDoc   uint8 = 21
+	TypeTemplatesDoc uint8 = 22
+	TypeRolesDoc     uint8 = 23
+	TypeSecretsDoc   uint8 = 24
+	typeDocMark      uint8 = 25
+
+	docDepth = 2
 )
 
 var ErrState = errors.New("datadb: state row")
@@ -95,6 +108,37 @@ func Changes(v *dnsstore.View, doc any) ([]dnsstore.Op, error) {
 	if err != nil {
 		return nil, err
 	}
+	return changes(v, datarows.TypeItem, rows)
+}
+
+// DocChanges returns the operations that make the rows of type typ hold exactly doc, and marks them current. The
+// mark is last: a change split into batches is not marked before all of it is written.
+func DocChanges(v *dnsstore.View, typ uint8, doc any) ([]dnsstore.Op, error) {
+	rows, err := datarows.SplitMaps(doc, docDepth)
+	if err != nil {
+		return nil, err
+	}
+	ops, err := changes(v, typ, rows)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string]int64{"time_ms": time.Now().UnixMilli()})
+	if err != nil {
+		return nil, err
+	}
+	return append(ops, dnsstore.Op{Kind: dnsstore.OpPut, Type: typeDocMark, ID: dnsstore.ID{typ}, Body: body}), nil
+}
+
+// DocMarkRev is the revision at which the rows of type typ were last marked current, 0 if never.
+func DocMarkRev(v *dnsstore.View, typ uint8) uint64 {
+	_, rev, ok := v.Get(typeDocMark, dnsstore.ID{typ})
+	if !ok {
+		return 0
+	}
+	return rev
+}
+
+func changes(v *dnsstore.View, typ uint8, rows []datarows.Row) ([]dnsstore.Op, error) {
 	want := make(map[dnsstore.ID]bool, len(rows))
 	var ops []dnsstore.Op
 	for _, r := range rows {
@@ -102,13 +146,13 @@ func Changes(v *dnsstore.View, doc any) ([]dnsstore.Op, error) {
 			return nil, fmt.Errorf("%w: two items share a row", datarows.ErrRows)
 		}
 		want[r.ID] = true
-		if have, _, ok := v.Get(datarows.TypeItem, r.ID); !ok || !bytes.Equal(have, r.Body) {
-			ops = append(ops, dnsstore.Op{Kind: dnsstore.OpPut, Type: datarows.TypeItem, ID: r.ID, Body: r.Body})
+		if have, _, ok := v.Get(typ, r.ID); !ok || !bytes.Equal(have, r.Body) {
+			ops = append(ops, dnsstore.Op{Kind: dnsstore.OpPut, Type: typ, ID: r.ID, Body: r.Body})
 		}
 	}
-	v.Range(datarows.TypeItem, func(id dnsstore.ID, _ uint64, _ []byte) bool {
+	v.Range(typ, func(id dnsstore.ID, _ uint64, _ []byte) bool {
 		if !want[id] {
-			ops = append(ops, dnsstore.Op{Kind: dnsstore.OpDel, Type: datarows.TypeItem, ID: id})
+			ops = append(ops, dnsstore.Op{Kind: dnsstore.OpDel, Type: typ, ID: id})
 		}
 		return true
 	})
@@ -133,9 +177,12 @@ func Batches(ops []dnsstore.Op) [][]dnsstore.Op {
 }
 
 // Document assembles the document from the item rows of v.
-func Document(v *dnsstore.View) (any, error) {
+func Document(v *dnsstore.View) (any, error) { return DocDocument(v, datarows.TypeItem) }
+
+// DocDocument assembles the document from the rows of type typ.
+func DocDocument(v *dnsstore.View, typ uint8) (any, error) {
 	var rows []datarows.Row
-	v.Range(datarows.TypeItem, func(id dnsstore.ID, _ uint64, body []byte) bool {
+	v.Range(typ, func(id dnsstore.ID, _ uint64, body []byte) bool {
 		rows = append(rows, datarows.Row{ID: id, Body: body})
 		return true
 	})

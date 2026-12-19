@@ -237,6 +237,10 @@ type shelfPageData struct {
 var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <title>dnshived-web — reservation shelf</title>
 ` + styleHTML + navHTML + `
+<style>
+.listbar details.row-menu>summary.lbtn{width:auto;font-size:inherit;line-height:inherit;padding:0 .8rem}
+.listbar details.destpick{background:transparent;border:0;box-shadow:none;padding:0;margin:0}
+</style>
 <div class="pagehead"><h1>Reservation shelf</h1></div>
 {{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
 <section class="card pend-card">
@@ -246,15 +250,18 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <div class="listbar">
 <input type="search" data-list-q="shelf" placeholder="Filter: name, IP, MAC, vendor…" aria-label="Filter the shelf">
 <span class="grow"></span>
-<form class="selform" data-sel="shelf" method="post" action="/shelf/action" hidden>
+<form class="selform" id="shelf-selected" data-sel="shelf" method="post" action="/shelf/action" hidden>
 <span class="sel-count"></span>
 <details class="destpick"><summary class="lbtn">Scopes…</summary><div class="card" style="position:absolute;z-index:20;max-height:18rem;overflow:auto;padding:.5rem .7rem"><input type="search" placeholder="Filter scopes…" aria-label="Filter the scopes" oninput="var q=this.value.toLowerCase();this.parentNode.querySelectorAll('label').forEach(function(l){l.hidden=l.textContent.toLowerCase().indexOf(q)<0})">{{range .Scopes}}<label style="display:block"><input type="checkbox" name="dest" value="{{.}}"{{if eq . $.Dest}} checked{{end}}> {{.}}</label>{{end}}</div></details>
 <button class="lbtn primary" type="submit" name="action" value="copy" data-keep>Copy to the ticked scopes…</button>
-<button class="lbtn caution" type="submit" name="action" value="delete" data-confirm="Delete %d shelved reservation(s) for good? A backup is taken first.">Delete&hellip;</button>
-<button class="lbtn sel-clear" type="button">Clear</button>
 </form>
-<a href="#" class="allsel" data-sel="shelf">select all shown</a>
-<a class="lbtn" href="/reservations/import?shelf=1">Import…</a>
+<details class="row-menu"><summary class="lbtn" aria-haspopup="menu">Actions &#9662;</summary><div class="row-menu-list" role="menu">
+<button type="submit" form="shelf-selected" name="action" value="delete" class="danger" data-confirm="Delete %d shelved reservation(s) from the shelf? A backup is taken first.">Delete selected&hellip;</button>
+<button type="button" form="shelf-selected" class="sel-clear">Clear selection</button>
+<a href="#" class="allsel" data-sel="shelf">Select all shown</a>
+<a href="/reservations/import?shelf=1">Import…</a>
+<a href="/shelf/kept">Removed entries…</a>
+</div></details>
 </div>
 <div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
 <colgroup><col class="sel-col"><col style="width:13%"><col style="width:15%"><col style="width:18%"><col style="width:17%"><col style="width:18%"><col></colgroup>
@@ -266,9 +273,9 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-shelf">[]</script>
 {{else}}<p class="dim">The shelf is empty. Import reservations, or select some in a scope and choose Shelve.</p>
-<p><a class="lbtn primary" href="/reservations/import?shelf=1">Import…</a></p>{{end}}
+<p><a class="lbtn primary" href="/reservations/import?shelf=1">Import…</a> <a class="lbtn" href="/shelf/kept">Removed entries…</a></p>{{end}}
 </section>
-` + selectionHTML + clientListHTML))
+` + selectionHTML + clientListHTML + rowMenuScriptHTML))
 
 type shelfCopyPage struct {
 	Keys  []string
