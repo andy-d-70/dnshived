@@ -2,7 +2,7 @@
   "schema_version": 2,
 
   "cluster_id": "lab01",
-  "node_id": "dnshived1022",
+  "node_id": "examplenode1",
   "role": "core-1",
   "control_addr": "192.0.2.22:9443",
 

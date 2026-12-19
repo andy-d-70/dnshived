@@ -619,6 +619,7 @@ func (j *cfgJournalRuntime) dataRoutes(mux *http.ServeMux, allow func(*http.Requ
 			return "", run(d)
 		}))
 	}
+	mux.HandleFunc("POST "+devicePeerPath, j.handleDevicePeer(allow))
 	if authMw == nil {
 		return
 	}

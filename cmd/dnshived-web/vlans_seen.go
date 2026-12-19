@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"dnshived/internal/config"
 	"dnshived/internal/vlanseen"
+	"dnshived/internal/webauth"
 )
 
 type vlansSeenRow struct {
@@ -22,6 +24,7 @@ type vlansSeenRow struct {
 	Subnet  string
 	AddURL  string
 	Probe   bool
+	Ignored bool
 	LastAge string
 	Servers []vlansSeenServer
 }
@@ -39,6 +42,24 @@ type vlansSeenData struct {
 	Rows    []vlansSeenRow
 	Errs    []string
 	NoHosts bool
+	CanEdit bool
+}
+
+// markIgnored marks the ignored VLANs and moves their rows to the end, keeping the order otherwise.
+func markIgnored(rows []vlansSeenRow, ignored []int) []vlansSeenRow {
+	for i := range rows {
+		rows[i].Ignored = slices.Contains(ignored, rows[i].VLAN)
+	}
+	slices.SortStableFunc(rows, func(a, b vlansSeenRow) int {
+		switch {
+		case a.Ignored == b.Ignored:
+			return 0
+		case a.Ignored:
+			return 1
+		}
+		return -1
+	})
+	return rows
 }
 
 // fetchVLANsSeen calls the probe host's GET /api/v1/vlans-seen.
@@ -159,7 +180,7 @@ func sortStrings(s []string) {
 }
 
 // Not part of the list fragment: a script inserted with innerHTML does not run.
-const vlansSeenScript = `<style>tr.vlan-served td{opacity:.45}</style>
+const vlansSeenScript = `<style>tr.vlan-served td,tr[data-ignored] td{opacity:.45}tr[data-ignored] td:last-child{opacity:1}</style>
 <script>
 (function(){
   var key = 'dnshived_vlans_own_last', trunk = '';
@@ -172,7 +193,8 @@ const vlansSeenScript = `<style>tr.vlan-served td{opacity:.45}</style>
     var rows = Array.prototype.slice.call(t.tBodies[0].rows);
     rows.forEach(function(r, i){ if (r.dataset.i === undefined) r.dataset.i = i; });
     rows.sort(function(a, b){
-      return (own ? a.hasAttribute('data-served') - b.hasAttribute('data-served') : 0) || a.dataset.i - b.dataset.i;
+      return a.hasAttribute('data-ignored') - b.hasAttribute('data-ignored') ||
+        (own ? a.hasAttribute('data-served') - b.hasAttribute('data-served') : 0) || a.dataset.i - b.dataset.i;
     }).forEach(function(r){
       var id = r.dataset.vlan;
       var ok = (!v || (m ? +id >= +m[1] && +id <= +m[2] : id.indexOf(v) === 0)) &&
@@ -228,21 +250,21 @@ var vlansSeenTmpl = template.Must(newTemplate("vlans-seen").Parse(`{{if not .Par
 </div>
 <p class="dim" data-vnone hidden>No VLAN matches the filter.</p>
 <table class="list" data-vlans style="width:100%;table-layout:fixed">
-<colgroup><col style="width:6rem"><col style="width:8rem"><col style="width:10rem"><col><col style="width:16rem"><col style="width:8rem"><col style="width:25rem"></colgroup>
+<colgroup><col style="width:6rem"><col style="width:8rem"><col style="width:10rem"><col><col style="width:16rem"><col style="width:8rem"><col style="width:32rem"></colgroup>
 <thead><tr><th>VLAN</th><th>Interface</th><th>Network</th><th>DHCP server</th><th>Scope</th><th>Last heard</th><th></th></tr></thead>
-<tbody>{{range .Rows}}<tr data-vlan="{{.VLAN}}" data-trunk="{{.Interface}}" data-text="{{.Text}}"{{if .Served}} data-served{{end}}>
+<tbody>{{range .Rows}}<tr data-vlan="{{.VLAN}}" data-trunk="{{.Interface}}" data-text="{{.Text}}"{{if .Served}} data-served{{end}}{{if .Ignored}} data-ignored{{end}}>
 <td>{{.VLAN}}</td><td>{{.Interface}}</td>
 <td title="{{range .Subnets}}{{.CIDR}} ({{.Hosts}} hosts, from {{if eq .Source "dhcp"}}a DHCP reply{{else}}ARP/addresses: a /24 guess{{end}}) {{end}}">{{if .Subnet}}{{.Subnet}}{{else}}<span class="dim">unknown</span>{{end}}</td>
 <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{range .Servers}}{{.IP}}{{if .Ours}} is this cluster (scope {{.Ours}}){{end}}{{if .Router}} router {{.Router}}{{end}}; {{end}}">{{range .Servers}}{{if .Ours}}<a href="/scopes/{{.Ours}}" title="Served by this cluster: scope {{.Ours}}">{{.IP}}</a>{{else}}{{.IP}}{{end}} {{else}}<span class="dim">none heard</span>{{end}}</td>
-<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Used}}">{{if .Used}}{{.Used}}{{else}}<span class="dim">no scope yet</span>{{end}}</td>
+<td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Used}}">{{if .Ignored}}<span class="dim" title="Marked as ignored: listed last. Serving and probing are not affected.">ignored</span> {{end}}{{if .Used}}{{.Used}}{{else}}<span class="dim">no scope yet</span>{{end}}</td>
 <td style="white-space:nowrap">{{.LastAge}}</td>
-<td style="white-space:nowrap">{{if .Probe}}<form method="post" action="/probes/vlans/scope" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit" class="btn-primary" title="Sends one DHCPDISCOVER on this VLAN and shows who answers. No lease is taken.">Probe DHCP</button></form> <form method="post" action="/probes/vlans/clients" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="network" value="{{.Subnet}}"><button type="submit" class="lbtn" title="Search this VLAN for the clients that are on it now. Nothing is sent until you press Find on the next page.">Clients…</button></form> {{end}}{{if .AddURL}}<a class="lbtn" href="{{.AddURL}}">Add a scope…</a>{{end}}</td>
+<td style="white-space:nowrap">{{if not .Ignored}}{{if .Probe}}<form method="post" action="/probes/vlans/scope" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><button type="submit" class="btn-primary" title="Sends one DHCPDISCOVER on this VLAN and shows who answers. No lease is taken.">Probe DHCP</button></form> <form method="post" action="/probes/vlans/clients" style="display:inline"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="interface" value="{{.Interface}}"><input type="hidden" name="vlan" value="{{.VLAN}}"><input type="hidden" name="network" value="{{.Subnet}}"><button type="submit" class="lbtn" title="Search this VLAN for the clients that are on it now. Nothing is sent until you press Find on the next page.">Clients…</button></form> {{end}}{{if .AddURL}}<a class="lbtn" href="{{.AddURL}}">Add a scope…</a>{{end}}{{end}}{{if $.CanEdit}} <form method="post" action="/probes/vlans/ignore" style="display:inline"><input type="hidden" name="vlan" value="{{.VLAN}}">{{if .Ignored}}<button type="submit" class="lbtn" title="Show VLAN {{.VLAN}} in its normal place again.">Undo ignore</button>{{else}}<input type="hidden" name="ignore" value="on"><button type="submit" class="lbtn" title="For a VLAN you know and will not move here: VLAN {{.VLAN}} is greyed out and listed last, on every trunk.">Ignore</button>{{end}}</form>{{end}}</td>
 </tr>{{end}}</tbody></table>
 {{else if not .NoHosts}}<p class="dim">Nothing heard yet. The probe host listens on the trunk interfaces it is configured with; give it a few minutes of traffic.</p>{{end}}
 {{if not .Part}}` + vlansSeenScript + `{{end}}
 `))
 
-func handleVLANsSeen(ref *configRef) http.HandlerFunc {
+func handleVLANsSeen(ref *configRef, store *webauth.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cfg := ref.Load()
 		data := vlansSeenData{NoHosts: len(cfg.ProbeHosts) == 0, Part: r.URL.Query().Get("part") == "1"}
@@ -263,6 +285,32 @@ func handleVLANsSeen(ref *configRef) http.HandlerFunc {
 			}
 		}
 		data.Trunks = vlansSeenTrunks(data.Rows)
+		data.Rows = markIgnored(data.Rows, store.Ignored())
+		if u, ok := userFromContext(r); ok {
+			data.CanEdit = u.HasPermission(webauth.PermEditScopes)
+		}
 		renderTemplate(w, vlansSeenTmpl, data, "vlans-seen")
+	}
+}
+
+// handleVLANIgnore marks or unmarks a seen VLAN as ignored for every web instance.
+func handleVLANIgnore(repl *authSync, ref *configRef) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vlan, err := strconv.Atoi(r.FormValue("vlan"))
+		if err != nil || vlan < 0 || vlan > 4094 {
+			http.Error(w, "vlan must be a number from 0 to 4094", http.StatusBadRequest)
+			return
+		}
+		ignore := r.FormValue("ignore") == "on"
+		if err := repl.change(func(d *webauth.Store) error {
+			webauth.SetIgnored(d, vlan, ignore)
+			return nil
+		}); err != nil {
+			http.Error(w, "not saved: "+err.Error(), http.StatusConflict)
+			return
+		}
+		user, _ := userFromContext(r)
+		auditAll(ref.Load(), user.Name, "vlan.ignore", fmt.Sprintf("set ignored=%t for seen VLAN %d", ignore, vlan))
+		http.Redirect(w, r, "/probes/vlans", http.StatusSeeOther)
 	}
 }

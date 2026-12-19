@@ -312,7 +312,7 @@ func TestCheckProbeHostIssues_NoIssuesWhenAllHealthy(t *testing.T) {
 	results := map[string]map[string]probeResult{
 		"192.0.2.42:9444": {"office": okPR},
 	}
-	tokens := map[string]tokenInfo{"office": {Owner: "dnshived1022"}}
+	tokens := map[string]tokenInfo{"office": {Owner: "examplenode1"}}
 	issues, mismatches := checkProbeHostIssues(results, []string{"192.0.2.42:9444"}, nil, tokens, nil, map[string]bool{"office": true})
 	if len(issues) != 0 {
 		t.Errorf("issues = %v, want none for an all-healthy, authorized round", issues)
@@ -367,7 +367,7 @@ func TestCheckProbeHostIssues_NoAnswerAndDualActiveAreReported(t *testing.T) {
 	results := map[string]map[string]probeResult{
 		"192.0.2.42:9444": {"office": noAnswer, "av-dante": dual},
 	}
-	tokens := map[string]tokenInfo{"av-dante": {Owner: "dnshived1022"}}
+	tokens := map[string]tokenInfo{"av-dante": {Owner: "examplenode1"}}
 	serving := map[string]bool{"office": true, "av-dante": true}
 	issues, _ := checkProbeHostIssues(results, []string{"192.0.2.42:9444"}, nil, tokens, nil, serving)
 	if len(issues) != 2 {
@@ -434,7 +434,7 @@ func TestCheckProbeHostIssues_PartialFailureIsReported(t *testing.T) {
 	results := map[string]map[string]probeResult{
 		"192.0.2.42:9444": {"office": partial},
 	}
-	tokens := map[string]tokenInfo{"office": {Owner: "dnshived1022"}}
+	tokens := map[string]tokenInfo{"office": {Owner: "examplenode1"}}
 	issues, _ := checkProbeHostIssues(results, []string{"192.0.2.42:9444"}, nil, tokens, nil, map[string]bool{"office": true})
 	if len(issues) != 1 {
 		t.Fatalf("issues = %v, want 1 entry for a partial (yellow) failure", issues)
@@ -506,7 +506,7 @@ func TestCheckProbeHostIssues_ExpiredTokenAlsoCountsAsNoValidToken(t *testing.T)
 	results := map[string]map[string]probeResult{
 		"192.0.2.42:9444": {"office": okPR},
 	}
-	tokens := map[string]tokenInfo{"office": {Owner: "dnshived1022", Expired: true}}
+	tokens := map[string]tokenInfo{"office": {Owner: "examplenode1", Expired: true}}
 	issues, mismatches := checkProbeHostIssues(results, []string{"192.0.2.42:9444"}, nil, tokens, nil, map[string]bool{"office": true})
 	if len(issues) != 0 {
 		t.Fatalf("issues = %v, want none from checkProbeHostIssues directly", issues)
@@ -878,23 +878,23 @@ func TestNodeIdentityColor_UnknownRoleIsPlainCyan(t *testing.T) {
 }
 
 func TestNodeIdentityColor_NotFooledByNodeIDNumbers(t *testing.T) {
-	if got := nodeIdentityColor("dnshived1022"); got != cCyan {
-		t.Errorf("nodeIdentityColor(dnshived1022) = %q, want cCyan (not a role, must not match worker-a by digit coincidence)", got)
+	if got := nodeIdentityColor("examplenode1"); got != cCyan {
+		t.Errorf("nodeIdentityColor(examplenode1) = %q, want cCyan (not a role, must not match worker-a by digit coincidence)", got)
 	}
 }
 
 func TestRoleByNodeID_ResolvesFromStatus(t *testing.T) {
 	nodes := []nodeData{
-		{Status: &nodeStatus{NodeID: "dnshived1022", Role: "core-1"}},
-		{Status: &nodeStatus{NodeID: "dnshived1023", Role: "core-2"}},
+		{Status: &nodeStatus{NodeID: "examplenode1", Role: "core-1"}},
+		{Status: &nodeStatus{NodeID: "examplenode2", Role: "core-2"}},
 		{Addr: "unreachable-node", Status: nil}, // Reachable == false, no Status
 	}
 	roles := roleByNodeID(nodes)
-	if roles["dnshived1022"] != "core-1" {
-		t.Errorf("roles[dnshived1022] = %q, want worker-a", roles["dnshived1022"])
+	if roles["examplenode1"] != "core-1" {
+		t.Errorf("roles[examplenode1] = %q, want worker-a", roles["examplenode1"])
 	}
-	if roles["dnshived1023"] != "core-2" {
-		t.Errorf("roles[dnshived1023] = %q, want worker-b", roles["dnshived1023"])
+	if roles["examplenode2"] != "core-2" {
+		t.Errorf("roles[examplenode2] = %q, want worker-b", roles["examplenode2"])
 	}
 	if len(roles) != 2 {
 		t.Errorf("len(roles) = %d, want 2 (unreachable node with nil Status must be skipped)", len(roles))
@@ -1127,19 +1127,19 @@ func TestOwnerDaemonUptime_ReadsFromExistingDaemonsData(t *testing.T) {
 	nodes := []nodeData{
 		{
 			Reachable: true,
-			Status:    &nodeStatus{NodeID: "dnshived1022"},
+			Status:    &nodeStatus{NodeID: "examplenode1"},
 			Daemons: []daemonStatus{
 				{Unit: "dnshived.service", UptimeSec: 42},
 				{Unit: "dnshived-helper.service", UptimeSec: 9999},
 			},
 		},
-		{Reachable: false, Status: &nodeStatus{NodeID: "dnshived1023"}},
+		{Reachable: false, Status: &nodeStatus{NodeID: "examplenode2"}},
 	}
 	got := ownerDaemonUptime(nodes)
-	if got["dnshived1022"] != 42 {
-		t.Errorf("got[dnshived1022] = %d, want 42 (dnshived.service's own uptime, not dnshived-helper's)", got["dnshived1022"])
+	if got["examplenode1"] != 42 {
+		t.Errorf("got[examplenode1] = %d, want 42 (dnshived.service's own uptime, not dnshived-helper's)", got["examplenode1"])
 	}
-	if _, ok := got["dnshived1023"]; ok {
+	if _, ok := got["examplenode2"]; ok {
 		t.Error("expected no entry for an unreachable node")
 	}
 }
@@ -1153,10 +1153,10 @@ func TestCheckProbeHostIssues_ExcludesStaleReadingsFromOwnerRestart(t *testing.T
 	pr.DHCP.Verdict = "no_answer"
 	pr.DHCP.Reason = "no answer"
 	results := map[string]map[string]probeResult{"192.0.2.42:9444": {"rw-129": pr}}
-	tokens := map[string]tokenInfo{"rw-129": {Owner: "dnshived1022"}}
+	tokens := map[string]tokenInfo{"rw-129": {Owner: "examplenode1"}}
 	// Owner's dnshived has been up only 30s — the 90s-old reading
 	// predates this restart.
-	ownerUptime := map[string]int64{"dnshived1022": 30}
+	ownerUptime := map[string]int64{"examplenode1": 30}
 
 	issues, _ := checkProbeHostIssues(results, []string{"192.0.2.42:9444"}, nil, tokens, ownerUptime, map[string]bool{"rw-129": true})
 	if len(issues) != 0 {

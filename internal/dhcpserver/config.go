@@ -21,8 +21,10 @@ const (
 	DefaultMinLease  = 5 * time.Minute
 	DefaultMaxLease  = 7 * 24 * time.Hour
 
-	floorLease    = time.Minute
-	ceilLease     = 365 * 24 * time.Hour
+	floorLease = time.Minute
+	ceilLease  = 365 * 24 * time.Hour
+	// LeaseCeiling is the longest lease a scope or reservation may name, infinite aside.
+	LeaseCeiling  = ceilLease
 	maxScopeSize  = 1 << 16
 	maxNameLen    = 64
 	maxDomainLen  = 253
@@ -254,44 +256,92 @@ func (s *Scope) validateLeases() error {
 }
 
 func (s *Scope) validateReservations() error {
-	ips, keys := map[netip.Addr]bool{}, map[string]bool{}
-	network, broadcast := subnetBounds(s.Subnet)
+	seen := newReservationSet(s.Subnet)
 	for i := range s.Reservations {
-		r := &s.Reservations[i]
-		if !s.Subnet.Contains(r.IP) || u32(r.IP) == network || u32(r.IP) == broadcast {
-			return fmt.Errorf("reservation %v is not a host address of the subnet", r.IP)
-		}
-		if ips[r.IP] {
-			return fmt.Errorf("address %v is reserved twice", r.IP)
-		}
-		ips[r.IP] = true
-		if r.MAC == "" && r.ClientID == "" {
-			return fmt.Errorf("reservation %v needs a mac or a client_id", r.IP)
-		}
-		if r.MAC != "" {
-			hw, err := net.ParseMAC(r.MAC)
-			if err != nil || len(hw) != 6 {
-				return fmt.Errorf("reservation %v: mac %q is not an Ethernet address", r.IP, r.MAC)
-			}
-			r.MAC = hw.String()
-			if keys["m"+r.MAC] {
-				return fmt.Errorf("mac %s is reserved twice", r.MAC)
-			}
-			keys["m"+r.MAC] = true
-		}
-		if r.ClientID != "" {
-			id, err := hex.DecodeString(r.ClientID)
-			if err != nil || len(id) == 0 || len(id) > maxOptionLength {
-				return fmt.Errorf("reservation %v: client_id must be hex", r.IP)
-			}
-			r.ClientID = hex.EncodeToString(id)
-			if keys["c"+r.ClientID] {
-				return fmt.Errorf("client id %s is reserved twice", r.ClientID)
-			}
-			keys["c"+r.ClientID] = true
+		if err := seen.add(&s.Reservations[i]); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// reservationSet checks reservations one by one against the subnet and those accepted before.
+type reservationSet struct {
+	subnet             netip.Prefix
+	network, broadcast uint32
+	ips                map[netip.Addr]bool
+	keys               map[string]bool
+}
+
+func newReservationSet(subnet netip.Prefix) *reservationSet {
+	network, broadcast := subnetBounds(subnet)
+	return &reservationSet{subnet: subnet, network: network, broadcast: broadcast, ips: map[netip.Addr]bool{}, keys: map[string]bool{}}
+}
+
+// add normalises r and records it, or says why it cannot be served; a refused one records nothing.
+func (t *reservationSet) add(r *Reservation) error {
+	if !t.subnet.Contains(r.IP) || u32(r.IP) == t.network || u32(r.IP) == t.broadcast {
+		return fmt.Errorf("reservation %v is not a host address of the subnet", r.IP)
+	}
+	if t.ips[r.IP] {
+		return fmt.Errorf("address %v is reserved twice", r.IP)
+	}
+	if r.MAC == "" && r.ClientID == "" {
+		return fmt.Errorf("reservation %v needs a mac or a client_id", r.IP)
+	}
+	var keys []string
+	if r.MAC != "" {
+		hw, err := net.ParseMAC(r.MAC)
+		if err != nil || len(hw) != 6 {
+			return fmt.Errorf("reservation %v: mac %q is not an Ethernet address", r.IP, r.MAC)
+		}
+		r.MAC = hw.String()
+		if t.keys["m"+r.MAC] {
+			return fmt.Errorf("mac %s is reserved twice", r.MAC)
+		}
+		keys = append(keys, "m"+r.MAC)
+	}
+	if r.ClientID != "" {
+		id, err := hex.DecodeString(r.ClientID)
+		if err != nil || len(id) == 0 || len(id) > maxOptionLength {
+			return fmt.Errorf("reservation %v: client_id must be hex", r.IP)
+		}
+		r.ClientID = hex.EncodeToString(id)
+		if t.keys["c"+r.ClientID] {
+			return fmt.Errorf("client id %s is reserved twice", r.ClientID)
+		}
+		keys = append(keys, "c"+r.ClientID)
+	}
+	t.ips[r.IP] = true
+	for _, k := range keys {
+		t.keys[k] = true
+	}
+	return nil
+}
+
+// DropBadReservations leaves out every reservation that would make Validate refuse the scope, the first of two that
+// collide staying, and returns why for each. The lease limits of s must be set.
+func (s *Scope) DropBadReservations() []string {
+	if !s.Subnet.IsValid() || !s.Subnet.Addr().Is4() {
+		return nil
+	}
+	seen := newReservationSet(s.Subnet.Masked())
+	lo, hi := time.Duration(s.MinLease), time.Duration(s.MaxLease)
+	var why []string
+	kept := make([]Reservation, 0, len(s.Reservations))
+	for _, r := range s.Reservations {
+		if lt := time.Duration(r.LeaseTime); lt != 0 && r.LeaseTime != InfiniteLease && (lt < lo || lt > hi) {
+			why = append(why, fmt.Sprintf("reservation %v: lease time %v is outside [%v, %v]", r.IP, lt, lo, hi))
+			continue
+		}
+		if err := seen.add(&r); err != nil {
+			why = append(why, err.Error())
+			continue
+		}
+		kept = append(kept, r)
+	}
+	s.Reservations = kept
+	return why
 }
 
 func validProbe(m string) bool {

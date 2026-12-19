@@ -41,3 +41,12 @@ func TestVLANsSeenRowsOfferOnlyUnusedVLANs(t *testing.T) {
 		t.Fatal("page not escaped or button missing")
 	}
 }
+
+func TestMarkIgnoredSortsLast(t *testing.T) {
+	rows := []vlansSeenRow{{}, {}, {}}
+	rows[0].VLAN, rows[1].VLAN, rows[2].VLAN = 10, 20, 30
+	got := markIgnored(rows, []int{10})
+	if got[0].VLAN != 20 || got[1].VLAN != 30 || got[2].VLAN != 10 || !got[2].Ignored || got[0].Ignored {
+		t.Fatalf("rows = %+v", got)
+	}
+}

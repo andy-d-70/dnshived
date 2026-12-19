@@ -64,6 +64,12 @@ func leasesToShelf(w http.ResponseWriter, r *http.Request, cfg *WebConfig, scope
 		http.Error(w, "scope not present in cluster config: "+scope, http.StatusNotFound)
 		return
 	}
+	if direct {
+		if c, _, err = shelfView(nodes, c); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+	}
 	rows, left := leaseShelfRows(c, scope, leases)
 	take := make(map[int]bool, len(rows))
 	for i := range rows {

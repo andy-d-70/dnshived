@@ -42,6 +42,7 @@ import (
 	"dnshived/internal/daemonstatus"
 	"dnshived/internal/datastore"
 	"dnshived/internal/desired"
+	"dnshived/internal/devices"
 	"dnshived/internal/dhcpcentralrender"
 	"dnshived/internal/dhcplease"
 	"dnshived/internal/dhcprelay"
@@ -166,12 +167,19 @@ var planeWarnings = &planeWarningStore{}
 // backupPayloadFor builds what a backup's own plaintext actually marshals.
 func backupPayloadFor(cfg *config.Cluster, ag *agent.Agent, observer *cluster.Observer) backup.Payload {
 	payload := backup.Payload{Cluster: *cfg}
+	// Once the shelf is in device rows it goes back into its field of the backup, so every restore path and every
+	// version reads it as before.
+	if j := cfgJournal.Load(); j != nil {
+		payload.Cluster.ReservationShelf = j.shelfForBackup(cfg)
+	}
 	var view *dnsstore.View
 	if l := leaseStore.Load(); l != nil {
 		view = l.store.View()
 	}
-	if entries := backupLeases(view, ag.MergedDHCPLeaseSnapshot(), time.Now()); len(entries) > 0 {
-		payload.DHCPLeases = &backup.LeaseData{Leases: entries}
+	entries := backupLeases(view, ag.MergedDHCPLeaseSnapshot(), time.Now())
+	history, conflicts := backupLeaseRows(view)
+	if len(entries)+len(history)+len(conflicts) > 0 {
+		payload.DHCPLeases = &backup.LeaseData{Leases: entries, History: history, Conflicts: conflicts}
 	}
 	local := ag.TrunkReliabilitySnapshot()
 	path := observer.PathReliabilitySnapshot()
@@ -1341,6 +1349,33 @@ func main() {
 			return
 		}
 		j.handleDocChange(w, r)
+	}))
+	mux.HandleFunc("GET /api/v1/shelf", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusOK, shelfState{})
+			return
+		}
+		st, err := j.shelfState()
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+	}))
+	// Restoring one of these is an import of its reservation.
+	mux.HandleFunc("GET /api/v1/shelf/kept", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
+		j := cfgJournal.Load()
+		if j == nil {
+			writeJSON(w, http.StatusOK, []devices.Kept{})
+			return
+		}
+		kept, err := devices.KeptEntries(j.store.View(), 1000)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, kept)
 	}))
 	mux.HandleFunc("POST /api/v1/shelf/import", authMw.RequireAdmin(func(w http.ResponseWriter, r *http.Request) {
 		j := cfgJournal.Load()

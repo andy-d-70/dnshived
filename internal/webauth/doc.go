@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -60,10 +61,11 @@ type replicatedBody struct {
 	MinPasswordLength int              `json:"min_password_length"`
 	Notify            *notify.Settings `json:"notify,omitempty"`
 	IdleMinutes       int              `json:"idle_minutes,omitempty"`
+	IgnoredVLANs      *[]int           `json:"ignored_vlans,omitempty"`
 }
 
 func (s *Store) bodyHashLocked() string {
-	data, err := json.Marshal(replicatedBody{s.SessionKey, s.Users, s.Resets, s.SMTP, s.PublicURL, s.MinPasswordLength, s.Notify, s.IdleMinutes})
+	data, err := json.Marshal(replicatedBody{s.SessionKey, s.Users, s.Resets, s.SMTP, s.PublicURL, s.MinPasswordLength, s.Notify, s.IdleMinutes, s.IgnoredVLANs})
 	if err != nil {
 		return ""
 	}
@@ -107,6 +109,10 @@ func (s *Store) replaceWith(f *Store) {
 	s.PublicURL = f.PublicURL
 	s.MinPasswordLength = f.MinPasswordLength
 	s.IdleMinutes = f.IdleMinutes
+	if f.IgnoredVLANs != nil {
+		list := slices.Clone(*f.IgnoredVLANs)
+		s.IgnoredVLANs = &list
+	}
 	s.Notify = nil
 	if f.Notify != nil {
 		n := f.Notify.Clone()

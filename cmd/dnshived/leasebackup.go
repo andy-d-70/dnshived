@@ -4,11 +4,14 @@
 package main
 
 import (
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"time"
 
@@ -53,6 +56,59 @@ func backupLeases(v *dnsstore.View, others []leasesync.SyncedLease, now time.Tim
 	return out
 }
 
+// A backup must stay small enough to be uploaded again, so these rows are capped, the newest kept.
+const (
+	maxBackupHistory   = 100_000
+	maxBackupConflicts = 10_000
+)
+
+// backupLeaseRows are the history and conflict rows a backup holds.
+func backupLeaseRows(v *dnsstore.View) (history, conflicts [][]byte) {
+	if v == nil {
+		return nil, nil
+	}
+	return newestLeaseRows(v, dhcpserver.RowHistory, maxBackupHistory, "history"),
+		newestLeaseRows(v, dhcpserver.RowConflict, maxBackupConflicts, "conflict")
+}
+
+func newestLeaseRows(v *dnsstore.View, typ uint8, limit int, what string) [][]byte {
+	type row struct {
+		rev  uint64
+		body []byte
+	}
+	var rows []row
+	v.Range(typ, func(_ dnsstore.ID, rev uint64, body []byte) bool {
+		rows = append(rows, row{rev, body})
+		return true
+	})
+	if len(rows) > limit {
+		slices.SortFunc(rows, func(a, b row) int { return cmp.Compare(b.rev, a.rev) })
+		log.Printf("[BACKUP] the lease %s has %d rows, the backup holds the newest %d", what, len(rows), limit)
+		rows = rows[:limit]
+	}
+	out := make([][]byte, len(rows))
+	for i, r := range rows {
+		out[i] = append([]byte(nil), r.body...)
+	}
+	return out
+}
+
+// restoreRows writes backed up history and conflict rows the store lacks.
+func (l *leaseRuntime) restoreRows(history, conflicts [][]byte) (written, skipped int, err error) {
+	writes, skipped := leasesvc.RestoreRows(l.store.View(), history, conflicts)
+	for len(writes) > 0 {
+		n := min(len(writes), leaseImportBatch)
+		ans, err := l.propose(writes[:n])
+		if err != nil {
+			return written, skipped, err
+		}
+		written += len(ans.Accepted)
+		skipped += len(ans.Conflicts)
+		writes = writes[n:]
+	}
+	return written, skipped, nil
+}
+
 // restore writes backed up leases through the lease gate; the relays receive them like any replicated lease.
 func (l *leaseRuntime) restore(entries []backup.LeaseEntry, scopes []leasesvc.ImportScope, now time.Time) (leasesvc.RestoreStats, error) {
 	leases := make([]leasesvc.RestoreLease, len(entries))
@@ -90,9 +146,7 @@ func (l *leaseRuntime) restore(entries []backup.LeaseEntry, scopes []leasesvc.Im
 
 func handleLeaseRestore(ag *agent.Agent, events func(string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Leases []backup.LeaseEntry `json:"leases"`
-		}
+		var req backup.LeaseData
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLeaseRestoreBody)).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 			return
@@ -113,6 +167,14 @@ func handleLeaseRestore(ag *agent.Agent, events func(string)) http.HandlerFunc {
 				return
 			}
 			applied, out["lease_store"] = stats.Restored, stats
+			// After the leases, so that a row the restore itself just wrote counts as present.
+			written, skipped, err := l.restoreRows(req.History, req.Conflicts)
+			if err != nil {
+				loglevel.Warnf("[LEASESTORE:RESTORE] history: %v", err)
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "leases restored, history not completely, run the restore again: " + err.Error(), "lease_store": stats})
+				return
+			}
+			out["history_rows"], out["history_skipped"] = written, skipped
 		}
 		// dnsmasq's own tables, while it still hands out the leases.
 		if !cfg.OwnServers {

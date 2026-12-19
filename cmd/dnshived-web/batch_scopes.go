@@ -336,6 +336,7 @@ var batchPageTmpl = template.Must(newTemplate("scopes-batch").Parse(`<!doctype h
 ` + styleHTML + `
 ` + navHTML + `
 <h1>Batch scopes</h1>
+` + scopesCrumbHTML("Batch") + `
 <div class="tabs" role="tablist"><a class="tab-link" href="/scopes/batch?mode=add" aria-selected="{{if eq .Mode "add"}}true{{else}}false{{end}}">Add many</a><a class="tab-link" href="/scopes/batch?mode=copy" aria-selected="{{if eq .Mode "copy"}}true{{else}}false{{end}}">Copy a scope</a><a class="tab-link" href="/scopes/batch?mode=edit" aria-selected="{{if eq .Mode "edit"}}true{{else}}false{{end}}">Edit many</a></div>
 <p class="dim">{{if eq .Mode "add"}}Creates a row of new scopes from a VLAN range and a network range.{{else if eq .Mode "copy"}}Copies one scope to a VLAN range and a network range; every address in it moves to the new network by its host part.{{else}}Changes the VLAN, the network or the sets of every scope in a VLAN range. Everything that depends on the network moves with it. Nothing is applied before you commit the pending change.{{end}}</p>
 {{if .Err}}<p class="warn">{{.Err}}</p>{{end}}

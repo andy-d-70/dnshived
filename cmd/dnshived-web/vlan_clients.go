@@ -277,7 +277,7 @@ func writeClientLeases(cfg *WebConfig, leases []backup.LeaseEntry) pageNotice {
 	if !ok {
 		return pageNotice{"crit", "The leases were NOT written: this web interface does not know its own core."}
 	}
-	ans, err := restoreLeasesOnNode(self, leases)
+	ans, err := restoreLeasesOnNode(self, backup.LeaseData{Leases: leases})
 	if err != nil {
 		log.Printf("[CLIENTS] write %d lease(s) on %s: %v", len(leases), self.displayName(), err)
 		return pageNotice{"crit", "The leases were NOT (all) written: " + err.Error()}

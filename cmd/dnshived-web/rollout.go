@@ -162,7 +162,8 @@ var rolloutTmpl = template.Must(newTemplate("rollout").Parse(`<!doctype html>
 <title>dnshived-web — Mass-rollout</title>
 ` + styleHTML + `
 ` + navHTML + `
-<h1>Mass-rollout</h1>
+<div class="pagehead"><h1>DHCP</h1></div>
+` + string(dhcpTabs("/rollout")) + `
 
 <p class="dim">Apply one <a href="/config/dns#templates">Template</a> or
 <a href="/optionsets">Option set</a> to many scopes at once. This LINKS

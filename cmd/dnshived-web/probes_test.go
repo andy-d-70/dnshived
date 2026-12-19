@@ -388,10 +388,10 @@ func TestCheckProbeHostIssues_ExcludesStaleReadingsFromOwnerRestart(t *testing.T
 	defer srv.Close()
 
 	probeHost := NodeConfig{Name: "probe-a", Addr: strings.TrimPrefix(srv.URL, "http://")}
-	tokens := map[string]tokenInfo{"rw-129": {Owner: "dnshived1022"}}
+	tokens := map[string]tokenInfo{"rw-129": {Owner: "examplenode1"}}
 	// Owner's dnshived has been up only 30s — the 90s-old probe reading
 	// predates this restart.
-	ownerUptime := map[string]int64{"dnshived1022": 30}
+	ownerUptime := map[string]int64{"examplenode1": 30}
 	serving := map[string]bool{"rw-129": true}
 
 	issues, _, _ := checkProbeHostIssues([]string{"rw-129"}, []NodeConfig{probeHost}, tokens, ownerUptime, serving)

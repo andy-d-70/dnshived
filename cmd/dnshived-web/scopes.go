@@ -155,8 +155,7 @@ var scopesTmpl = template.Must(newTemplate("scopes").Parse(`<!doctype html>
 <title>dnshived-web — scopes</title>
 ` + styleHTML + `
 ` + navHTML + `
-<div class="pagehead"><h1>Scopes</h1><span class="viewseg"><span class="on">List</span><a href="/topology">Topology</a></span></div>
-<div class="tabs" role="tablist"><a class="tab-link" href="/scopes" aria-selected="true">Scopes</a><a class="tab-link" href="/scopes/options" aria-selected="false">Defaults for new scopes</a><a class="tab-link" href="/shelf" aria-selected="false">Reservation shelf</a></div>
+` + scopesListHead + `
 <div class="listbar">
 <form method="get" action="/scopes">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Filter: name, VLAN, subnet…" aria-label="Filter scopes"></form>
 {{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
@@ -167,6 +166,7 @@ var scopesTmpl = template.Must(newTemplate("scopes").Parse(`<!doctype html>
 <a class="lbtn" href="/scopes/move-all">Move scopes…</a>
 <a class="lbtn" href="/scopes/batch" title="add, copy or edit many scopes at once from a VLAN range and a network range">Batch…</a>
 <a class="lbtn" href="/reservations/import" title="add reservations to a scope from pasted lines, a CSV file or a pfSense export">Import reservations…</a>
+<a class="lbtn" href="/config/scopes" title="every scope as one line of text each">Table editor</a>
 <a class="lbtn primary" href="/scopes/wizard">+ Add scope</a>
 </span>
 <form class="selform" data-sel="scopes" method="post" action="/scopes/bulk" hidden>
@@ -712,7 +712,10 @@ document.addEventListener('DOMContentLoaded', function(){
 </script>`
 
 func renderScopeDetail(w http.ResponseWriter, r *http.Request, data scopeDetailData) {
-	data.BackHref, data.BackText = backTarget(r, "/scopes", "back to scopes")
+	data.BackHref, data.BackText = backTarget(r, "/scopes", "")
+	if inScopesGroup(data.BackHref) {
+		data.BackHref, data.BackText = "", ""
+	}
 	if id := r.URL.Query().Get("bulk"); id != "" {
 		user, _ := userFromContext(r)
 		if res, ok := bulkResults.get(id, user.Name); ok {
@@ -727,7 +730,7 @@ var scopeDetailTmpl = template.Must(newTemplate("scope-detail").Parse(leaseSecti
 ` + styleHTML + scopeColorPickerStyleHTML + scopeTitleStyleHTML + scopeViewStyleHTML + subnetOverlapScriptHTML + scopeEditAutoFillScriptHTML + navHTML + `
 <h1 class="scope-title">Scope: {{.Scope}}</h1>
 ` + pendingBannerHTML + `
-<p><a href="{{.BackHref}}">&larr; {{.BackText}}</a></p>
+<p class="dim crumb"><a href="/scopes">Scopes</a> &rsaquo; {{.Scope}}{{if .BackText}} &middot; <a href="{{.BackHref}}">&larr; {{.BackText}}</a>{{end}}</p>
 {{if .NotFound}}
 <p class="crit">No reachable node knows this scope.</p>
 {{else if .FetchError}}
@@ -1094,7 +1097,9 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.ConfigOK = true
 			data.OwnServers = c.OwnServers
 			data.DefaultDHCPOptions = c.DefaultDHCPOptions
-			data.ShelfCount = len(shelfAll(c))
+			if view, _, err := shelfView(nodesIncludingSelf(cfg), c); err == nil {
+				data.ShelfCount = len(shelfAll(view))
+			}
 			data.VIP = sc.VIP
 			data.Gateway = sc.Gateway
 			data.DHCPStart, data.DHCPEnd = sc.DHCPRange[0], sc.DHCPRange[1]

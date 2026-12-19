@@ -63,6 +63,8 @@ type Store struct {
 	MinPasswordLength int `json:"min_password_length,omitempty"`
 	// IdleMinutes is how long a web session lasts without input; 0 means the default.
 	IdleMinutes int `json:"idle_minutes,omitempty"`
+	// IgnoredVLANs are the seen VLANs listed last as "ignored". Nil means never set (an older instance sends nil).
+	IgnoredVLANs *[]int `json:"ignored_vlans,omitempty"`
 
 	mu sync.RWMutex
 }

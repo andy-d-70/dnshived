@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dnshived/internal/activation"
 	"dnshived/internal/agent"
 	"dnshived/internal/auth"
 	"dnshived/internal/cfgjournal"
@@ -232,6 +233,9 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 	watchReplica("config journal", drv)
 	drv.Start()
 	go j.applyLoop()
+	deviceCtx, stopDevices := context.WithCancel(context.Background())
+	go j.deviceLoop(deviceCtx, func() bool { return evaluateActivation(observer, activation.DeviceRowsVersion).Active })
+	addPersistStopper(stopDevices)
 	addPersistStopper(drv.Stop)
 	j.poke()
 	loglevel.Infof("[CFGJOURNAL:START] configuration journal open at revision %d (voters %v)", st.View().Rev(), ids)

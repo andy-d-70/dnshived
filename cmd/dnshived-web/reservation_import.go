@@ -806,6 +806,12 @@ func handleResImportPost(ref *configRef) http.HandlerFunc {
 			resImportFormError(w, ref, page, "Choose one of the existing scopes.")
 			return
 		}
+		if shelf {
+			if c, _, err = shelfView(nodesIncludingSelf(ref.Load()), c); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
 		var groups []resImportGroup
 		if raw := r.FormValue("rows"); raw != "" {
 			var rows []resImportRow

@@ -216,7 +216,8 @@ var scopeGroupListTmpl = template.Must(newTemplate("groups-list").Parse(`<!docty
 <title>dnshived-web — Scope groups</title>
 ` + styleHTML + `
 ` + navHTML + `
-<h1>Scope groups</h1>
+<div class="pagehead"><h1>DHCP</h1></div>
+` + string(dhcpTabs("/groups")) + `
 
 <p class="dim">A named group of scopes with its own
 <a href="/config/dns#templates">Template</a>/<a href="/optionsets">Option

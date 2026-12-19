@@ -387,6 +387,13 @@ func handleConfigExport(ref *configRef) http.HandlerFunc {
 			return
 		}
 
+		if mode == "all" || mode == "data" {
+			if c, _, err = shelfView(nodesIncludingSelf(cfg), c); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+
 		var body interface{}
 		switch mode {
 		case "all":

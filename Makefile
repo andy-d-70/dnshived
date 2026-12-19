@@ -14,19 +14,19 @@ FULL_VERSION=$(shell \
 
 build:
 	mkdir -p builds
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived ./cmd/dnshived
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-status ./cmd/dnshived-status
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-validate ./cmd/dnshived-validate
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-top ./cmd/dnshived-top
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-helper ./cmd/dnshived-helper
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-probe ./cmd/dnshived-dhcp-probe
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-web ./cmd/dnshived-web
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-web-helper ./cmd/dnshived-web-helper
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe ./cmd/dnshived-probe
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe-helper ./cmd/dnshived-probe-helper
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-relay ./cmd/dnshived-dhcp-relay
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-lease-hook ./cmd/dnshived-dhcp-lease-hook
-	CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-preflight ./cmd/dnshived-preflight
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived ./cmd/dnshived
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-status ./cmd/dnshived-status
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-validate ./cmd/dnshived-validate
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-top ./cmd/dnshived-top
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-helper ./cmd/dnshived-helper
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-probe ./cmd/dnshived-dhcp-probe
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-web ./cmd/dnshived-web
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-web-helper ./cmd/dnshived-web-helper
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe ./cmd/dnshived-probe
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-probe-helper ./cmd/dnshived-probe-helper
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-relay ./cmd/dnshived-dhcp-relay
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-dhcp-lease-hook ./cmd/dnshived-dhcp-lease-hook
+	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/dnshived-preflight ./cmd/dnshived-preflight
 
 check-config: build
 	./builds/dnshived --check-config --config cluster.json.example

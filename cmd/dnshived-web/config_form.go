@@ -15,11 +15,12 @@ var configFormTmpl = template.Must(newTemplate("config").Parse(`<!doctype html>
 ` + pendingBannerHTML + `
 <p>Snapshot from node: <strong>{{.SourceNode}}</strong>. Saving stages a
 PENDING change on every configured node — nothing is applied until you
-commit it from <a href="/pending">pending changes</a>. Scope definitions live on their
-own page: <a href="/config/scopes">edit scopes &rarr;</a>. DNS/DHCP
+commit it from <a href="/pending">pending changes</a>. DNS/DHCP
 defaults and the template library live on another:
 <a href="/config/dhcp">edit DHCP &rarr;</a>, <a href="/config/dns">edit DNS &rarr;</a>. To change your own
 login password: <a href="/password">change password &rarr;</a>. Export/
+Where the configuration
+is kept and whether every core agrees: <a href="/config/database">database &rarr;</a>. Export/
 import/backup moved to their own page:
 <a href="/backup">maintenance &rarr;</a>. API tokens moved
 to <a href="/security">security &rarr;</a>. Scope VIP preference and

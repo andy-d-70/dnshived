@@ -10,9 +10,9 @@ import (
 )
 
 const sample = `IP address       HW type     Flags       HW address            Mask     Device
-192.168.2.52     0x1         0x2         bc:24:11:eb:90:22     *        ens19.2
+192.168.2.52     0x1         0x2         02:00:00:aa:00:02     *        ens19.2
 192.168.2.77     0x1         0x0         00:00:00:00:00:00     *        ens19.2
-192.168.21.5     0x1         0x2         bc:24:11:aa:00:01     *        ens20.21
+192.168.21.5     0x1         0x2         02:00:00:aa:00:01     *        ens20.21
 garbage line
 `
 
@@ -24,7 +24,7 @@ func TestParse(t *testing.T) {
 	if len(got) != 2 {
 		t.Fatalf("got %+v, want the 2 entries of ens19.2", got)
 	}
-	if !got[0].Complete || got[0].MAC != "bc:24:11:eb:90:22" {
+	if !got[0].Complete || got[0].MAC != "02:00:00:aa:00:02" {
 		t.Errorf("first = %+v", got[0])
 	}
 	if got[1].Complete || got[1].MAC != "" {

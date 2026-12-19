@@ -74,6 +74,16 @@ func Gate(v *dnsstore.View, writes []dhcpserver.OutboxOp, nowMs int64) Outcome {
 			}
 			out.Ops = append(out.Ops, put(dhcpserver.RowConflict, conflictID(w.ID, w.Body), w.Body))
 			out.Conflicts = append(out.Conflicts, w.ID)
+		case dhcpserver.RowConflict:
+			// Only the row of a restored backup: a kept entry is added, never replaced.
+			if conflictID(dhcpserver.LeaseRowID(l.Scope, l.IP), w.Body) != w.ID {
+				out.Conflicts = append(out.Conflicts, w.ID)
+				continue
+			}
+			if _, _, ok := v.Get(dhcpserver.RowConflict, w.ID); !ok {
+				out.Ops = append(out.Ops, put(dhcpserver.RowConflict, w.ID, w.Body))
+			}
+			out.Accepted = append(out.Accepted, w.ID)
 		default:
 			out.Conflicts = append(out.Conflicts, w.ID)
 		}

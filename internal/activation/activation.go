@@ -54,6 +54,10 @@ const DNSDisableVersion = "0.9.8.11~dev-69"
 
 // DatabaseKeyVersion is the version every core member must run before the cluster key may be changed (older cores
 // take the keys of the replicated stores from it).
+// DeviceRowsVersion is the version every core member must run before the shelf moves from the configuration into
+// device rows; an older core would not serve them to its web UI.
+const DeviceRowsVersion = "0.9.8.13~dev-41"
+
 // DatabaseSourceVersion is the first version that can keep the configuration in the database.
 const DatabaseSourceVersion = "0.9.8.12~dev-1"
 

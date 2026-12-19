@@ -86,9 +86,9 @@ probe.
 export CGO_ENABLED=0
 mkdir -p builds
 for b in %{core_binaries} %{probe_binaries}; do
-    go build -ldflags "-s -w -X main.version=%{full_version}" -o builds/$b ./cmd/$b
+    go build -trimpath -ldflags "-s -w -X main.version=%{full_version}" -o builds/$b ./cmd/$b
 done
-( cd cmd/dnshived-dnsrelay && go build -ldflags "-s -w -X main.version=%{full_version}" -o ../../builds/dnshived-dnsrelay . )
+( cd cmd/dnshived-dnsrelay && go build -trimpath -ldflags "-s -w -X main.version=%{full_version}" -o ../../builds/dnshived-dnsrelay . )
 
 %install
 rm -rf %{buildroot}

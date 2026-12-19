@@ -44,6 +44,12 @@ func ServeCheck(cluster config.Cluster, name string) string {
 	return why
 }
 
+func (o Options) skip(format string, a ...any) {
+	if o.Skipped != nil {
+		*o.Skipped = append(*o.Skipped, fmt.Sprintf(format, a...))
+	}
+}
+
 // serveScope converts one scope into the local server's configuration, from the same answer the central
 // dnsmasq gets. A scope it cannot convert faithfully keeps forwarding; why says the reason.
 func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.Scope, string) {
@@ -88,6 +94,10 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 			continue
 		}
 		a, err := netip.ParseAddr(d)
+		if err != nil && opts.SkipBadOptions {
+			opts.skip("client DNS server %q is not an address", d)
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Sprintf("the client DNS server %q is not an address", d)
 		}
@@ -103,20 +113,34 @@ func serveScope(cluster config.Cluster, name string, opts Options) (*dhcpserver.
 	for _, r := range sc.Reservations {
 		ip, err := netip.ParseAddr(r.IP)
 		if err != nil {
+			if opts.SkipBadOptions {
+				opts.skip("reservation %q has no valid address", r.IP)
+				continue
+			}
 			return nil, fmt.Sprintf("reservation %q has no valid address", r.IP)
 		}
 		res := dhcpserver.Reservation{MAC: r.MAC, ClientID: r.ClientID, IP: ip}
 		if r.LeaseTime != "" {
 			d, err := ParseLeaseTime(r.LeaseTime)
 			if err != nil {
+				if opts.SkipBadOptions {
+					opts.skip("reservation %q: %v", r.IP, err)
+					continue
+				}
 				return nil, fmt.Sprintf("reservation %q: %v", r.IP, err)
 			}
 			res.LeaseTime = dhcpserver.Duration(d)
-			if res.LeaseTime != dhcpserver.InfiniteLease {
+			// A time above the ceiling must not raise the scope's limit past it, or the whole scope is refused.
+			if res.LeaseTime != dhcpserver.InfiniteLease && d <= dhcpserver.LeaseCeiling {
 				out.MaxLease = max(out.MaxLease, res.LeaseTime)
 			}
 		}
 		out.Reservations = append(out.Reservations, res)
+	}
+	if opts.SkipBadOptions {
+		for _, why := range out.DropBadReservations() {
+			opts.skip("%s", why)
+		}
 	}
 	check := dhcpserver.Config{Scopes: []dhcpserver.Scope{*out}}
 	if err := check.Validate(); err != nil {

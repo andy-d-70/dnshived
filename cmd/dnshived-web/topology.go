@@ -689,9 +689,8 @@ var topologyTmpl = template.Must(newTemplate("topology").Parse(`<!doctype html>
 <title>dnshived-web — topology</title>
 ` + styleHTML + topologyStyleHTML + `
 ` + navHTML + `
-<h1>Topology</h1>
+` + scopesTopologyHead + `
 
-<div class="view-tabs"><a href="/scopes">&larr; List view</a><span class="active">Topology view</span></div>
 <p class="dim">Physical wiring: interface &rarr; VLAN &rarr; IP &rarr; VRRP &rarr; dnsmasq. Combined
 view groups every scope with its worker(s) and probe status in one card; split view shows each
 node's own full tree.</p>

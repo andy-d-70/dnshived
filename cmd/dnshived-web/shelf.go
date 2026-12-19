@@ -27,8 +27,6 @@ func (e shelfEntry) Key() string { return strings.ToLower(e.Res.MAC) }
 
 func (e shelfEntry) Names() string { return strings.Join(e.Res.Names, ", ") }
 
-// shelfAll is the whole shelf: the cluster's list, then the entries older versions kept with a scope (read, never
-// written back there), one per MAC address.
 // Vendor is the registered owner of the entry's MAC address.
 func (e shelfEntry) Vendor() string {
 	name, _ := vendorOf(e.Res.MAC)
@@ -37,22 +35,7 @@ func (e shelfEntry) Vendor() string {
 
 func (e shelfEntry) Symbol() template.HTML { return deviceSymbol(e.Vendor()) }
 
-func shelfAll(c config.Cluster) []config.Reservation {
-	out := slices.Clone(c.ReservationShelf)
-	seen := map[string]bool{}
-	for _, r := range out {
-		seen[strings.ToLower(r.MAC)] = true
-	}
-	for _, name := range slices.Sorted(maps.Keys(c.Scopes)) {
-		for _, r := range c.Scopes[name].Shelved {
-			if !seen[strings.ToLower(r.MAC)] {
-				seen[strings.ToLower(r.MAC)] = true
-				out = append(out, r)
-			}
-		}
-	}
-	return out
-}
+func shelfAll(c config.Cluster) []config.Reservation { return c.Shelf() }
 
 // shelfWrite makes list the shelf and takes the entries kept with scopes off them: they are in the list.
 func shelfWrite(c config.Cluster, list []config.Reservation) config.Cluster {
@@ -251,13 +234,10 @@ type shelfPageData struct {
 	Dest    string
 }
 
-var shelfTabs = `<div class="tabs" role="tablist"><a class="tab-link" href="/scopes" aria-selected="false">Scopes</a><a class="tab-link" href="/scopes/options" aria-selected="false">Defaults for new scopes</a><a class="tab-link" href="/shelf" aria-selected="true">Reservation shelf</a></div>`
-
 var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 <title>dnshived-web — reservation shelf</title>
 ` + styleHTML + navHTML + `
 <div class="pagehead"><h1>Reservation shelf</h1></div>
-` + shelfTabs + `
 {{with .Bulk}}<div class="card" role="status"><b>{{.Done}}</b>{{if .Skipped}}<details open><summary>{{len .Skipped}} noted</summary><ul>{{range .Skipped}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</div>{{end}}
 <section class="card pend-card">
 <p class="dim">Reservations kept for later. Nothing serves them. The shelf belongs to the whole cluster, not to a scope. Shelve reservations from a scope's list or import them straight onto it; copy them to any scope: when the address does not fit the network of that scope, the same host part is offered, or you pick a free address.</p>
@@ -313,7 +293,7 @@ var shelfCopyTmpl = template.Must(newTemplate("shelf-copy").Parse(`<!doctype htm
 <td class="dim">{{if .Unavailable}}the network has no free address left{{else if .Changed}}the old address does not fit here; the same host part or the lowest free one is offered{{else}}keeps its address{{end}}</td></tr>
 {{end}}</tbody></table></div></section>{{end}}
 <section class="card pend-card">
-<p><label><input type="checkbox" name="remove" value="1"> take the copied entries off the shelf (a move: only entries that went into every selected scope leave)</label></p>
+<p><label><input type="checkbox" name="remove" value="1"> take the copied entries off the shelf (a move: only entries that went into every selected scope leave, once the change is committed)</label></p>
 <p class="dim">Nothing is overwritten: an entry whose MAC address is reserved in a scope already is left out of that scope and reported. The same MAC address in several scopes is allowed and only noted. The copies wait on Pending changes.</p>
 <p class="form-actions"><a href="/shelf" class="btn-cancel">Cancel</a><button type="submit" class="btn-primary">Stage the copy</button></p>
 </section>
@@ -346,6 +326,10 @@ func handleShelfPage(ref *configRef) http.HandlerFunc {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+		if c, _, err = shelfView(nodesIncludingSelf(ref.Load()), c); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
 		data := shelfPageData{Entries: shelfEntries(c), Scopes: resImportScopeNames(c)}
 		if dest := r.URL.Query().Get("dest"); c.Scopes != nil {
 			if _, ok := c.Scopes[dest]; ok {
@@ -374,6 +358,11 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 		c, _, _, err := currentEditableConfig(nodes)
 		if err != nil {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		c, moved, err := shelfView(nodes, c)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		entries := shelfSelected(c, r.PostForm["name"])
@@ -413,10 +402,29 @@ func handleShelfAction(ref *configRef) http.HandlerFunc {
 				http.Error(w, "no backup could be made, nothing was deleted: "+strings.Join(failed, "; "), http.StatusBadGateway)
 				return
 			}
-			base := replicatedBase(c)
-			payload := clusterPushPayloadOn(base, shelfRemove(c, entries))
 			user, _ := userFromContext(r)
-			pushCandidateAndRenderResult(w, cfg, payload, user, "/shelf", "back to the shelf")
+			if !moved {
+				base := replicatedBase(c)
+				payload := clusterPushPayloadOn(base, shelfRemove(c, entries))
+				pushCandidateAndRenderResult(w, cfg, payload, user, "/shelf", "back to the shelf")
+				return
+			}
+			gone := make([]config.Reservation, len(entries))
+			for i, e := range entries {
+				gone[i] = e.Res
+			}
+			n, left, node, err := postShelfChange(nodes, map[string]any{"author": user.Name, "items": []shelfImportItem{}, "removes": gone})
+			if err != nil {
+				http.Error(w, "nothing was deleted: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			pushAudit(node, user.Name, "shelf.delete", fmt.Sprintf("deleted %d shelved reservation(s)", n))
+			id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d shelved reservation(s) deleted", n), Skipped: left})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			http.Redirect(w, r, "/shelf?bulk="+id, http.StatusSeeOther)
 		default:
 			http.Error(w, "unknown action", http.StatusBadRequest)
 		}
@@ -442,24 +450,39 @@ func handleShelfStage(ref *configRef) http.HandlerFunc {
 			http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
 			return
 		}
+		view, moved, err := shelfView(nodesIncludingSelf(cfg), c)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
 		take := map[string]bool{}
 		for _, v := range r.PostForm["take"] {
 			take[v] = true
 		}
 		byKey := map[string]shelfEntry{}
-		for _, e := range shelfSelected(c, keys) {
+		for _, e := range shelfSelected(view, keys) {
 			byKey[e.Key()] = e
 		}
 		base := replicatedBase(c)
-		out := shelfStageCopy(c, dests, keys, byKey, func(di, i int) (string, bool) {
+		out := shelfStageCopy(view, dests, keys, byKey, func(di, i int) (string, bool) {
 			return r.PostForm.Get(fmt.Sprintf("ip_%d_%d", di, i)), take[fmt.Sprintf("%d:%d", di, i)]
 		}, r.PostForm.Get("remove") == "1")
 		if out.added == 0 {
 			renderTemplate(w, scopeNoticeTmpl, scopeNotice{Scope: strings.Join(dests, ", "), Title: "Nothing staged", Note: "Nothing could be copied. " + strings.Join(out.left, "; ")}, "shelf")
 			return
 		}
-		payload := clusterPushPayloadOn(base, out.cluster)
 		user, _ := userFromContext(r)
+		if moved {
+			// The entries leave the shelf only when the copies are committed.
+			out.cluster.ReservationShelf = c.ReservationShelf
+			if len(out.done) > 0 {
+				if _, _, _, err := postShelfChange(nodesIncludingSelf(cfg), map[string]any{"author": user.Name, "items": []shelfImportItem{}, "leaving": out.done, "scopes": dests}); err != nil {
+					http.Error(w, "nothing was staged: "+err.Error(), http.StatusBadGateway)
+					return
+				}
+			}
+		}
+		payload := clusterPushPayloadOn(base, out.cluster)
 		id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) copied from the shelf to %d scope(s)", out.added, len(dests)), Skipped: out.left})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -477,6 +500,8 @@ type shelfStageResult struct {
 	cluster config.Cluster
 	added   int
 	left    []string
+	// done are the entries a move took into every destination.
+	done []config.Reservation
 }
 
 // shelfStageCopy puts the picked entries into every destination scope. pick returns the chosen address and whether the
@@ -533,6 +558,9 @@ func shelfStageCopy(c config.Cluster, dests, keys []string, byKey map[string]she
 			}
 		}
 		res.cluster = shelfRemove(res.cluster, done)
+		for _, e := range done {
+			res.done = append(res.done, e.Res)
+		}
 	}
 	return res
 }

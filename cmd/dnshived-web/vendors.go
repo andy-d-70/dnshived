@@ -145,7 +145,7 @@ func sortVendors(rows []vendorRow, key string, desc bool) {
 }
 
 func dhcpTabs(current string) template.HTML {
-	return template.HTML(tabLinksHTML([][2]string{{"/hosts", "Hosts"}, {"/hosts/vendors", "Vendors"}, {"/config/dhcp", "Default DHCP options"}, {"/config/dhcp#tab-templates", "Templates"}}, current))
+	return template.HTML(tabLinksHTML([][2]string{{"/hosts", "Hosts"}, {"/hosts/vendors", "Vendors"}, {"/config/dhcp", "Default DHCP options"}, {"/config/dhcp#tab-templates", "Templates"}, {"/optionsets", "Option sets"}, {"/groups", "Scope groups"}, {"/rollout", "Mass rollout"}}, current))
 }
 
 // seenHosts is every host of every scope, as the Hosts page collects them, and the scopes' VLAN ids.

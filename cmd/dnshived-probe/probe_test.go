@@ -1091,8 +1091,8 @@ func TestResultStore_ClearRevertsEveryScopeToPending(t *testing.T) {
 func TestIncarnationTracker_FirstSightingNeverInvalidates(t *testing.T) {
 	tr := newIncarnationTracker()
 	byNode := map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 5},
-		"dnshived1023": {NodeID: "dnshived1023", Incarnation: 12},
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 5},
+		"examplenode2": {NodeID: "examplenode2", Incarnation: 12},
 	}
 	if tr.restarted(byNode) {
 		t.Error("restarted() = true on first sighting, want false")
@@ -1102,7 +1102,7 @@ func TestIncarnationTracker_FirstSightingNeverInvalidates(t *testing.T) {
 func TestIncarnationTracker_UnchangedIncarnationDoesNotInvalidate(t *testing.T) {
 	tr := newIncarnationTracker()
 	byNode := map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 5},
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 5},
 	}
 	tr.restarted(byNode) // first sighting, establishes the baseline
 	if tr.restarted(byNode) {
@@ -1113,10 +1113,10 @@ func TestIncarnationTracker_UnchangedIncarnationDoesNotInvalidate(t *testing.T) 
 func TestIncarnationTracker_ChangedIncarnationInvalidates(t *testing.T) {
 	tr := newIncarnationTracker()
 	tr.restarted(map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 5},
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 5},
 	})
 	if !tr.restarted(map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 6},
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 6},
 	}) {
 		t.Error("restarted() = false after an incarnation bump, want true")
 	}
@@ -1125,12 +1125,12 @@ func TestIncarnationTracker_ChangedIncarnationInvalidates(t *testing.T) {
 func TestIncarnationTracker_OneNodeRestartingIsEnough(t *testing.T) {
 	tr := newIncarnationTracker()
 	tr.restarted(map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 5},
-		"dnshived1023": {NodeID: "dnshived1023", Incarnation: 9},
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 5},
+		"examplenode2": {NodeID: "examplenode2", Incarnation: 9},
 	})
 	got := tr.restarted(map[string]probeConfigResponse{
-		"dnshived1022": {NodeID: "dnshived1022", Incarnation: 5},  // unchanged
-		"dnshived1023": {NodeID: "dnshived1023", Incarnation: 10}, // restarted
+		"examplenode1": {NodeID: "examplenode1", Incarnation: 5},  // unchanged
+		"examplenode2": {NodeID: "examplenode2", Incarnation: 10}, // restarted
 	})
 	if !got {
 		t.Error("restarted() = false, want true — one node's restart must invalidate the whole sweep")

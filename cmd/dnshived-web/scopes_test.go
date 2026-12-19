@@ -23,7 +23,7 @@ func TestScopesTmpl_LinkUsesBareNameNotIoTTag(t *testing.T) {
 	data := scopesPageData{
 		Total: 1, Page: 1, TotalPages: 1,
 		Rows: []scopeRow{
-			{Name: "rw-129", Display: "rw-129 [IoT]", Worker: "core-1", Token: "dnshived1022", Status: "active", Class: "ok"},
+			{Name: "rw-129", Display: "rw-129 [IoT]", Worker: "core-1", Token: "examplenode1", Status: "active", Class: "ok"},
 		},
 	}
 	var buf bytes.Buffer
@@ -316,7 +316,7 @@ func TestScopesTmpl_RendersInterfaceVLANSubnet(t *testing.T) {
 	data := scopesPageData{
 		Total: 1, Page: 1, TotalPages: 1,
 		Rows: []scopeRow{
-			{Name: "rw-100", Display: "rw-100", Worker: "core-1", Token: "dnshived1022", Status: "active", Class: "ok",
+			{Name: "rw-100", Display: "rw-100", Worker: "core-1", Token: "examplenode1", Status: "active", Class: "ok",
 				Interface: "ens19.100", ParentInterface: "ens19", VLANID: 100, Subnet: "172.16.100.0/24"},
 		},
 	}

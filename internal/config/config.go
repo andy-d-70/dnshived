@@ -2105,6 +2105,27 @@ var rebindDomainRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,63}(\.[A-Za-z0-9_-]{1,
 
 // validateShelf checks each shelved reservation on its own. Names may repeat across the shelf: the entries come from
 // different scopes and nothing serves them. A MAC address and an id stay unique.
+// ValidateShelf checks entries of the reservation shelf against each other.
+func ValidateShelf(shelf []Reservation) error { return validateShelf(shelf) }
+
+// Shelf is every shelved entry: the cluster's list, then the entries older versions kept with a scope, one per MAC.
+func (c *Cluster) Shelf() []Reservation {
+	out := slices.Clone(c.ReservationShelf)
+	seen := map[string]bool{}
+	for _, r := range out {
+		seen[strings.ToLower(r.MAC)] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Scopes)) {
+		for _, r := range c.Scopes[name].Shelved {
+			if !seen[strings.ToLower(r.MAC)] {
+				seen[strings.ToLower(r.MAC)] = true
+				out = append(out, r)
+			}
+		}
+	}
+	return out
+}
+
 func validateShelf(shelf []Reservation) error {
 	macs := make(map[string]bool, len(shelf))
 	ids := make(map[string]bool)

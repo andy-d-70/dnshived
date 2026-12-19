@@ -168,7 +168,7 @@ func (a *Agent) noteDHCPCoverage(cluster config.Cluster, opts relayrender.Option
 	a.noteSkippedOptions(cluster, opts)
 }
 
-// noteSkippedOptions keeps and logs the option lines the relay's server leaves out.
+// noteSkippedOptions keeps and logs the option lines, reservations and server entries the relay's server leaves out.
 func (a *Agent) noteSkippedOptions(cluster config.Cluster, opts relayrender.Options) {
 	var skipped []string
 	if opts.SkipBadOptions {

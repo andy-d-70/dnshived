@@ -32,9 +32,9 @@ DNSRELAY_BINARY := dnshived-dnsrelay
 
 override_dh_auto_build:
 	for b in $(BINARIES) $(PROBE_BINARIES); do \
-		go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/$$b ./cmd/$$b || exit 1; \
+		go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o builds/$$b ./cmd/$$b || exit 1; \
 	done
-	cd cmd/$(DNSRELAY_BINARY) && go build -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o ../../builds/$(DNSRELAY_BINARY) .
+	cd cmd/$(DNSRELAY_BINARY) && go build -trimpath -ldflags "-s -w -X main.version=$(FULL_VERSION)" -o ../../builds/$(DNSRELAY_BINARY) .
 
 override_dh_auto_install:
 	install -d debian/dnshived/usr/local/bin

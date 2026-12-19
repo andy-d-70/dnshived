@@ -37,7 +37,12 @@ func shelfImportItems(before, after []config.Reservation) []shelfImportItem {
 // postShelfImport asks the cores in order to put items on the shelf. Asking a second core after a lost answer is
 // safe: an entry that is there as asked counts as done.
 func postShelfImport(nodes []NodeConfig, author string, items []shelfImportItem) (int, []string, NodeConfig, error) {
-	body, err := json.Marshal(map[string]any{"author": author, "items": items})
+	return postShelfChange(nodes, map[string]any{"author": author, "items": items})
+}
+
+// postShelfChange saves a shelf change at once and returns how many entries it did and why the others were left.
+func postShelfChange(nodes []NodeConfig, change map[string]any) (int, []string, NodeConfig, error) {
+	body, err := json.Marshal(change)
 	if err != nil {
 		return 0, nil, NodeConfig{}, err
 	}
@@ -73,6 +78,10 @@ func importOntoShelfNow(w http.ResponseWriter, r *http.Request, cfg *WebConfig, 
 	live, _, err := firstReachableConfig(nodes)
 	if err != nil {
 		http.Error(w, "fetch current config: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	if live, _, err = shelfView(nodes, live); err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	before := shelfAll(live)

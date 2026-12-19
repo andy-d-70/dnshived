@@ -111,6 +111,44 @@ func RestoreWrites(v *dnsstore.View, leases []RestoreLease, scopes []ImportScope
 	return out, st
 }
 
+// RestoreRows turns backed up history and conflict rows into writes of those the store does not have. skipped counts
+// rows that cannot be read.
+func RestoreRows(v *dnsstore.View, history, conflicts [][]byte) (out []dhcpserver.OutboxOp, skipped int) {
+	seen := map[dnsstore.ID]bool{}
+	add := func(typ uint8, id dnsstore.ID, body []byte) {
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, dhcpserver.OutboxOp{Type: typ, ID: id, Body: body})
+		}
+	}
+	for _, body := range history {
+		l, err := dhcpserver.DecodeLease(body)
+		if err != nil {
+			skipped++
+			continue
+		}
+		id := dhcpserver.HistoryRowID(&l)
+		if old, _, ok := v.Get(dhcpserver.RowHistory, id); ok {
+			if was, err := dhcpserver.DecodeLease(old); err == nil && was.Ended >= l.Ended {
+				continue
+			}
+		}
+		add(dhcpserver.RowHistory, id, body)
+	}
+	for _, body := range conflicts {
+		l, err := dhcpserver.DecodeLease(body)
+		if err != nil {
+			skipped++
+			continue
+		}
+		id := conflictID(dhcpserver.LeaseRowID(l.Scope, l.IP), body)
+		if _, _, ok := v.Get(dhcpserver.RowConflict, id); !ok {
+			add(dhcpserver.RowConflict, id, body)
+		}
+	}
+	return out, skipped
+}
+
 func restoreLease(r RestoreLease, scopes []ImportScope, st *RestoreStats) (dhcpserver.Lease, bool) {
 	dl := dhcplease.Lease{MAC: r.MAC, IP: r.IP, ClientID: r.ClientID, Hostname: r.Hostname, NeverExpires: r.ExpiresAt == 0}
 	if !dl.NeverExpires {

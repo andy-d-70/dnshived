@@ -57,6 +57,8 @@ func fakeCore(t *testing.T, live config.Cluster) (addr string, pushed func() con
 			body = string(b)
 			mu.Unlock()
 			w.Write([]byte(`{"ok":true}`))
+		case r.URL.Path == "/api/v1/shelf":
+			http.NotFound(w, r)
 		default:
 			w.WriteHeader(http.StatusOK)
 		}

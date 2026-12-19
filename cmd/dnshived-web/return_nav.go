@@ -114,12 +114,18 @@ func returnPageLabel(p string) string {
 		return "overview"
 	case strings.HasPrefix(path, "/scopes/wizard"):
 		return "add-scope wizard"
+	case path == "/scopes/options":
+		return "scope defaults"
+	case path == "/scopes/batch":
+		return "batch scopes"
+	case path == "/scopes/move-all":
+		return "move scopes"
 	case strings.HasPrefix(path, "/scopes/"):
 		return "scope " + strings.TrimPrefix(path, "/scopes/")
 	case path == "/scopes":
 		return "scopes"
 	case strings.HasPrefix(path, "/config/scopes"):
-		return "scope table"
+		return "table editor"
 	case strings.HasPrefix(path, "/config/dhcp"):
 		return "DHCP"
 	case strings.HasPrefix(path, "/config/dns"):
@@ -138,6 +144,8 @@ func returnPageLabel(p string) string {
 		return "probe detail"
 	case strings.HasPrefix(path, "/probes"):
 		return "probes"
+	case path == "/topology":
+		return "topology"
 	case strings.HasPrefix(path, "/templates"):
 		return "templates"
 	}

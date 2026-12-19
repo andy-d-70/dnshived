@@ -132,7 +132,8 @@ var scopesConfigFormTmpl = template.Must(newTemplate("config-scopes").Parse(`<!d
 <title>dnshived-web — scope editor</title>
 ` + styleHTML + scopeEditorStyleHTML + `
 ` + navHTML + pendingBannerHTML + `
-<h1>Config editor — scopes</h1>
+<h1>Table editor</h1>
+` + scopesCrumbHTML("Table editor") + `
 
 <p><a href="/scopes/wizard">+ Add scope (guided wizard)</a> <span class="dim">— a step-by-step
 alternative to the blank new-scope row at the bottom of the table below,

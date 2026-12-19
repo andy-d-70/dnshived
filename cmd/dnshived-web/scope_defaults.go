@@ -16,16 +16,14 @@ import (
 // scopeDefaultsFormTmpl renders "Scope VIP preference" and "New-scope
 // defaults" under Scope general options.
 var scopeDefaultsFormTmpl = template.Must(newTemplate("scope_defaults").Parse(`<!doctype html>
-<title>dnshived-web — scope general options</title>
+<title>dnshived-web — scope defaults</title>
 ` + styleHTML + `
 ` + navHTML + pendingBannerHTML + `
-<h1>Scope — general options</h1>
+` + scopesDefaultsHead + `
 
 <p>Snapshot from node: <strong>{{.SourceNode}}</strong>. Saving stages a
 PENDING change on every configured node — nothing is applied until you
-commit it from <a href="/pending">pending changes</a>. Scope
-DEFINITIONS live on their own page:
-<a href="/config/scopes">edit scopes &rarr;</a>.</p>
+commit it from <a href="/pending">pending changes</a>.</p>
 
 <form method="post" action="/scopes/options" onsubmit="return confirm('This will stage these scope defaults as a pending change on every configured node — nothing is applied until you commit from Pending changes. Continue?')">
 

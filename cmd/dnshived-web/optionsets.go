@@ -201,7 +201,8 @@ var optionSetListTmpl = template.Must(newTemplate("optionsets-list").Parse(`<!do
 <title>dnshived-web — Option sets</title>
 ` + styleHTML + `
 ` + navHTML + `
-<h1>Option sets</h1>
+<div class="pagehead"><h1>DHCP</h1></div>
+` + string(dhcpTabs("/optionsets")) + `
 
 <p class="dim">A named bundle of <a href="/config/dns#templates">Templates</a>
 — up to one per kind. Applying a set applies every referenced

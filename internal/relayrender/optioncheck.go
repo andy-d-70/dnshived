@@ -36,7 +36,8 @@ func CheckNewDHCPOption(line, scope string) error {
 	return nil
 }
 
-// SkippedOptions names every option line of the cluster's scopes that is left out with SkipBadOptions.
+// SkippedOptions names every option line, reservation and server entry of the cluster's scopes that is left out with
+// SkipBadOptions.
 func SkippedOptions(cluster config.Cluster) []string {
 	var out []string
 	for _, name := range slices.Sorted(maps.Keys(cluster.Scopes)) {
@@ -47,6 +48,12 @@ func SkippedOptions(cluster config.Cluster) []string {
 		for _, line := range ans.Options {
 			if err := CheckDHCPOption(line, name); err != nil {
 				out = append(out, fmt.Sprintf("DHCP option %q of scope %s is not sent: %v", line, name, err))
+			}
+		}
+		var items []string
+		if _, why := serveScope(cluster, name, Options{LeaseSync: true, SkipBadOptions: true, Skipped: &items}); why == "" {
+			for _, item := range items {
+				out = append(out, fmt.Sprintf("scope %s, not served: %s", name, item))
 			}
 		}
 	}

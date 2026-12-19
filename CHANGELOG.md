@@ -2,7 +2,21 @@
 
 ## 0.9.8.13 — in development
 
+### The shelf is kept in the database
+- Once every core runs this version and the configuration is in the database, the shelved reservations move by themselves into their own database rows. No action is needed.
+- Deleting from the shelf and putting reservations onto it now take effect at once. The removal from a scope still waits on Pending changes, so discarding it leaves the entry in both places and loses nothing.
+- Moving an entry from the shelf into scopes removes it from the shelf only when the change is committed.
+- A second write to the same entry never replaces the first unnoticed, and what a change or delete removes is kept in the database.
+- Backups and exports carry the shelf as before.
+- Fixed: retrying or dismissing the database import from a core other than the one doing it was refused.
+- Release binaries no longer contain the build machine's source paths.
+
 **Added**
+- VLANs seen: **Ignore** on a VLAN you know and will not move greys it out and lists it last, until you undo it. It applies to the VLAN number on every trunk and is shared by all web interfaces.
+- Menu: the Scopes pages have one head with List, Topology and Defaults; the table editor is opened from the list; the shelf is only in the top menu; Option sets, Scope groups and Mass rollout are tabs under DHCP; tool pages show where they belong.
+- On a cluster that serves DHCP itself, one reservation or client DNS server entry that cannot be used no longer stops the whole scope from being answered: only that item is left out, kept as stored, and logged and reported like a skipped option line.
+- Cluster settings, **database**: for every core, whether it uses the configuration database, how many entries it holds, which core leads and why a move failed. It says "finished and verified" only when every core uses the database and they agree.
+- A backup also holds the lease history and the lease conflicts (the newest 100 000 and 10 000), and a restore adds the ones that are missing.
 - Find clients on a seen VLAN: on your command only, the probe host asks the subnet who is there and lists address, MAC and vendor. Per client you choose to skip it, keep its address as a lease, or reserve it. Optionally from a free address, which also reads the names devices announce.
 - Documentation: the probe host is optional; what it adds is listed.
 - Copy scope, in the menu of the scope view: a prefilled form for name, parent, VLAN id, subnet and addresses, optionally with the reservations moved into the new subnet. The copy is added to the pending changes.

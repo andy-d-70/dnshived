@@ -31,6 +31,8 @@ type Options struct {
 	// SkipBadOptions: an option line the server cannot send is left out instead of leaving the whole scope
 	// unanswered. Set where nothing else answers the scope; checks before a switch or a change stay strict.
 	SkipBadOptions bool
+	// Skipped, when set, receives why each reservation or server entry was left out with SkipBadOptions.
+	Skipped *[]string
 }
 
 func RenderRelayConfig(cluster config.Cluster, serverAddr string) (dhcprelay.Config, error) {

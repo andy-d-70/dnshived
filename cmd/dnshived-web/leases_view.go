@@ -543,10 +543,14 @@ func handleReservationsBulk(ref *configRef) http.HandlerFunc {
 			renderTemplate(w, scopeNoticeTmpl, notice, "reservations")
 		case "shelve":
 			base := replicatedBase(c)
-			shelved, n := shelve(c, scope, ips)
-			payload := clusterPushPayloadOn(base, shelved)
 			user, _ := userFromContext(r)
-			id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) moved to the shelf", n)})
+			shelved, n, left, err := shelveNow(nodes, user.Name, c, scope, ips)
+			if err != nil {
+				http.Error(w, "nothing was shelved: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			payload := clusterPushPayloadOn(base, shelved)
+			id, err := bulkResults.put(bulkResult{user: user.Name, Done: fmt.Sprintf("%d reservation(s) moved to the shelf", n), Skipped: left})
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return

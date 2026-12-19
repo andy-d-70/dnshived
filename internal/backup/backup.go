@@ -108,6 +108,9 @@ type ReliabilityData struct {
 // LeaseData is the dynamic-lease-shadow snapshot embedded in a backup.
 type LeaseData struct {
 	Leases []LeaseEntry `json:"leases,omitempty"`
+	// History and Conflicts are lease-store row bodies; their ids derive from their content.
+	History   [][]byte `json:"history,omitempty"`
+	Conflicts [][]byte `json:"conflicts,omitempty"`
 }
 
 // LeaseEntry is one lease in a backup. The first four fields match internal/leasesync.SyncedLease's JSON; the rest

@@ -800,8 +800,8 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 		keepOwnTrust(&payload, current)
 
 		var notices []pageNotice
-		if r.PostFormValue("restore_leases") != "" && restored.DHCPLeases != nil && len(restored.DHCPLeases.Leases) > 0 {
-			if n := restoreLeaseNotice(cfg, restored.DHCPLeases.Leases); n != "" {
+		if r.PostFormValue("restore_leases") != "" && restored.DHCPLeases != nil {
+			if n := restoreLeaseNotice(cfg, *restored.DHCPLeases); n != "" {
 				notices = append(notices, pageNotice{"crit", n})
 			}
 		}
@@ -844,12 +844,13 @@ type leaseRestoreAnswer struct {
 
 // restoreLeaseNotice restores the leases through this node and says what the operator has to know, "" when every
 // lease that is still running was taken.
-func restoreLeaseNotice(cfg *WebConfig, leases []backup.LeaseEntry) string {
+func restoreLeaseNotice(cfg *WebConfig, data backup.LeaseData) string {
+	leases := data.Leases
 	self, ok := selfNodeConfig(cfg)
 	if !ok {
 		return "The DHCP leases were NOT restored: this web interface does not know its own core."
 	}
-	ans, err := restoreLeasesOnNode(self, leases)
+	ans, err := restoreLeaseData(self, data)
 	if err != nil {
 		log.Printf("[BACKUP] restore leases on %s: %v", self.displayName(), err)
 		return "The DHCP leases were NOT (all) restored: " + err.Error()
@@ -863,11 +864,30 @@ func restoreLeaseNotice(cfg *WebConfig, leases []backup.LeaseEntry) string {
 		left, len(leases), s.Superseded, s.Conflicts, s.NoScope, s.Unsupported)
 }
 
+// leaseRowsPerRequest keeps one restore request well below the core's size limit.
+const leaseRowsPerRequest = 50000
+
+// restoreLeaseData sends the leases first, then history and conflict rows in pieces; a core ignores repeats.
+func restoreLeaseData(n NodeConfig, data backup.LeaseData) (leaseRestoreAnswer, error) {
+	history, conflicts := data.History, data.Conflicts
+	next := func(rows *[][]byte) [][]byte {
+		k := min(len(*rows), leaseRowsPerRequest)
+		out := (*rows)[:k]
+		*rows = (*rows)[k:]
+		return out
+	}
+	ans, err := restoreLeasesOnNode(n, backup.LeaseData{Leases: data.Leases, History: next(&history), Conflicts: next(&conflicts)})
+	for err == nil && len(history)+len(conflicts) > 0 {
+		_, err = restoreLeasesOnNode(n, backup.LeaseData{History: next(&history), Conflicts: next(&conflicts)})
+	}
+	return ans, err
+}
+
 // restoreLeasesOnNode POSTs leases to n's own POST /api/v1/leasesync/
 // restore — mirrors createBackupOnNode's own request shape exactly.
-func restoreLeasesOnNode(n NodeConfig, leases []backup.LeaseEntry) (leaseRestoreAnswer, error) {
+func restoreLeasesOnNode(n NodeConfig, data backup.LeaseData) (leaseRestoreAnswer, error) {
 	var ans leaseRestoreAnswer
-	body, err := json.Marshal(map[string][]backup.LeaseEntry{"leases": leases})
+	body, err := json.Marshal(data)
 	if err != nil {
 		return ans, err
 	}

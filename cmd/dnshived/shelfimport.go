@@ -13,6 +13,7 @@ import (
 
 	"dnshived/internal/config"
 	"dnshived/internal/datastore"
+	"dnshived/internal/devices"
 )
 
 type shelfImportItem struct {
@@ -24,6 +25,10 @@ type shelfImportItem struct {
 type shelfImportRequest struct {
 	Author string            `json:"author"`
 	Items  []shelfImportItem `json:"items"`
+	// The rest is read only once the devices hold the shelf.
+	Removes []config.Reservation `json:"removes,omitempty"`
+	Leaving []config.Reservation `json:"leaving,omitempty"`
+	Scopes  []string             `json:"scopes,omitempty"`
 }
 
 type shelfImportAnswer struct {
@@ -85,6 +90,44 @@ func applyShelfImport(c *config.Cluster, items []shelfImportItem) shelfImportAns
 	return ans
 }
 
+func (j *cfgJournalRuntime) handleDeviceWrite(w http.ResponseWriter, req shelfImportRequest) {
+	out := devices.Request{Author: req.Author, Origin: "shelf", Removes: req.Removes, Leaving: req.Leaving, Scopes: req.Scopes}
+	for _, it := range req.Items {
+		out.Puts = append(out.Puts, devices.Put{Res: it.Res, Was: it.Was})
+	}
+	if len(out.Puts) > 0 {
+		list, err := devices.List(j.store.View())
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			return
+		}
+		if len(list)+len(out.Puts) > config.MaxShelfEntries && newEntries(list, out.Puts)+len(list) > config.MaxShelfEntries {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the shelf holds at most %d entries", config.MaxShelfEntries)})
+			return
+		}
+	}
+	ans, err := j.writeDevices(out)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "the shelf was not changed: " + err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, shelfImportAnswer{Added: ans.Done, Left: ans.Left})
+}
+
+func newEntries(list []devices.Device, puts []devices.Put) int {
+	have := make(map[string]bool, len(list))
+	for _, d := range list {
+		have[devices.Key(d.Reservation)] = true
+	}
+	n := 0
+	for _, p := range puts {
+		if !have[devices.Key(p.Res)] {
+			n++
+		}
+	}
+	return n
+}
+
 func (j *cfgJournalRuntime) handleShelfImport(w http.ResponseWriter, r *http.Request) {
 	var req shelfImportRequest
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxStageBody))
@@ -93,8 +136,17 @@ func (j *cfgJournalRuntime) handleShelfImport(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad request: " + err.Error()})
 		return
 	}
-	if len(req.Items) == 0 || len(req.Items) > config.MaxShelfEntries {
+	moved, err := devices.Moved(j.store.View())
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+		return
+	}
+	if n := max(len(req.Items), len(req.Removes), len(req.Leaving)); n == 0 || n > config.MaxShelfEntries || !moved && len(req.Items) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "nothing to import, or too much at once"})
+		return
+	}
+	if moved {
+		j.handleDeviceWrite(w, req)
 		return
 	}
 	cfgWriteMu.Lock()
