@@ -57,6 +57,7 @@ import (
 	"dnshived/internal/helper"
 	"dnshived/internal/identity"
 	"dnshived/internal/ifname"
+	"dnshived/internal/jobprogress"
 	"dnshived/internal/labprofile"
 	"dnshived/internal/lease"
 	"dnshived/internal/leasesync"
@@ -945,6 +946,13 @@ func main() {
 			"features":          featuresOf(fresh),
 		}
 	}
+	mux.HandleFunc("GET /api/v1/progress", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, struct {
+			jobprogress.Report
+			Apply agent.ApplyState `json:"apply"`
+		}{jobprogress.Default.Snapshot(), ag.ApplyProgress()})
+	})
+
 	mux.HandleFunc("/api/v1/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, buildStatus())
 	})

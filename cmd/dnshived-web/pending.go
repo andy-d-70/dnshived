@@ -575,6 +575,41 @@ type pendingPageData struct {
 	NewFindings []string
 }
 
+// Preview says, one line per kind, what committing everything does.
+func (d pendingPageData) Preview() string {
+	var added, removed, changed, disabled int
+	for _, s := range d.ScopeDiffs {
+		switch s.Kind {
+		case "added":
+			added++
+		case "removed":
+			removed++
+		default:
+			changed++
+		}
+		if s.ScopeDisabled {
+			disabled++
+		}
+	}
+	var lines []string
+	add := func(n int, what string) {
+		if n > 0 {
+			lines = append(lines, fmt.Sprintf("%d %s", n, what))
+		}
+	}
+	add(added, "scope(s) added")
+	add(removed, "scope(s) removed: DHCP and DNS stop there")
+	add(changed, "scope(s) changed")
+	add(disabled, "of them disabled: DHCP and DNS stop there, probing off")
+	add(len(d.ClusterDiffs), "cluster-wide setting(s) changed")
+	if d.NodeOp != nil {
+		lines = append(lines, "one node action")
+	}
+	add(len(d.RestartWarningFields), "change(s) restart the daemon, one node at a time")
+	add(len(d.NewFindings), "entry(ies) will be left unused and listed under findings")
+	return strings.Join(lines, "\n")
+}
+
 // Count is the number of staged items: the node action, each cluster-wide
 // setting line and each changed scope.
 func (d pendingPageData) Count() int {
@@ -645,7 +680,7 @@ function submitNodeOpCommit(form, title, steps){
 <form method="post" action="/pending/discard" onsubmit="return confirm('This will discard EVERY pending change on every node. Continue?')" style="display:inline">
 <button type="submit" class="btn-danger">Discard all</button>
 </form>
-<form method="post" action="/pending/commit" onsubmit="return confirm('This will push every pending change to every configured node and restart the daemon where needed. Continue?')" style="display:inline">
+<form method="post" action="/pending/commit" data-preview="{{.Preview}}" style="display:inline">
 <button type="submit" class="btn-success">Commit all {{.Count}} change(s)</button>
 </form>
 {{end}}
@@ -1025,9 +1060,15 @@ func journalOn(state json.RawMessage) bool { return len(state) > 0 && string(sta
 // since it was staged) stops the commit and is shown on the Pending page.
 func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfg *WebConfig, user webauth.User, mine bool, afterOK func()) {
 	body, _ := json.Marshal(map[string]any{"author": user.Name, "mine": mine})
-	out := commitOnCores(nodesIncludingSelf(cfg), func(n NodeConfig) (int, []byte, error) {
-		return postNodeJSONWith(bigDocHTTPClient, n, "/api/v1/pending/commit", body)
+	nodes := nodesIncludingSelf(cfg)
+	done := webJobs.begin("applying", len(nodes))
+	out := commitOnCores(nodes, func(n NodeConfig) (int, []byte, error) {
+		start := time.Now()
+		status, resp, err := postNodeJSONWith(bigDocHTTPClient, n, "/api/v1/pending/commit", body)
+		webJobs.answer(n.Name, time.Since(start), status, err)
+		return status, resp, err
 	})
+	done(out.Problem)
 	for _, n := range out.Done {
 		pushAudit(n, user.Name, "pending.commit", "committed staged changes through the configuration journal")
 	}

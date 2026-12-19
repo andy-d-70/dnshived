@@ -16,6 +16,7 @@ import (
 	"dnshived/internal/cfgjournal"
 	"dnshived/internal/config"
 	"dnshived/internal/datastore"
+	"dnshived/internal/jobprogress"
 	"dnshived/internal/loglevel"
 )
 
@@ -498,11 +499,14 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 			return
 		}
 		pick := func(_ string, s cfgjournal.Staged) bool { return !req.Mine || s.Author == req.Author }
+		defer jobprogress.Default.Begin("applying")()
+		jobprogress.Default.Stepf(false, "commit received")
 		cfgWriteMu.Lock()
 		defer cfgWriteMu.Unlock()
 		pd, err := j.pendingLocked()
 		if err == nil {
 			if entries := pd.Commit(cfgJournalDoc, pick); len(entries) > 0 {
+				jobprogress.Default.Stepf(false, "checking %d change(s)", len(entries))
 				var cand any
 				live, lerr := datastore.Load(j.path)
 				if lerr == nil {
@@ -535,16 +539,20 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 			}
 		}
 		if err != nil {
+			jobprogress.Default.Stepf(true, "commit refused: %v", err)
 			writeJSON(w, proposeStatus(err), proposeError(err))
 			return
 		}
+		jobprogress.Default.Stepf(false, "saved, applying the configuration")
 		if err := j.commitOwnLocked(dataDir(), req); err != nil {
 			writeJSON(w, http.StatusInternalServerError, proposeAnswer{Error: "save this core's own fields: " + err.Error()})
 			return
 		}
 		if _, err := j.refreshLocked(); err != nil {
 			loglevel.Warnf("[CFGJOURNAL:ERROR] reload after commit: %v", err)
+			jobprogress.Default.Stepf(true, "reload after commit: %v", err)
 		}
+		jobprogress.Default.Stepf(false, "configuration applied")
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}
 }
@@ -583,6 +591,7 @@ func (j *cfgJournalRuntime) commitOwnLocked(dataDir string, req commitRequest) e
 
 // validateStaged refuses a staging whose resulting candidate would not be a valid configuration, as staging always did.
 func (j *cfgJournalRuntime) validateStaged(lt any, pd cfgjournal.Pending, changes []cfgjournal.Entry, own *config.Cluster) error {
+	jobprogress.Default.Stepf(false, "checking the whole configuration")
 	mat, err := pd.Materialize(lt)
 	if err != nil {
 		return err

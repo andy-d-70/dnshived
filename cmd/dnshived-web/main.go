@@ -320,6 +320,7 @@ func main() {
 	mux.HandleFunc("POST /groups/{id}/delete", requirePermission(store, webauth.PermEditScopes, handleScopeGroupDelete(ref, templates)))
 	// /pending: candidate review and commit (pending.go).
 	mux.HandleFunc("/pending", requirePermission(store, webauth.PermViewStatus, handlePending(ref)))
+	mux.HandleFunc("GET /api/job", requirePermissionQuiet(store, webauth.PermViewStatus, handleJob(ref)))
 	mux.HandleFunc("GET /api/pending-summary", requirePermissionQuiet(store, webauth.PermViewStatus, handlePendingSummary()))
 	mux.HandleFunc("GET /api/footer", requirePermissionQuiet(store, webauth.PermViewStatus, handleFooter(ref)))
 	mux.HandleFunc("GET /whatsnew", requirePermission(store, webauth.PermViewStatus, handleWhatsNew(ref)))

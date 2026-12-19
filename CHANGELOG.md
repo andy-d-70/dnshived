@@ -12,6 +12,7 @@
 - Release binaries no longer contain the build machine's source paths.
 
 **Added**
+- Staging and committing large changes now show what is happening: a popup with a line per step and core, progress in the Pending changes button on every page, and a summary of what a commit will do before it starts. Warnings that only come from the work in progress are held back until it has finished; serious ones are shown at once.
 - With the configuration in the database, the daemon keeps it in memory instead of reading the files again and again, so changes on large clusters are applied faster. It is compared with the database at start and every 10 minutes.
 - With the configuration in the database, pending changes, templates and platform roles are kept there as entries too and read from there. Their files are still written, and are used whenever the database is behind or does not agree.
 - **Findings** page: every entry the cluster's own DHCP and DNS servers cannot use as written, with its reason and effect, and the choices to correct it, leave it out (a copy of a reservation is kept) or keep a reservation for later on the shelf. Overview and Scopes show a notice while there are findings, and Pending changes names what a staged change would newly leave unused.

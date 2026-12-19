@@ -352,6 +352,7 @@ type Agent struct {
 	mu          sync.Mutex
 	constructMu sync.Mutex
 	ramp        startRamp
+	applyWatch  applyWatch
 	// mgmtRestartPending: the last mgmt-VIP config change wasn't applied
 	// (reload failed), so the next render applies it again even if the file is
 	// unchanged.

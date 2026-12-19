@@ -748,6 +748,9 @@ func pushConfigDirectFanout(w http.ResponseWriter, cfg *WebConfig, payload confi
 	}
 	progress := make(chan pushProgress)
 
+	jobDone := webJobs.begin("applying", len(nodes))
+	defer jobDone("")
+
 	// Pushed to every node concurrently — bounds total latency to the single
 	// slowest node instead of their sum.
 	results := make([]nodeSaveResult, len(nodes))
@@ -767,7 +770,9 @@ func pushConfigDirectFanout(w http.ResponseWriter, cfg *WebConfig, payload confi
 				return
 			}
 
+			start := time.Now()
 			status, respBody, err := pushConfig(n, body)
+			webJobs.answer(n.Name, time.Since(start), status, err)
 			res.RawStatus = status
 			if err != nil {
 				res.Unreachable = true

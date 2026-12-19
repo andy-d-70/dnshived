@@ -1347,6 +1347,7 @@ setting once every node is reachable.</strong></p>
 
 <section class="card card-attn" data-w="attn">
 <h2>Needs attention{{with .AttnCount}} <span class="dim">({{.}})</span>{{end}}</h2>
+{{with .Held}}<details><summary class="warn">{{len .}} warning(s) held back while changes are applied</summary><ul class="card-list">{{range .}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
 {{if or .ProbeIssues .DaemonIssues .Coherence .Unreachable}}
 <ul class="card-list">
 {{if .Unreachable}}<li class="crit">{{.Unreachable}} node(s) unreachable{{if .UnreachableNames}}: {{.UnreachableNames}}{{end}}</li>{{end}}
@@ -1607,6 +1608,7 @@ type overviewData struct {
 	ProbeSummaryClass  string
 	ProbeIssues        []probeIssue
 	Coherence          []string
+	Held               []string
 	RecentEvents       []logRow
 
 	ServingPct     int
@@ -1960,6 +1962,8 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 		if r.URL.Query().Get("settle") != "off" {
 			coherence, probeIssues = settleState.settleFilter(time.Now(), coherence, probeIssues)
 		}
+		coherence = webJobs.holdWarnings(time.Now(), coherence)
+		heldWarnings := webJobs.view(time.Now()).Held
 		probeSummary, probeSummaryClass := probeSummaryWithCoverage(probeIssues, probePending, probeCov)
 
 		var stableSinceText, stableForText string
@@ -2031,6 +2035,7 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 			ProbeSummaryClass:    probeSummaryClass,
 			ProbeIssues:          probeIssues,
 			Coherence:            coherence,
+			Held:                 heldWarnings,
 			RecentEvents:         recentEventRows(cfg, nodesIncludingSelf(cfg), rows, 20),
 			ServingNodes:         buildServingNodes(rows, disabledScopes),
 			DisabledCount:        len(disabledScopes),

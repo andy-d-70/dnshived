@@ -137,6 +137,9 @@ func startPendingSummaryTicker(ref *configRef) {
 				continue
 			}
 			last = time.Now()
+			if uiActive() {
+				go webJobs.observe(nodesIncludingSelf(ref.Load()))
+			}
 			refreshPendingHasChanges(ref)
 		}
 	}()
@@ -161,6 +164,12 @@ func handlePendingSummary() http.HandlerFunc {
 		w.Header().Set("Content-Type", "application/json")
 		user, _ := userFromContext(r)
 		name, _ := json.Marshal(user.Name)
-		fmt.Fprintf(w, `{"hasChanges":%t,"user":%s}`, pendingHasChanges.Load(), name)
+		v := webJobs.view(time.Now())
+		v.Lines, v.Cores, v.Held = nil, nil, nil
+		if !v.Active {
+			v.Label = ""
+		}
+		job, _ := json.Marshal(v)
+		fmt.Fprintf(w, `{"hasChanges":%t,"user":%s,"job":%s}`, pendingHasChanges.Load(), name, job)
 	}
 }

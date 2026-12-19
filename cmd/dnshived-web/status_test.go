@@ -1199,7 +1199,7 @@ func TestStatusTmpl_NoPathRowsOmitsPopupAndDetailsLink(t *testing.T) {
 	if strings.Contains(out, `<dialog id="paths-modal">`) {
 		t.Error("expected no popup when there are no path rows")
 	}
-	if strings.Contains(out, "showModal()") {
+	if strings.Contains(out, "'paths-modal').showModal()") {
 		t.Error("expected no details link when there are no path rows")
 	}
 	if !strings.Contains(out, "no data yet") {

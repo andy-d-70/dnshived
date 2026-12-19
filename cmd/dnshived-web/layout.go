@@ -241,6 +241,7 @@ pop.style.left=left+'px';pop.style.top=(r.bottom+window.scrollY+6)+'px';});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')close();});
 document.addEventListener('mouseover',function(e){var ico=e.target.closest&&e.target.closest('.info-ico[data-tip]');if(ico&&!ico.title&&!(pop&&pop._for===ico))ico.title=ico.getAttribute('data-tip');});
 })();</script>
+` + jobScriptHTML + `
 <div class="nav-outer">
 <nav id="mainnav" aria-label="{{t "nav.label"}}">
 <a href="/" class="nav-item brand" title="{{t "nav.overview.title"}}" data-match="/,/status"><span class="nav-name">` + navBrandMarkSVG + ` dnshived</span></a>
@@ -267,6 +268,7 @@ document.addEventListener('click',function(e){var m=document.getElementById('use
 function pollPendingMarker(){
   if(document.hidden) return;
   fetch('/api/pending-summary').then(function(r){return r.json();}).then(function(d){
+    if(window.dnshivedJobChip)window.dnshivedJobChip(d.job);
     var m=document.getElementById('pending-marker');
     var u=document.getElementById('user-name');if(u&&d.user){u.textContent=d.user;u.title=d.user}
     if(d.hasChanges){

@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"dnshived/internal/config"
 	"dnshived/internal/webauth"
@@ -286,7 +287,20 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 	nodes := nodesIncludingSelf(cfg)
 	payload.Author = user.Name
 
-	results := stageEverywhere(nodes, payload, pushCandidate)
+	done := webJobs.begin("staging", len(nodes))
+	results := stageEverywhere(nodes, payload, func(n NodeConfig, body []byte) (int, []byte, error) {
+		start := time.Now()
+		status, resp, err := pushCandidate(n, body)
+		webJobs.answer(n.Name, time.Since(start), status, err)
+		return status, resp, err
+	})
+	problem := ""
+	for _, res := range results {
+		if res.Unreachable || !res.CheckOK {
+			problem = "not staged on every core, see the result page"
+		}
+	}
+	done(problem)
 	for _, res := range results {
 		if res.Unreachable || res.NotSent || res.RawBody != "" {
 			continue

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"time"
 
 	"dnshived/internal/config"
 )
@@ -76,6 +77,7 @@ func (a *Agent) HotReloadScopes(newScopes map[string]config.ScopeConfig) []strin
 
 	// Before the new scopes are visible, so no reconcile pass starts them all at once.
 	a.ramp.add(newlyEnabled(old, newScopes))
+	a.applyWatch.note(old, newScopes, time.Now())
 	a.publishScopes(newScopes)
 
 	if err := saveKnownScopes(a.dataDir, newScopes); err != nil {

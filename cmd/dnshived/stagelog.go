@@ -4,6 +4,7 @@
 package main
 
 import (
+	"dnshived/internal/jobprogress"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -29,10 +30,13 @@ type stageLog struct {
 	status  int
 	reason  any
 	start   time.Time
+	end     func()
 }
 
 func newStageLog(via string) *stageLog {
-	return &stageLog{via: via, status: http.StatusOK, start: time.Now()}
+	end := jobprogress.Default.Begin("staging")
+	jobprogress.Default.Stepf(false, "request received")
+	return &stageLog{via: via, status: http.StatusOK, start: time.Now(), end: end}
 }
 
 func (l *stageLog) refuse(status int, reason any) {
@@ -53,6 +57,15 @@ func (l *stageLog) write() {
 		}
 	}
 	took := time.Since(l.start).Round(time.Millisecond)
+	defer l.end()
+	switch {
+	case l.status != http.StatusOK:
+		jobprogress.Default.Stepf(true, "refused after %s: %v", took, l.reason)
+	case l.items > 0:
+		jobprogress.Default.Stepf(false, "%d change(s) saved to Pending (%s)", l.items, took)
+	default:
+		jobprogress.Default.Stepf(false, "done (%s)", took)
+	}
 	if l.status != http.StatusOK {
 		reason, err := json.Marshal(l.reason)
 		if err != nil {
