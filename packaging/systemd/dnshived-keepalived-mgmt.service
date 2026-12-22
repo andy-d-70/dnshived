@@ -9,6 +9,8 @@ Wants=network-online.target
 [Service]
 # The out-of-memory killer takes the daemon, which restarts, before this.
 OOMScoreAdjust=-900
+# The daemon reads the VRRP state every few seconds, which keepalived logs each time. Needs systemd 253.
+LogFilterPatterns=~Printing (parent|VRRP) data for process
 Type=simple
 ExecStart=/usr/sbin/keepalived -n --dont-respawn -f /var/lib/dnshived/keepalived-mgmt.conf --pid /run/dnshived/keepalived-mgmt.pid --vrrp_pid /run/dnshived/keepalived-mgmt-vrrp.pid
 ExecReload=/bin/kill -HUP $MAINPID

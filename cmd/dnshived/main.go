@@ -570,6 +570,7 @@ func main() {
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
 		prevDrift := make(map[string]agent.PlaneHealth)
+		var lastSeen map[string]agent.PlaneHealth
 		for range ticker.C {
 			if decommissioning.Load() {
 				continue
@@ -586,10 +587,13 @@ func main() {
 				observer.ObserveMgmtBeacon(role, ag.TopoHeardMgmtFrom(role))
 			}
 
-			curDrift := make(map[string]agent.PlaneHealth, len(found))
+			seen := make(map[string]agent.PlaneHealth, len(found))
 			for _, f := range found {
-				key := planeHealthKey(f)
-				curDrift[key] = f
+				seen[planeHealthKey(f)] = f
+			}
+			curDrift := confirmedDrift(seen, lastSeen)
+			lastSeen = seen
+			for key, f := range curDrift {
 				if _, already := prevDrift[key]; !already {
 					msg := formatPlaneHealthMsg(f)
 					loglevel.Warnf("[AGENT:DRIFT] %s — %s", msg, driftActionText(f))
@@ -928,6 +932,7 @@ func main() {
 			"config_hash":       configHash,
 			"config_hash_v2":    configHashV2,
 			"config_revision":   fresh.ConfigRevision,
+			"log_level":         fresh.LogLevel,
 			"membership_epoch":  fresh.MembershipEpoch,
 			"outage_rules":      outageStatus(),
 			"config_journal":    cfgJournalStatus(),

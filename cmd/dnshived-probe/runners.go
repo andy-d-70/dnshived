@@ -12,7 +12,11 @@ import (
 
 	"dnshived/internal/config"
 	"dnshived/internal/eventlog"
+	"dnshived/internal/loglevel"
 )
+
+// slowCycle is the age at which the web shows a result as stale.
+const slowCycle = 6 * time.Minute
 
 const (
 	maxRunnerParents = 32
@@ -239,7 +243,11 @@ func (r *probeRunners) loop(ctx context.Context, key runnerKey) {
 		r.runOne(key, p, name, hints)
 		cycleN++
 		if cycleN >= len(names) {
-			log.Printf("[PROBE:CYCLE] %s: %d scope(s) in %s", key.label(), cycleN, time.Since(cycleStart).Round(time.Millisecond))
+			report := loglevel.Debugf
+			if time.Since(cycleStart) > slowCycle {
+				report = loglevel.Warnf
+			}
+			report("[PROBE:CYCLE] %s: %d scope(s) in %s", key.label(), cycleN, time.Since(cycleStart).Round(time.Millisecond))
 			cycleN = 0
 		}
 	}

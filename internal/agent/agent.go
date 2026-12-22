@@ -787,6 +787,7 @@ func (a *Agent) relayCluster(relayScopes map[string]config.ScopeConfig) config.C
 	c := config.Cluster{
 		Scopes: a.resolveScopeParents(relayScopes), NodeID: a.nodeID,
 		OwnServers:         a.ownServers.Load(),
+		LogLevel:           loglevel.Setting(),
 		DefaultDHCPOptions: a.defaultDHCPOptions,
 		ScopeDefaults:      &config.ScopeDefaults{NodeIPSuffixes: a.nodeIPSuffixMap()},
 	}
@@ -1758,6 +1759,7 @@ func (a *Agent) applyDNSRelayConfig(scopes map[string]config.ScopeConfig) (resta
 		cluster.DNSRebindProtection, cluster.DNSRebindAllow = true, *allow
 	}
 	cluster = a.withAccess(cluster)
+	cluster.LogLevel = loglevel.Setting()
 	rendered, err := dnsrelayrender.RenderRelayConfig(cluster)
 	if err != nil {
 		return false, false, fmt.Errorf("render dnsrelay config: %w", err)
@@ -4400,7 +4402,7 @@ func (a *Agent) askInstance(scope string, c arbiterCandidate) (json.RawMessage, 
 
 	raw, expiresAt, accepted, dialFailed := a.postWitnessRequest(c.addr, "/api/v1/token/request", scope, body)
 	if dialFailed && c.fallback != "" {
-		loglevel.Warnf("[AGENT:TOKEN_DENY] request to %s failed for scope %s, trying fallback %s", c.addr, scope, c.fallback)
+		loglevel.Infof("[AGENT:TOKEN_FALLBACK] request to %s failed for scope %s, trying fallback %s", c.addr, scope, c.fallback)
 		raw, expiresAt, accepted, dialFailed = a.postWitnessRequest(c.fallback, "/api/v1/token/request", scope, body)
 	}
 	if dialFailed {

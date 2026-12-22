@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net"
 	"time"
+
+	"dnshived/internal/loglevel"
 )
 
 // Request matches the helper's expected input.
@@ -20,6 +22,8 @@ type Request struct {
 	VIP     string   `json:"vip"`
 	NodeIP  string   `json:"node_ip"`
 	Scopes  []string `json:"scopes,omitempty"` // add-scopes only
+	// Verbose asks the helper to log successful state reads too.
+	Verbose bool `json:"verbose,omitempty"`
 	// Unit/Lines (journal-tail only).
 	Unit  string `json:"unit,omitempty"`
 	Lines int    `json:"lines,omitempty"`
@@ -69,6 +73,7 @@ func (c *Client) roundTripWithin(req Request, timeout time.Duration) (Response, 
 	defer conn.Close()
 	conn.SetDeadline(time.Now().Add(timeout))
 
+	req.Verbose = loglevel.Current() == "debug"
 	if err := json.NewEncoder(conn).Encode(req); err != nil {
 		return Response{}, fmt.Errorf("helper send: %w", err)
 	}

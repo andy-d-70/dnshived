@@ -2,6 +2,12 @@
 
 ## 0.9.8.13 — in development
 
+### Quieter logs
+- The log level `auto` now writes one line per event while the cluster is healthy: when many scopes do the same thing, the first is logged and the rest are summed up in one line. When something fails, the lines held back for that scope are written first, then full detail for it for 5 minutes. In `auto`, refusals, logins, configuration commits and changes made by the helper are always written.
+- The log level now also applies to the DHCP relay, the DNS relay, the web interface and the probe host, not only to the core daemon.
+- Warnings carry the syslog warning severity, so a log host can filter on it.
+- Routine state reads of the helper are logged at `debug` only. keepalived's state dump lines are left out of the journal on systems with systemd 253 or newer.
+
 ### The shelf is kept in the database
 - Once every core runs this version and the configuration is in the database, the shelved reservations move by themselves into their own database rows. No action is needed.
 - Deleting from the shelf and putting reservations onto it now take effect at once. The removal from a scope still waits on Pending changes, so discarding it leaves the entry in both places and loses nothing.

@@ -66,6 +66,7 @@ type nodeStatus struct {
 	// ConfigStorage is the format the node keeps its configuration in (absent on an older daemon).
 	ConfigStorage string `json:"config_storage"`
 	NodeID        string `json:"node_id"`
+	LogLevel      string `json:"log_level"`
 	Hostname      string `json:"hostname"`
 	Role          string `json:"role"`
 	ClusterID     string `json:"cluster_id"`

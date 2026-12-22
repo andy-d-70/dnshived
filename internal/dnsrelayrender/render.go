@@ -37,6 +37,7 @@ type RelayConfig struct {
 	// LocalReverse and QueryLog are set while the relay forwards itself: dnsmasq did both until then.
 	LocalReverse []string `json:"local_reverse,omitempty"`
 	QueryLog     bool     `json:"query_log,omitempty"`
+	LogLevel     string   `json:"log_level,omitempty"`
 	// RebindProtection is only written while the relay forwards itself: the answers of dnsmasq include local records.
 	RebindProtection bool     `json:"rebind_protection,omitempty"`
 	RebindAllow      []string `json:"rebind_allow,omitempty"`
@@ -183,6 +184,10 @@ func WriteRelayConfig(path string, cluster config.Cluster) error {
 	}
 	if rendered.QueryLog {
 		existing["query_log"] = true
+	}
+	delete(existing, "log_level")
+	if rendered.LogLevel != "" {
+		existing["log_level"] = rendered.LogLevel
 	}
 	if rendered.Access != nil {
 		existing["access"] = rendered.Access

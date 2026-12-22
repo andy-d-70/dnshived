@@ -43,16 +43,17 @@ const keepalivedPIDFile = "/run/dnshived/keepalived.pid"
 // Request is a command from the daemon.
 type Request struct {
 	Command string   `json:"command"`
-	Scope   string   `json:"scope"`            // scope name (must be in allowlist) — empty for ensure-keepalived
-	Parent  string   `json:"parent"`           // parent interface (e.g. "ens19")
-	VLANID  int      `json:"vlan_id"`          // VLAN ID
-	VIP     string   `json:"vip"`              // VIP address (CIDR)
-	NodeIP  string   `json:"node_ip"`          // node IP address (CIDR)
-	Scopes  []string `json:"scopes,omitempty"` // add-scopes only — names to grow the allowlist with
-	Unit    string   `json:"unit,omitempty"`   // journal-tail only — must be in allowedJournalUnits
-	Lines   int      `json:"lines,omitempty"`  // journal-tail only — how many recent lines
-	Action  string   `json:"action,omitempty"` // manage-unit only
-	Iface   string   `json:"iface,omitempty"`  // link-up
+	Scope   string   `json:"scope"`             // scope name (must be in allowlist) — empty for ensure-keepalived
+	Parent  string   `json:"parent"`            // parent interface (e.g. "ens19")
+	VLANID  int      `json:"vlan_id"`           // VLAN ID
+	VIP     string   `json:"vip"`               // VIP address (CIDR)
+	NodeIP  string   `json:"node_ip"`           // node IP address (CIDR)
+	Scopes  []string `json:"scopes,omitempty"`  // add-scopes only — names to grow the allowlist with
+	Unit    string   `json:"unit,omitempty"`    // journal-tail only — must be in allowedJournalUnits
+	Lines   int      `json:"lines,omitempty"`   // journal-tail only — how many recent lines
+	Action  string   `json:"action,omitempty"`  // manage-unit only
+	Iface   string   `json:"iface,omitempty"`   // link-up
+	Verbose bool     `json:"verbose,omitempty"` // log successful state reads too
 	// Items: create-interfaces and delete-interfaces only; each is checked against the allowlist on its own.
 	Items []InterfaceItem `json:"items,omitempty"`
 }
@@ -463,7 +464,9 @@ func handleConn(conn net.Conn) {
 		return
 	}
 
-	log.Printf("[HELPER:OK] %s %s", req.Command, requestTarget(req))
+	if req.Verbose || !stateRead(req.Command) {
+		log.Printf("[HELPER:OK] %s %s", req.Command, requestTarget(req))
+	}
 	respond(conn, Response{
 		OK:           true,
 		Results:      results,
@@ -1362,4 +1365,13 @@ func run(name string, args ...string) error {
 		return fmt.Errorf("%s %v: %s (%w)", name, args, strings.TrimSpace(string(out)), err)
 	}
 	return nil
+}
+
+// stateRead reports the commands the daemon repeats every few seconds and that change nothing.
+func stateRead(command string) bool {
+	switch command {
+	case "get-vrrp-state", "vrrp-dump", "get-mgmt-vrrp-state":
+		return true
+	}
+	return false
 }

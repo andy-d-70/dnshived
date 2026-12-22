@@ -18,6 +18,7 @@ import (
 	"dnshived/internal/cliguard"
 	"dnshived/internal/instlock"
 	"dnshived/internal/labprofile"
+	"dnshived/internal/loglevel"
 	"dnshived/internal/memlimit"
 	"dnshived/internal/passpolicy"
 	"dnshived/internal/tlspin"
@@ -54,6 +55,7 @@ func main() {
 		if err := instlock.Hold("/run/dnshived/web.lock"); err != nil {
 			cliguard.Exit("dnshived-web", err)
 		}
+		loglevel.Capture(os.Stderr)
 	}
 
 	if *hashPassword != "" {
@@ -130,6 +132,7 @@ func main() {
 	nodesDocHandlers := nodesDoc.handlers(nodesSync.PushAll)
 	selfNameFn = repl.selfName
 	newCatchUp(ref).run(context.Background())
+	followLogLevel(context.Background(), ref)
 	runNodesReconcile(context.Background(), ref, *cfgPath)
 
 	labprofile.Start(func() string { return "/var/lib/dnshived" })

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"time"
 
 	"dnshived/internal/config"
@@ -91,7 +92,11 @@ func (a *Agent) HotReloadScopes(newScopes map[string]config.ScopeConfig) []strin
 		return report
 	}
 	for _, line := range report {
-		loglevel.Infof("[AGENT:HOT_RELOAD] %s", line)
+		if name, what, ok := strings.Cut(line, ": "); ok {
+			loglevel.Infof("[AGENT:HOT_RELOAD] scope %s: %s", name, what)
+		} else {
+			loglevel.Infof("[AGENT:HOT_RELOAD] %s", line)
+		}
 	}
 	return report
 }

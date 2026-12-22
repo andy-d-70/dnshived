@@ -43,6 +43,7 @@ type probeConfigResponse struct {
 	// every daemon start.
 	Incarnation        uint64        `json:"incarnation"`
 	ClusterHasUpstream bool          `json:"cluster_has_upstream"`
+	LogLevel           string        `json:"log_level"`
 	ClusterNodes       []ClusterNode `json:"cluster_nodes"`
 }
 

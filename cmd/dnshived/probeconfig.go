@@ -47,6 +47,7 @@ func probeConfigHandler(cfgPath func() string, self identity.Identity, nodes fun
 				"scopes":               scopes,
 				"incarnation":          self.Incarnation,
 				"default_dns_checks":   current.EffectiveDefaultDNSChecks(),
+				"log_level":            current.LogLevel,
 				"cluster_has_upstream": current.ScopeDefaults != nil && len(current.ScopeDefaults.Upstream) > 0,
 				"cluster_nodes":        nodes(current),
 			})

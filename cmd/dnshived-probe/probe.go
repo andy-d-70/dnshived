@@ -22,6 +22,7 @@ import (
 	"dnshived/internal/dhcpprobe"
 	"dnshived/internal/dnsprobe"
 	"dnshived/internal/eventlog"
+	"dnshived/internal/loglevel"
 )
 
 // DHCPOfferDetail is one real DHCPOFFER's server-id paired with the lease
@@ -608,6 +609,9 @@ func fetchAllScopes(cfg *ProbeConfig) (map[string]probeConfigResponse, []config.
 		}
 		byNodeID[r.resp.NodeID] = r.resp
 		rememberNodeReport(r.resp)
+		if err := loglevel.Set(r.resp.LogLevel); err != nil {
+			log.Printf("[PROBE:FETCH] %v", err)
+		}
 		if len(r.resp.DefaultDNSChecks) > 0 {
 			defaultChecks = r.resp.DefaultDNSChecks
 		}

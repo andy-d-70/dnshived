@@ -30,6 +30,7 @@ import (
 
 	"dnsrelay/access"
 	"dnsrelay/dnsanswer"
+	"dnsrelay/loglevel"
 	"dnsrelay/netsnap"
 )
 
@@ -59,6 +60,7 @@ type Config struct {
 	RateLimit         int      `json:"rate_limit"`
 	RateBurst         int      `json:"rate_burst"`
 	RateLimitScope    string   `json:"rate_limit_scope"` // "subnet" or "host"
+	LogLevel          string   `json:"log_level,omitempty"`
 	// InterfaceRateLimit/InterfaceRateBurst are a second, AGGREGATE ceiling
 	// per interface, checked before RateLimit/RateBurst's own per-source
 	// buckets.
@@ -1835,6 +1837,9 @@ func reloadConfig(configPath string) {
 		logger.Printf("[RELOAD] needs a restart, running value kept: %s", strings.Join(kept, ", "))
 	}
 	writeStatsFile()
+	if err := loglevel.Set(next.LogLevel); err != nil {
+		logger.Printf("[RELOAD] %v", err)
+	}
 	logger.Printf("[RELOAD] configuration applied")
 }
 
@@ -2694,10 +2699,11 @@ func main() {
 			log.Fatalf("open log: %v", err)
 		}
 		defer f.Close()
-		logger = log.New(f, "", log.LstdFlags)
+		logger = log.New(loglevel.Writer(f), "", log.LstdFlags)
 	} else {
-		logger = log.New(os.Stdout, "", log.LstdFlags)
+		logger = log.New(loglevel.Writer(os.Stdout), "", log.LstdFlags)
 	}
+	go loglevel.Summarize(context.Background())
 
 	// init rate shards
 	for i := range rateShards {
@@ -2771,9 +2777,9 @@ func main() {
 				hitRate = float64(hits) / float64(total) * 100
 			}
 			if conf().CacheMaxBytes > 0 {
-				logger.Printf("[CACHE] entries=%d/%d bytes=%d/%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, conf().CacheMaxBytes, hits, misses, hitRate)
+				logCacheStats("[CACHE] entries=%d/%d bytes=%d/%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, conf().CacheMaxBytes, hits, misses, hitRate)
 			} else {
-				logger.Printf("[CACHE] entries=%d/%d bytes=%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, hits, misses, hitRate)
+				logCacheStats("[CACHE] entries=%d/%d bytes=%d hits=%d misses=%d hit_rate=%.1f%%", entries, conf().CacheSize, bytesUsed, hits, misses, hitRate)
 			}
 			continue
 		case syscall.SIGUSR2:
@@ -2811,6 +2817,9 @@ func loadConfig(path string) error {
 		return err
 	}
 	cfgPtr.Store(c)
+	if err := loglevel.Set(c.LogLevel); err != nil {
+		log.Printf("[RELOAD] %v", err) // the relay's own logger does not exist yet at start
+	}
 	return nil
 }
 
@@ -2962,5 +2971,11 @@ func tableLoop(ctx context.Context) {
 		heldAbove.Store(namesAbove(spec))
 		localTable.Store(t)
 		logger.Printf("[INFO] table loaded: %d names, %d records, serial %d", t.Names(), t.Records(), spec.Serial)
+	}
+}
+
+func logCacheStats(format string, v ...any) {
+	if loglevel.Current() == "debug" {
+		logger.Printf(format, v...)
 	}
 }

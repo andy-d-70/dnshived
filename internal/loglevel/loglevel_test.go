@@ -17,7 +17,11 @@ func reset(t *testing.T) *bytes.Buffer {
 	escalated = map[string]time.Time{}
 	suppressed = map[string]int{}
 	lastValue = map[string]string{}
+	bursts = map[string]*burst{}
+	held = [heldMax]heldLine{}
+	captured = nil
 	mu.Unlock()
+	journal = false
 	now = time.Now
 	if err := Set("auto"); err != nil {
 		t.Fatal(err)
@@ -183,5 +187,56 @@ func TestOnChangeRepeatsLoggedInDebugMode(t *testing.T) {
 	WarnOnChange("witness:x", "a", "[AGENT:STANDALONE] a")
 	if n := strings.Count(buf.String(), "[AGENT:STANDALONE]"); n != 2 {
 		t.Fatalf("debug mode logged %d lines, want 2", n)
+	}
+}
+
+func TestAutoSumsUpScopesAndShowsHeldLinesOnWarning(t *testing.T) {
+	buf := reset(t)
+	t0 := time.Now()
+	now = func() time.Time { return t0 }
+	for _, s := range []string{"a-1", "a-2", "a-3"} {
+		Infof("[AGENT:START] scope %s", s)
+	}
+	Debugf("[AGENT:TOKEN_ACQ] witness confirmed for scope %s", "a-3")
+	if n := strings.Count(buf.String(), "\n"); n != 1 {
+		t.Fatalf("wrote %d lines, want the first only: %q", n, buf.String())
+	}
+	now = func() time.Time { return t0.Add(burstFor + time.Second) }
+	flushBursts()
+	if !strings.Contains(buf.String(), "[AGENT:START] 2 more like this: a-2, a-3") {
+		t.Fatalf("no summary of the burst: %q", buf.String())
+	}
+	buf.Reset()
+	Warnf("[AGENT:ERROR] scope %s: gate failed", "a-3")
+	out := buf.String()
+	if !strings.Contains(out, "[HELD ") || !strings.Contains(out, "scope a-3") || strings.Contains(out, "a-2") {
+		t.Fatalf("held lines of a-3 expected: %q", out)
+	}
+	buf.Reset()
+	Debugf("[AGENT:TOKEN_ACQ] witness confirmed for scope %s", "a-3")
+	Debugf("[AGENT:TOKEN_ACQ] witness confirmed for scope %s", "a-2")
+	if out := buf.String(); !strings.Contains(out, "a-3") || strings.Contains(out, "a-2") {
+		t.Fatalf("detail only for the failing scope expected: %q", out)
+	}
+}
+
+func TestCapturedLinesFollowTheLevel(t *testing.T) {
+	buf := reset(t)
+	w := Writer(buf)
+	if err := Set("warning"); err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range []string{
+		"2026/12/22 16:00:00 [RELAY] started\n",
+		"2026/12/22 16:00:00 [RELOAD] applied: 2 added, 0 failed []\n",
+		"2026/12/22 16:00:00 [RELAY] [WATCH] WARNING scope big-1: no answer\n",
+		"2026/12/22 16:00:00 [AUTH] admin logged in\n",
+	} {
+		if _, err := w.Write([]byte(l)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := buf.String(); strings.Contains(out, "started") || strings.Contains(out, "applied") || !strings.Contains(out, "WARNING") || !strings.Contains(out, "logged in") {
+		t.Fatalf("warning level wrote %q", out)
 	}
 }

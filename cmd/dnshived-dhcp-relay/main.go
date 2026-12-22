@@ -22,6 +22,7 @@ import (
 	"dnshived/internal/config"
 	"dnshived/internal/dhcprelay"
 	"dnshived/internal/instlock"
+	"dnshived/internal/loglevel"
 	"dnshived/internal/relayrender"
 )
 
@@ -72,6 +73,7 @@ func main() {
 		os.Exit(0)
 	}
 
+	loglevel.Capture(os.Stderr)
 	cfg, err := dhcprelay.LoadConfig(*configPath)
 	if err != nil {
 		log.Fatalf("[RELAY] load config: %v", err)
@@ -89,6 +91,7 @@ func main() {
 		log.Fatalf("[RELAY] start: %v", err)
 	}
 	log.Printf("[RELAY] started: %d client interface(s), server %s", len(cfg.ClientInterfaces), cfg.ServerAddr)
+	setLogLevel(cfg.LogLevel)
 
 	accessCtx, accessStop := context.WithCancel(context.Background())
 	defer accessStop()
@@ -143,8 +146,15 @@ func reloadConfig(r *dhcprelay.Relay, configPath string) {
 		log.Printf("[RELAY] reload: read config: %v (keeping current config, nothing changed)", err)
 		return
 	}
+	setLogLevel(cfg.LogLevel)
 	if err := r.Reconfigure(*cfg); err != nil {
 		log.Printf("[RELAY] reload: apply config: %v (keeping current config, nothing changed)", err)
+	}
+}
+
+func setLogLevel(level string) {
+	if err := loglevel.Set(level); err != nil {
+		log.Printf("[RELAY] %v", err)
 	}
 }
 
@@ -162,13 +172,19 @@ func renderConfigFromCluster(clusterPath, outPath string) error {
 func logStatusPeriodically(r *dhcprelay.Relay, interval time.Duration, stop <-chan struct{}) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var last dhcprelay.Metrics
 	for {
 		select {
 		case <-stop:
 			return
 		case <-ticker.C:
 			s := r.Snapshot()
-			log.Printf("[RELAY] requests: seen=%d forwarded=%d dropped=%d  replies: seen=%d forwarded=%d dropped=%d  pending=%d  client_limited=%d pending_full=%d",
+			report := loglevel.Debugf
+			if s.RepliesDropped > last.RepliesDropped || s.RequestsClientLimit > last.RequestsClientLimit || s.RequestsPendingFull > last.RequestsPendingFull {
+				report = loglevel.Infof
+			}
+			last = s
+			report("[RELAY] requests: seen=%d forwarded=%d dropped=%d  replies: seen=%d forwarded=%d dropped=%d  pending=%d  client_limited=%d pending_full=%d",
 				s.RequestsSeen, s.RequestsForwarded, s.RequestsDropped,
 				s.RepliesSeen, s.RepliesForwarded, s.RepliesDropped, s.Pending,
 				s.RequestsClientLimit, s.RequestsPendingFull)

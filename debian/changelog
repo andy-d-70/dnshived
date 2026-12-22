@@ -1,3 +1,9 @@
+dnshived (0.9.8.13~dev-45) unstable; urgency=medium
+
+  * Development build: quieter logs, the log level applies to every service.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Tue, 22 Dec 2026 17:00:00 +0100
+
 dnshived (0.9.8.13~dev-44) unstable; urgency=medium
 
   * Development build: progress popup for staging and commit.

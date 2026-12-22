@@ -22,6 +22,7 @@ var hotChanges = map[string]struct {
 	got  func(*Config) any
 	want any
 }{
+	"log_level":                 {`"info"`, func(c *Config) any { return c.LogLevel }, "info"},
 	"local_reverse":             {`["10.0.0.0/24"]`, func(c *Config) any { return c.LocalReverse }, []string{"10.0.0.0/24"}},
 	"query_log":                 {`true`, func(c *Config) any { return c.QueryLog }, true},
 	"rebind_protection":         {`true`, func(c *Config) any { return c.RebindProtection }, true},

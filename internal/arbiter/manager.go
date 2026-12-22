@@ -493,7 +493,7 @@ func (m *Manager) handleDrop(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Unlock()
 	if released > 0 {
-		loglevel.Infof("[ARBITER:DROP] %d grant(s) released by their holder", released)
+		loglevel.Debugf("[ARBITER:DROP] %d grant(s) released by their holder", released)
 		if m.onDrop != nil {
 			m.onDrop()
 		}

@@ -17,6 +17,9 @@ import (
 
 // Config is the relay's standalone configuration.
 type Config struct {
+	// LogLevel is the cluster's log_level; empty means auto.
+	LogLevel string `json:"log_level,omitempty"`
+
 	// ClientInterfaces lists every VLAN interface this relay listens on for
 	// client broadcast traffic (DHCPDISCOVER/REQUEST).
 	ClientInterfaces []ClientInterfaceConfig `json:"client_interfaces"`

@@ -16,6 +16,7 @@ import (
 	"dnshived/internal/cliguard"
 	"dnshived/internal/eventlog"
 	"dnshived/internal/instlock"
+	"dnshived/internal/loglevel"
 	"dnshived/internal/tlspin"
 )
 
@@ -48,6 +49,7 @@ func main() {
 	if err := instlock.Hold("/var/lib/dnshived-probe/probe.lock"); err != nil {
 		cliguard.Exit("dnshived-probe", err)
 	}
+	loglevel.Capture(os.Stderr)
 
 	if *once {
 		runManualProbe(*iface, *dhcpWait, *dnsName, *dnsType, *dnsTarget, *asJSON, *fullWait)

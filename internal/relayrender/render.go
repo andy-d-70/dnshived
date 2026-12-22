@@ -92,6 +92,7 @@ func RenderRelayConfigWith(cluster config.Cluster, serverAddr string, opts Optio
 	if opts.LeaseSync {
 		cfg.LeaseSocket = dhcprelay.DefaultLeaseSocket
 	}
+	cfg.LogLevel = cluster.LogLevel
 	if cluster.Access != nil && cluster.AccessListActive {
 		cfg.Access = cluster.Access
 		cfg.AccessAlways = cluster.AccessAlways()

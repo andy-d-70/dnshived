@@ -47,7 +47,7 @@ moved to <a href="/probes">probes &rarr;</a>.</p>
 {{end}}</textarea>{{if .ReachLine}}<div class="dim reach-line">{{.ReachLine}} <span class="info-ico" title="{{.ReachTip}}">ⓘ</span></div>{{end}}</td></tr>
 <tr><td>tls_cert</td><td><input name="tls_cert" value="{{.Cluster.TLSCert}}" size="60"></td></tr>
 <tr><td>tls_key</td><td><input type="text" name="tls_key" value="{{.Cluster.TLSKey}}" size="60"> (a filesystem path, not the key material itself — not sensitive)</td></tr>
-<tr><td>log_level <span class="info-ico" title="auto (default): info, plus debug detail for a subsystem for 5 minutes after it warns, and a summary of suppressed routine messages every 10 minutes. info: state changes (scope gained or lost, VRRP, DHCP gate, failover, config commits, nodes joining or leaving). warning: errors, failures, denials and refusals only. debug: every routine success (witness renewals, peer pings, probe results) — very verbose, for short troubleshooting.">ⓘ</span></td><td>
+<tr><td>log_level <span class="info-ico" title="Applies to every service. auto (default): one line per event while all is well (the same message for many scopes is summed up); on a warning the held-back lines of that scope, then its full detail for 5 minutes. info: state changes (scope gained or lost, VRRP, DHCP gate, failover, config commits, nodes joining or leaving). warning: errors, failures, denials and refusals only. debug: every routine success (witness renewals, peer pings, probe results) — very verbose, for short troubleshooting.">ⓘ</span></td><td>
   <select name="log_level">
     <option value="" {{if eq .Cluster.LogLevel ""}}selected{{end}}>auto</option>
     <option value="debug" {{if eq .Cluster.LogLevel "debug"}}selected{{end}}>debug</option>
