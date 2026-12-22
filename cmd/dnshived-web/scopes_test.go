@@ -1894,3 +1894,35 @@ func TestNodeDotClass(t *testing.T) {
 		t.Error("only core names get a node colour")
 	}
 }
+
+func TestPromoteLeaseFormHandler_RefusesATakenName(t *testing.T) {
+	staged := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/v1/candidate" && r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"exists":false}`))
+		case r.URL.Path == "/api/v1/config":
+			_ = json.NewEncoder(w).Encode(config.Cluster{Scopes: map[string]config.ScopeConfig{"rw-100": {
+				Reservations: []config.Reservation{{MAC: "02:00:00:00:00:01", IP: "172.16.100.10", Hostname: "myhost"}}}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/candidate":
+			staged = true
+		default:
+			_, _ = w.Write([]byte("<html></html>"))
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &WebConfig{Nodes: []NodeConfig{{Name: "core-1", Addr: strings.TrimPrefix(srv.URL, "http://"), AdminToken: "tok"}}}
+	form := url.Values{"mac": {"02:00:00:00:00:02"}, "ip": {"172.16.100.150"}, "hostname": {"MyHost"}}
+	req := httptest.NewRequest(http.MethodPost, "/scopes/rw-100/reservations", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.SetPathValue("name", "rw-100")
+	req = withAuthedUser(req, webauth.User{Name: "admin", Role: "admin"})
+	rec := httptest.NewRecorder()
+
+	promoteLeaseFormHandler(newConfigRef(cfg))(rec, req)
+
+	if rec.Code != http.StatusConflict || staged {
+		t.Fatalf("code=%d staged=%v body=%s", rec.Code, staged, rec.Body)
+	}
+}

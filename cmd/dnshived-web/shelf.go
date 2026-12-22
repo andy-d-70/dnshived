@@ -264,18 +264,19 @@ var shelfPageTmpl = template.Must(newTemplate("shelf").Parse(`<!doctype html>
 </div></details>
 </div>
 <div class="table-wrap"><table class="list-table client-list" border="1" cellpadding="4" cellspacing="0">
-<colgroup><col class="sel-col"><col style="width:13%"><col style="width:15%"><col style="width:18%"><col style="width:17%"><col style="width:18%"><col></colgroup>
-<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="vendor">Vendor</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th></tr></thead>
+<colgroup><col class="sel-col"><col style="width:13%"><col style="width:15%"><col style="width:18%"><col style="width:17%"><col style="width:18%"><col><col style="width:3.5rem"></colgroup>
+<thead><tr><th class="sel-cell"><input type="checkbox" class="pagesel" data-sel="shelf" aria-label="Select the shown entries"></th><th data-col="ip">IP</th><th data-col="mac">MAC</th><th data-col="vendor">Vendor</th><th data-col="name">Hostname</th><th data-col="names">Extra names</th><th data-col="descr">Description</th><th></th></tr></thead>
 <tbody data-list="shelf" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="shelf">
 {{range .Entries}}<tr data-ip="{{.Res.IP}}" data-mac="{{.Res.MAC}}" data-vendor="{{.Vendor}}" data-name="{{.Res.Hostname}}" data-names="{{.Names}}" data-descr="{{.Res.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="shelf" value="{{.Key}}" aria-label="Select {{.Res.MAC}}"></td>
-<td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Vendor}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Symbol}}{{.Vendor}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td></tr>
+<td class="mono">{{.Res.IP}}</td><td class="mono">{{.Res.MAC}}</td><td title="{{.Vendor}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{.Symbol}}{{.Vendor}}</td><td title="{{.Res.Hostname}}">{{or .Res.Hostname "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td title="{{.Res.Description}}" style="max-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{or .Res.Description "—"}}</td>
+<td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.Res.MAC}}">&#9776;</summary><div class="row-menu-list" role="menu"><button type="button" role="menuitem" data-devnames data-mac="{{.Res.MAC}}" data-ip="{{.Res.IP}}" data-names="{{.Names}}" data-back="shelf">DNS names…</button></div></details></td></tr>
 {{end}}</tbody></table></div>
 <script type="application/json" id="all-shelf">[]</script>
 {{else}}<p class="dim">The shelf is empty. Import reservations, or select some in a scope and choose Shelve.</p>
 <p><a class="lbtn primary" href="/reservations/import?shelf=1">Import…</a> <a class="lbtn" href="/shelf/kept">Removed entries…</a></p>{{end}}
 </section>
-` + selectionHTML + clientListHTML + rowMenuScriptHTML))
+` + devNamesDialogHTML + selectionHTML + clientListHTML + rowMenuScriptHTML))
 
 type shelfCopyPage struct {
 	Keys  []string

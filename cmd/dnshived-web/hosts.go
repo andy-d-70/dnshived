@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"log"
 	"math"
 	"net/http"
 	"net/netip"
@@ -38,10 +39,14 @@ type hostRow struct {
 	Reserved  bool
 	Unknown   bool
 	Seen      bool
-	TTL       string
-	Renewed   string
-	addr      netip.Addr
-	ttlSec    int64
+	// Client is the name the client sends; Given the names set for it here; ShelfNames what the names dialog edits.
+	Client     string
+	Given      string
+	ShelfNames string
+	TTL        string
+	Renewed    string
+	addr       netip.Addr
+	ttlSec     int64
 }
 
 // NoLeaseWhy explains an empty Time left and Last renewed: the host has no lease to read them from.
@@ -176,7 +181,7 @@ func buildHostRows(scope string, sc config.ScopeConfig, leases []dnsmasqLease, n
 		if name == "" {
 			name = res.Hostname
 		}
-		row := hostRow{Scope: scope, MAC: mac, IP: l.IP, Name: name, ClientID: res.ClientID, Names: strings.Join(res.Names, ", "), Descr: res.Description, ResName: res.Hostname, Reserved: isRes, Seen: true,
+		row := hostRow{Scope: scope, MAC: mac, IP: l.IP, Name: name, Client: l.Hostname, ClientID: res.ClientID, Names: strings.Join(res.Names, ", "), Descr: res.Description, ResName: res.Hostname, Reserved: isRes, Seen: true,
 			TTL: hostTTL(now, l.Expiry, l.NeverExpires), Renewed: hostRenewed(now, l.Expiry, l.NeverExpires, dur), Private: privateMAC(mac), ttlSec: hostTTLSeconds(now, l.Expiry, l.NeverExpires)}
 		row.Icon, row.IconTitle = hostIcon(name)
 		row.Icon, row.IconTitle = ouiFallback(row.Icon, row.IconTitle, mac)
@@ -483,6 +488,15 @@ func handleHosts(ref *configRef) http.HandlerFunc {
 		}
 		scopes := buildScopeRows(rows, cfgScopes, tokens, roleByNodeID(rows), iotScopeSet(rows), map[string]bool{})
 		all := fetchHostRows(scopes, cluster, nodes, probeOctet, time.Now())
+		view, _, err := shelfView(nodes, cluster)
+		if err != nil {
+			log.Printf("[HOSTS] the shelf's names are not shown: %v", err)
+			view = cluster
+		}
+		names := deviceNamesOf(view)
+		for i := range all {
+			all[i].Given, all[i].ShelfNames = names.Given[strings.ToLower(all[i].MAC)], names.Shelf[strings.ToLower(all[i].MAC)]
+		}
 		sortHostRows(all)
 		scopeNames := hostScopeNames(all)
 		scopeSel := strings.TrimSpace(r.URL.Query().Get("scope"))
@@ -541,54 +555,8 @@ func handleHosts(ref *configRef) http.HandlerFunc {
 	}
 }
 
-var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
-<title>dnshived-web — hosts</title>
-` + styleHTML + `
-` + navHTML + `
-<div class="pagehead"><h1>DHCP</h1></div>
-{{.Tabs}}
-<div class="listbar">
-<form method="get" action="/hosts">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Name, MAC, address, scope…" aria-label="Search hosts"><select name="scope" class="js-combo" aria-label="Scope" onchange="this.form.submit()"><option value="">All scopes</option>{{$sc := .Scope}}{{range .Scopes}}<option value="{{.}}"{{if eq . $sc}} selected{{end}}>{{.}}</option>{{end}}</select></form>
-{{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
-<span class="grow"></span>
-<a class="lbtn" href="/simulator" title="Work out what a client would get in a scope, without sending anything">Client simulator</a>
-<button type="button" class="btn quiet sm" id="check-all" title="Ask the serving nodes which of the hosts on this page answer ARP right now">Check shown</button>
-</div>
-` + pagerBarDefineHTML + `
-{{template "pagerbar" .PagerTop}}
-<div class="table-wrap">
-<table class="list-table" border="1" cellpadding="4" cellspacing="0" style="min-width:56rem">
-<colgroup><col style="width:12%"><col style="width:21%"><col style="width:12%"><col style="width:15%"><col style="width:9%"><col style="width:12%"><col style="width:5%"><col style="width:9%"><col style="width:5%"></colgroup>
-<tr>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th>Last renewed</th><th>Type</th><th>Kind</th><th></th></tr>
-{{range .Rows}}
-<tr data-scope="{{.Scope}}" data-ip="{{.IP}}">
-  <td style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><a href="/scopes/{{.Scope}}">{{.Scope}}</a></td>
-  <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Name}}{{if .Names}} ({{.Names}}){{end}}">{{if .Name}}{{.Name}}{{else}}—{{end}}{{if .Names}} <span class="dim">+</span>{{end}}</td>
-  <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.IP}}<span data-alive style="display:inline-block;width:1.2em;text-align:center"></span></td>
-  <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.MAC}}{{if .Private}} <span class="dim" title="A private (randomized) MAC address: the device may use a different one on another network, so a reservation or block by this MAC can stop matching.">P</span>{{end}}</td>
-  <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.TTL}}</td>
-  <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.Renewed}}</td>
-  <td style="text-align:center" title="{{.IconTitle}}">{{.Icon}}</td>
-  <td>{{if .Unknown}}static?{{else if .Reserved}}reserved{{else}}dynamic{{end}}{{if and .Reserved (not .Seen)}}<span class="dim" title="reserved, not seen on the network right now"> ·</span>{{end}}</td>
-  <td style="width:3rem;text-align:center">{{if or .Seen .Reserved}}<details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.MAC}}">&#9776;</summary>
-  <div class="row-menu-list" role="menu">
-  {{if .Unknown}}<button type="button" role="menuitem" data-res data-mode="reserve" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="" title="Reserve this address for this MAC; staged as a pending change">Reserve…</button>{{end}}
-  <button type="button" role="menuitem" data-check title="Ask the serving node whether this address answers ARP right now">Check now</button>
-  {{if and (not .Reserved) (not .Unknown)}}<button type="button" role="menuitem" data-res data-mode="static" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.Name}}" title="Open the reservation editor with this lease: address, name, client ID and extra names">Make static…</button>
-  <form method="post" action="/scopes/{{.Scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to request an address again.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem">Release</button></form>{{end}}
-  {{if .Reserved}}<button type="button" role="menuitem" data-res data-mode="edit" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.ResName}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-descr="{{.Descr}}" title="Edit this reservation: address, name, client ID and extra names; staged as a pending change">Edit…</button>{{end}}
-  {{if .Reserved}}<form method="post" action="/scopes/{{.Scope}}/reservations/delete" onsubmit="return confirm('Remove the reservation of {{.MAC}} ({{.IP}})? The host then gets an address from the pool like any other client.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="back" value="hosts"><button type="submit" role="menuitem" class="danger" title="Delete this reservation; staged as a pending change">Remove reservation…</button></form>{{end}}
-  <a role="menuitem" href="/simulator?c1={{.MAC}}&amp;s1={{.Scope}}" title="What this client would get in its scope">Simulate…</a>
-  <form method="get" action="/config/access/blocked"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="addr" value="{{.IP}}"><button type="submit" role="menuitem" title="Open the blocked clients page with this client filled in; nothing is blocked until you stage and commit it">Block…</button></form>
-  </div></details>{{end}}</td>
-</tr>
-{{end}}
-</table>
-</div>
-{{template "pagerbar" .PagerBottom}}
-{{if eq .Total 0}}<p class="dim">{{if .Q}}(no host matches the search){{else}}(no hosts yet){{end}}</p>{{end}}
-<p class="dim"><b>Dynamic</b>: a client with an active lease. <b>Reserved</b>: a fixed address from the scope's configuration, listed even when the client is not on the network. <b>Static?</b>: answers on the network with neither lease nor reservation. <b>Time left</b> and <b>Last renewed</b> come from the lease, so they are empty (&mdash;) for hosts without one.</p>
-<style>
+// resDialogHTML edits a reservation; a [data-res] button opens it.
+const resDialogHTML = nameFindHTML + `<style>
 dialog#res-dialog{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;padding:1rem 1.2rem;width:min(34rem,92vw)}
 dialog#res-dialog::backdrop{background:rgba(0,0,0,.45)}
 dialog#res-dialog h3{margin:0 0 .6rem}
@@ -601,9 +569,11 @@ dialog#res-dialog input[readonly]{opacity:.7}
 <label>Scope<input id="res-scope" readonly></label>
 <label>MAC address<input id="res-macshow" readonly><input type="hidden" name="mac" id="res-mac"></label>
 <label>IP address<input name="ip" id="res-ip" required maxlength="15" inputmode="decimal" pattern="[0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}[.][0-9]{1,3}" title="An IPv4 address inside the scope's network"></label>
-<label>Name (nickname, published as the host name)<input name="hostname" id="res-name" maxlength="63" pattern="[A-Za-z0-9._-]*" title="Letters, digits, dot, hyphen and underscore; empty for no name"></label>
+<label>Name (nickname, published as the host name)<input name="hostname" id="res-name" data-namefind autocomplete="off" maxlength="63" pattern="[A-Za-z0-9._-]*" title="Letters, digits, dot, hyphen and underscore; empty for no name"></label>
+<div class="namefind" data-namelist="hostname"></div>
 <label>DHCP client identifier (option 61, hex bytes like 01:aa:bb:cc:dd:ee:ff; empty = match by MAC only)<input name="client_id" id="res-cid" pattern="[0-9A-Fa-f:]*"></label>
-<label>Extra DNS names (comma separated, up to 8)<input name="names" id="res-names"></label>
+<label>Extra DNS names (comma separated, up to 8)<input name="names" id="res-names" data-namefind autocomplete="off"></label>
+<div class="namefind" data-namelist="names"></div>
 <label>Description (a note; no effect on DHCP or DNS)<input name="description" id="res-descr" maxlength="200"></label>
 <p class="dim" id="res-note"></p>
 <p class="form-actions"><button type="button" id="res-cancel" class="btn-cancel">Cancel</button><button type="submit" class="btn-primary">Stage reservation</button></p>
@@ -629,7 +599,57 @@ document.addEventListener('click',function(e){
 document.getElementById('res-cancel').addEventListener('click',function(){d.close()});
 })();
 </script>
-` + hostsCheckScript + rowMenuScriptHTML + comboboxScriptHTML))
+`
+
+var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
+<title>dnshived-web — hosts</title>
+` + styleHTML + `
+` + navHTML + `
+<div class="pagehead"><h1>DHCP</h1></div>
+{{.Tabs}}
+<div class="listbar">
+<form method="get" action="/hosts">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Name, MAC, address, scope…" aria-label="Search hosts"><select name="scope" class="js-combo" aria-label="Scope" onchange="this.form.submit()"><option value="">All scopes</option>{{$sc := .Scope}}{{range .Scopes}}<option value="{{.}}"{{if eq . $sc}} selected{{end}}>{{.}}</option>{{end}}</select></form>
+{{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
+<span class="grow"></span>
+<a class="lbtn" href="/simulator" title="Work out what a client would get in a scope, without sending anything">Client simulator</a>
+<button type="button" class="btn quiet sm" id="check-all" title="Ask the serving nodes which of the hosts on this page answer ARP right now">Check shown</button>
+</div>
+` + pagerBarDefineHTML + `
+{{template "pagerbar" .PagerTop}}
+<div class="table-wrap">
+<table class="list-table" border="1" cellpadding="4" cellspacing="0" style="min-width:56rem">
+<colgroup><col style="width:12%"><col style="width:21%"><col style="width:12%"><col style="width:15%"><col style="width:9%"><col style="width:12%"><col style="width:5%"><col style="width:9%"><col style="width:5%"></colgroup>
+<tr>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th>Last renewed</th><th>Type</th><th>Kind</th><th></th></tr>
+{{range .Rows}}
+<tr data-scope="{{.Scope}}" data-ip="{{.IP}}">
+  <td style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><a href="/scopes/{{.Scope}}">{{.Scope}}</a></td>
+  <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Client}}{{if .Given}} ({{.Given}}){{end}}">{{or .Client "—"}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}</td>
+  <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.IP}}<span data-alive style="display:inline-block;width:1.2em;text-align:center"></span></td>
+  <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.MAC}}{{if .Private}} <span class="dim" title="A private (randomized) MAC address: the device may use a different one on another network, so a reservation or block by this MAC can stop matching.">P</span>{{end}}</td>
+  <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.TTL}}</td>
+  <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.Renewed}}</td>
+  <td style="text-align:center" title="{{.IconTitle}}">{{.Icon}}</td>
+  <td>{{if .Unknown}}static?{{else if .Reserved}}reserved{{else}}dynamic{{end}}{{if and .Reserved (not .Seen)}}<span class="dim" title="reserved, not seen on the network right now"> ·</span>{{end}}</td>
+  <td style="width:3rem;text-align:center">{{if or .Seen .Reserved}}<details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.MAC}}">&#9776;</summary>
+  <div class="row-menu-list" role="menu">
+  {{if .Unknown}}<button type="button" role="menuitem" data-res data-mode="reserve" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="" title="Reserve this address for this MAC; staged as a pending change">Reserve…</button>{{end}}
+  <button type="button" role="menuitem" data-check title="Ask the serving node whether this address answers ARP right now">Check now</button>
+  {{if and (not .Reserved) (not .Unknown)}}<button type="button" role="menuitem" data-devnames data-mac="{{.MAC}}" data-ip="{{.IP}}" data-names="{{.ShelfNames}}" data-back="hosts" title="Give this client extra DNS names; it stays dynamic">DNS names…</button>
+  <button type="button" role="menuitem" data-res data-mode="static" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.Name}}" title="Open the reservation editor with this lease: address, name, client ID and extra names">Make static…</button>
+  <form method="post" action="/scopes/{{.Scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to request an address again.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem">Release</button></form>{{end}}
+  {{if .Reserved}}<button type="button" role="menuitem" data-res data-mode="edit" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.ResName}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-descr="{{.Descr}}" title="Edit this reservation: address, name, client ID and extra names; staged as a pending change">Edit…</button>{{end}}
+  {{if .Reserved}}<form method="post" action="/scopes/{{.Scope}}/reservations/delete" onsubmit="return confirm('Remove the reservation of {{.MAC}} ({{.IP}})? The host then gets an address from the pool like any other client.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="back" value="hosts"><button type="submit" role="menuitem" class="danger" title="Delete this reservation; staged as a pending change">Remove reservation…</button></form>{{end}}
+  <a role="menuitem" href="/simulator?c1={{.MAC}}&amp;s1={{.Scope}}" title="What this client would get in its scope">Simulate…</a>
+  <form method="get" action="/config/access/blocked"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="addr" value="{{.IP}}"><button type="submit" role="menuitem" title="Open the blocked clients page with this client filled in; nothing is blocked until you stage and commit it">Block…</button></form>
+  </div></details>{{end}}</td>
+</tr>
+{{end}}
+</table>
+</div>
+{{template "pagerbar" .PagerBottom}}
+{{if eq .Total 0}}<p class="dim">{{if .Q}}(no host matches the search){{else}}(no hosts yet){{end}}</p>{{end}}
+<p class="dim"><b>Dynamic</b>: a client with an active lease. <b>Reserved</b>: a fixed address from the scope's configuration, listed even when the client is not on the network. <b>Static?</b>: answers on the network with neither lease nor reservation. <b>Time left</b> and <b>Last renewed</b> come from the lease, so they are empty (&mdash;) for hosts without one.</p>
+` + resDialogHTML + devNamesDialogHTML + `` + hostsCheckScript + rowMenuScriptHTML + comboboxScriptHTML))
 
 const hostsCheckScript = `<script>
 (function(){

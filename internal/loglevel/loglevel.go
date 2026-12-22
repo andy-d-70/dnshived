@@ -30,6 +30,8 @@ const (
 	burstFor       = 10 * time.Second
 	burstTick      = 2 * time.Second
 	burstNames     = 8
+	warnBurstFor   = 30 * time.Second
+	warnBurstNames = 100
 	heldMax        = 4096
 	heldAge        = 2 * time.Minute
 	heldShown      = 20
@@ -49,6 +51,8 @@ type heldLine struct {
 }
 
 type burst struct {
+	tag   string
+	level Level
 	until time.Time
 	more  int
 	names []string
@@ -194,19 +198,30 @@ func newLine(level Level, msg string) line {
 }
 
 // route decides in auto mode what happens to one line: a warning brings out what was held back for its scope (or
-// subsystem) and opens it up, routine lines naming a scope are written once per tag and then summed up.
+// subsystem) and opens it up. Lines naming a scope are written once, per tag if routine and per wording if a warning,
+// and then summed up; a summed warning neither releases nor opens anything.
 func route(tag, scope string, l line) {
 	sub := subsystem(tag)
 	mu.Lock()
 	out := endBursts()
 	switch {
 	case l.level == Warning:
+		t := now()
 		key := "sub:" + sub
 		if scope != "" {
 			key = "scope:" + scope
 		}
-		t := now()
-		if !t.Before(escalated[key]) {
+		open := t.Before(escalated[key])
+		if !open && scope != "" {
+			wording := tag + "\x00" + strings.ReplaceAll(withoutTime(l.text), scope, "*")
+			if b := bursts[wording]; b != nil {
+				b.add(scope, warnBurstNames)
+				hold(sub, scope, l)
+				break
+			}
+			bursts[wording] = &burst{tag: tag, level: Warning, until: t.Add(warnBurstFor), w: l.w}
+		}
+		if !open {
 			out = append(out, release(sub, scope)...)
 		}
 		if len(escalated) >= heldMax {
@@ -218,13 +233,10 @@ func route(tag, scope string, l line) {
 		out = append(out, l)
 	case l.level == Info:
 		if b := bursts[tag]; b != nil {
-			b.more++
-			if len(b.names) < burstNames {
-				b.names = append(b.names, scope)
-			}
+			b.add(scope, burstNames)
 			hold(sub, scope, l)
 		} else {
-			bursts[tag] = &burst{until: now().Add(burstFor), w: l.w}
+			bursts[tag] = &burst{tag: tag, level: Info, until: now().Add(burstFor), w: l.w}
 			out = append(out, l)
 		}
 	default:
@@ -234,6 +246,13 @@ func route(tag, scope string, l line) {
 	mu.Unlock()
 	for _, o := range out {
 		emit(o)
+	}
+}
+
+func (b *burst) add(scope string, limit int) {
+	b.more++
+	if len(b.names) < limit {
+		b.names = append(b.names, scope)
 	}
 }
 
@@ -270,22 +289,22 @@ func release(sub, scope string) []line {
 func endBursts() []line {
 	var out []line
 	t := now()
-	for tag, b := range bursts {
+	for key, b := range bursts {
 		if t.Before(b.until) {
 			continue
 		}
-		delete(bursts, tag)
+		delete(bursts, key)
 		if b.more == 0 {
 			continue
 		}
-		msg := fmt.Sprintf("[%s] %d more like this: %s", tag, b.more, strings.Join(b.names, ", "))
+		msg := fmt.Sprintf("[%s] %d more like this: %s", b.tag, b.more, strings.Join(b.names, ", "))
 		if n := b.more - len(b.names); n > 0 {
 			msg += fmt.Sprintf(" (+%d)", n)
 		}
 		if b.w != nil {
 			msg = t.Format("2006/01/02 15:04:05 ") + msg
 		}
-		out = append(out, line{level: Info, text: msg, w: b.w})
+		out = append(out, line{level: b.level, text: msg, w: b.w})
 	}
 	return out
 }

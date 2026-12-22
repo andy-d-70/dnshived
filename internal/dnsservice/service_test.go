@@ -388,3 +388,11 @@ func TestService_DefaultTTLSetting(t *testing.T) {
 		t.Error("a default TTL above the DNS limit must be refused")
 	}
 }
+
+func TestFirstLabelIs(t *testing.T) {
+	for name, want := range map[string]bool{"pc": true, "PC.example.lan": true, "pc-1.example.lan": false, "laptop-pc": false, "": false} {
+		if got := firstLabelIs(name, "pc"); got != want {
+			t.Errorf("firstLabelIs(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

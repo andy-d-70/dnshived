@@ -358,7 +358,13 @@ func page(r *http.Request) (q string, limit, offset int) {
 	return
 }
 
-func (s *Service) listHosts(q string, limit, offset int) (int, []hostItem) {
+// firstLabelIs keeps an exact lookup small however many names merely contain the label.
+func firstLabelIs(name, label string) bool {
+	first, _, _ := strings.Cut(name, ".")
+	return strings.EqualFold(first, label)
+}
+
+func (s *Service) listHosts(q string, limit, offset int, exact bool) (int, []hostItem) {
 	var all []hostItem
 	s.store.View().Range(dnsdata.TypeHost, func(id dnsstore.ID, rev uint64, body []byte) bool {
 		h, err := dnsdata.DecodeHost(body)
@@ -374,6 +380,9 @@ func (s *Service) listHosts(q string, limit, offset int) (int, []hostItem) {
 			it.Addrs = append(it.Addrs, addrJSON{IP: a.IP.String(), PTR: a.PTR})
 			match = match || strings.Contains(a.IP.String(), q)
 		}
+		if exact {
+			match = firstLabelIs(h.Label, q)
+		}
 		if match {
 			all = append(all, it)
 		}
@@ -388,7 +397,7 @@ func (s *Service) listHosts(q string, limit, offset int) (int, []hostItem) {
 	return len(all), all[min(offset, len(all)):min(offset+limit, len(all))]
 }
 
-func (s *Service) listRecords(q string, limit, offset int) (int, []recordItem) {
+func (s *Service) listRecords(q string, limit, offset int, exact bool) (int, []recordItem) {
 	var all []recordItem
 	s.store.View().Range(dnsdata.TypeRecord, func(id dnsstore.ID, rev uint64, body []byte) bool {
 		r, err := dnsdata.DecodeRecord(body)
@@ -401,7 +410,11 @@ func (s *Service) listRecords(q string, limit, offset int) (int, []recordItem) {
 			j.Host = hex.EncodeToString(r.Host[:])
 		}
 		hay := strings.ToLower(strings.Join([]string{j.Owner, j.Sub, j.Type, j.Value, j.Target}, " "))
-		if q == "" || strings.Contains(hay, q) {
+		match := q == "" || strings.Contains(hay, q)
+		if exact {
+			match = firstLabelIs(j.Owner, q)
+		}
+		if match {
 			all = append(all, recordItem{ID: hex.EncodeToString(id[:]), Rev: rev, recordJSON: j})
 		}
 		return true
@@ -423,12 +436,12 @@ func (s *Service) Routes(mux *http.ServeMux, admin func(http.HandlerFunc) http.H
 	}))
 	mux.HandleFunc("GET /api/v1/dnsstore/hosts", admin(func(w http.ResponseWriter, r *http.Request) {
 		q, limit, offset := page(r)
-		total, items := s.listHosts(q, limit, offset)
+		total, items := s.listHosts(q, limit, offset, r.URL.Query().Get("exact") == "1")
 		writeJSON(w, http.StatusOK, map[string]any{"total": total, "items": items})
 	}))
 	mux.HandleFunc("GET /api/v1/dnsstore/records", admin(func(w http.ResponseWriter, r *http.Request) {
 		q, limit, offset := page(r)
-		total, items := s.listRecords(q, limit, offset)
+		total, items := s.listRecords(q, limit, offset, r.URL.Query().Get("exact") == "1")
 		writeJSON(w, http.StatusOK, map[string]any{"total": total, "items": items})
 	}))
 	mux.HandleFunc("POST /api/v1/dnsstore/commit", admin(func(w http.ResponseWriter, r *http.Request) {

@@ -204,7 +204,10 @@ reservations and hosts that answer ARP but have neither (shown as *Unknown
 static*). Search covers name, MAC, address and scope; chips filter Dynamic,
 Reserved and Unknown static. The row menu offers Reserve…, Make static… or Edit…
 (one small window with the address, the name, the client identifier and the
-extra names), Remove reservation…, Release, Block and Simulate.
+extra names), Remove reservation…, Release, Block and Simulate. **DNS names…** (on a
+dynamic client here and on its scope page, and on a shelf entry) sets extra names
+for a device that has no reservation. The name column shows the name the client
+sends and, in brackets, the names set for it.
 
 - The reservation window refuses an address outside the scope's network, the
   network and broadcast address, the scope's own address and an address another
@@ -215,6 +218,20 @@ extra names), Remove reservation…, Release, Block and Simulate.
   characters, shown as a tooltip, with no effect on DHCP or DNS). Extra names are served as A
   records for the reserved address; one may not repeat the host name, another
   extra name or another reservation's host name.
+- **Names are checked on save.** The reservation window and **DNS names…** refuse
+  a name that another device or a DNS record already uses; a device keeps the
+  names it has. While you type, the names in use that contain your text are
+  listed with their holder, and **Copy** puts one into the field with its number
+  raised to the next free one. **Import…** reports taken names as described
+  below; the shelf import and the DNS record editor do not check them.
+- **Names follow the device.** A device reserved in several scopes, or with
+  extra names on its shelf entry, answers with the address of its newest lease,
+  whatever the scope, and keeps it after the lease ends for as long as the lease
+  is on record. These answers have TTL 0. A device that never had a lease gets
+  an answer only if it is reserved in exactly one scope. When a device reserved
+  in several scopes takes its reserved address in another one, the older
+  reserved lease is released.
+- Reservation names without a dot also answer under the local domain.
 - **Import…** (above the reservation list) takes pasted lines, a CSV file or a
   pfSense/OPNsense `config.xml`. Lines hold an IP address, a MAC address and a
   host name in any order, separated by blanks, tabs, commas or semicolons; a
@@ -232,7 +249,8 @@ extra names), Remove reservation…, Release, Block and Simulate.
 - **Reservation shelf** (tab next to Scopes): a place for reservations you want
   to keep but not serve, for example the devices of a site that is closed for
   now, or a list you want to move to another VLAN. Nothing on the shelf is
-  given to clients, answers DNS or counts against the scope's addresses.
+  given to clients or counts against the scope's addresses, and nothing on it
+  answers DNS except the extra names set with **DNS names…**.
   - **Putting entries on it.** On a scope's reservation list, select entries
     and choose **Shelve…**: they leave the scope (and stop working) and appear
     on the shelf, with all their fields, in one pending change. Or use

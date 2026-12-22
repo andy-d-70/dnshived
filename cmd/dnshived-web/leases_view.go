@@ -25,6 +25,8 @@ import (
 
 type reservationRow struct {
 	Hostname, IP, MAC, ClientID, Names, Lease, ID, Description string
+	// Client is the name the client sends, Given every name set for it.
+	Client, Given string
 }
 
 func reservationRows(reservations []config.Reservation) []reservationRow {
@@ -41,7 +43,16 @@ func reservationRows(reservations []config.Reservation) []reservationRow {
 }
 
 func (d scopeDetailData) ReservationRows() []reservationRow {
-	return reservationRows(d.EditScope.Reservations)
+	rows := reservationRows(d.EditScope.Reservations)
+	clients := make(map[string]string, len(d.Leases))
+	for _, l := range d.Leases {
+		clients[strings.ToLower(l.MAC)] = l.HostnameDisplay
+	}
+	for i := range rows {
+		mac := strings.ToLower(rows[i].MAC)
+		rows[i].Client, rows[i].Given = clients[mac], d.Names.Given[mac]
+	}
+	return rows
 }
 
 // DynamicLeases are the leases no reservation covers; a never-expiring one is listed too, without actions.
@@ -53,6 +64,12 @@ func (d scopeDetailData) DynamicLeases() []leaseRow {
 	}
 	return slices.DeleteFunc(slices.Clone(d.Leases), func(l leaseRow) bool { return reserved[strings.ToLower(l.MAC)] || reserved[l.IP] })
 }
+
+// GivenNames are the names set for the device with mac.
+func (d scopeDetailData) GivenNames(mac string) string { return d.Names.Given[strings.ToLower(mac)] }
+
+// ShelfNames are the extra names of its shelf entry.
+func (d scopeDetailData) ShelfNames(mac string) string { return d.Names.Shelf[strings.ToLower(mac)] }
 
 const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}
 <details class="sc-sec" data-sec="reservations" id="reservations" open><summary>Static reservations ({{len .ReservationRows}})</summary>
@@ -80,8 +97,9 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}
 <tbody data-list="res-{{$scope}}" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="reservations">
 {{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-lease="{{.Lease}}" data-id="{{.ID}}" data-descr="{{.Description}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="res-{{$scope}}" value="{{.IP}}" aria-label="Select {{.IP}}"></td>
-<td title="{{.Hostname}}{{if .Description}} — {{.Description}}{{end}}"><span class="ping-led"></span>{{or .Hostname "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
+<td title="{{.Client}}{{if .Given}} ({{.Given}}){{end}}{{if .Description}} — {{.Description}}{{end}}"><span class="ping-led"></span>{{or .Client "—"}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td title="{{.Names}}">{{or .Names "—"}}</td><td>{{.Lease}}</td><td title="{{.ID}}">{{or .ID "—"}}</td>
 <td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.IP}}">&#9776;</summary><div class="row-menu-list" role="menu">
+<button type="button" role="menuitem" data-res data-mode="edit" data-scope="{{$scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.Hostname}}" data-cid="{{.ClientID}}" data-names="{{.Names}}" data-descr="{{.Description}}">Edit…</button>
 <form method="post" action="/scopes/{{$scope}}/reservations/change-mac" onsubmit="var m=prompt('New MAC address for {{.IP}} (the reservation keeps its identity, address and names; staged as a pending change):','');if(!m)return false;this.new_mac.value=m;return true"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="new_mac"><button type="submit" role="menuitem">Change MAC…</button></form>
 <form method="post" action="/scopes/{{$scope}}/reservations/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="ping"><button type="submit" role="menuitem">Ping</button></form>
 <form method="post" action="/scopes/{{$scope}}/reservations/delete" onsubmit="return confirm('Remove reservation {{.MAC}} from {{$scope}}? Stages the removal as a pending change on every configured node.')"><input type="hidden" name="mac" value="{{.MAC}}"><button type="submit" role="menuitem" class="danger">Delete…</button></form>
@@ -113,10 +131,11 @@ const leaseSectionsHTML = `{{define "lease-sections"}}{{$scope := .Scope}}
 <tbody data-list="lease-{{$scope}}" data-sort="ip" data-pager="10,25,50,100,all" data-pager-key="leases">
 {{range .}}<tr data-name="{{.Hostname}}" data-ip="{{.IP}}" data-mac="{{.MAC}}" data-cid="{{.ClientID}}" data-exp="{{.Expiry}}">
 <td class="sel-cell"><input type="checkbox" class="rowsel" data-sel="lease-{{$scope}}" value="{{.IP}}" aria-label="Select {{.IP}}"></td>
-<td title="{{.Hostname}}"><span class="ping-led"></span>{{or .HostnameDisplay "—"}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td{{if .Static}} class="dim"{{end}}>{{.Expiry}}</td>
+<td title="{{.Hostname}}{{with $.GivenNames .MAC}} ({{.}}){{end}}"><span class="ping-led"></span>{{or .HostnameDisplay "—"}}{{with $.GivenNames .MAC}} <span class="dim">({{.}})</span>{{end}}</td><td>{{.IP}}</td><td>{{.MAC}}</td><td title="{{.ClientID}}">{{or .ClientID "—"}}</td><td{{if .Static}} class="dim"{{end}}>{{.Expiry}}</td>
 <td style="text-align:center"><details class="row-menu"><summary aria-haspopup="menu" title="actions for {{.IP}}">&#9776;</summary><div class="row-menu-list" role="menu">
 <form method="post" action="/scopes/{{$scope}}/leases/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="ping"><button type="submit" role="menuitem">Ping</button></form>
 <form method="post" action="/scopes/{{$scope}}/leases/bulk"><input type="hidden" name="name" value="{{.IP}}"><input type="hidden" name="action" value="shelf"><button type="submit" role="menuitem">Add to shelf</button></form>
+<button type="button" role="menuitem" data-devnames data-mac="{{.MAC}}" data-ip="{{.IP}}" data-names="{{$.ShelfNames .MAC}}" data-back="scope:{{$scope}}">DNS names…</button>
 {{if not .Static}}<button type="button" role="menuitem" class="make-static" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-host="{{.Hostname}}">Make static…</button>
 <form method="post" action="/scopes/{{$scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to re-request an address.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem" class="danger">Release…</button></form>{{end}}
 </div></details></td></tr>
@@ -135,7 +154,7 @@ document.addEventListener('click',function(e){
 </script>
 {{else}}<p class="dim">(no active leases on {{$target}})</p>{{end}}
 </details>
-` + pingLEDHTML + selectionHTML + clientListHTML + rowMenuScriptHTML + `{{end}}`
+` + resDialogHTML + devNamesDialogHTML + pingLEDHTML + selectionHTML + clientListHTML + rowMenuScriptHTML + `{{end}}`
 
 // pingLEDHTML keeps a ping on the page. Without script the forms post as before and show the result page.
 const pingLEDHTML = `<style>

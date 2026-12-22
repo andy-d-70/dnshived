@@ -195,7 +195,7 @@ func fingerprint(rev uint64, in CompileInput, leases []dnsdata.LeaseName) [32]by
 		fmt.Fprintf(h, "d:%s:%s:%s:%s|", r.Name, r.Type, r.Value, r.Target)
 	}
 	for _, r := range in.ReservedNames {
-		fmt.Fprintf(h, "r:%s:%s:%s|", r.Name, r.IP, r.Scope)
+		fmt.Fprintf(h, "r:%s:%s:%s:%t:%t|", r.Name, r.IP, r.Scope, r.Follows, r.Derived)
 	}
 	for _, l := range leases {
 		fmt.Fprintf(h, "l:%s:%s:%s:%d|", l.Name, l.IP, l.MAC, l.LeasedAt)

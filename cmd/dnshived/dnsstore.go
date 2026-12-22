@@ -68,7 +68,6 @@ func dnsStoreEnabled() bool {
 func dnsStoreInput() dnsservice.CompileInput {
 	cfg := currentConfig.Load()
 	in := dnsservice.CompileInput{NegTTL: dnsStoreNegTTL, Reserved: map[string]string{}}
-	in.ReservedNames = dnsdata.ReservedNames(cfg)
 	in.Disabled = cfg.SuppressedDNSRecords()
 	var domains []string
 	for _, d := range cfg.LocalDomains {
@@ -77,20 +76,32 @@ func dnsStoreInput() dnsservice.CompileInput {
 			in.Zones = append(in.Zones, dnsanswer.Zone{Name: c})
 		}
 	}
+	domain := ""
+	if len(domains) > 0 {
+		domain = domains[0]
+	}
+	in.ReservedNames = namePlan(cfg, domain).Resolve(deviceLeases)
+	taken := func(name, scope string) {
+		in.Reserved[name] = scope
+		if !containsDot(name) {
+			for _, d := range domains {
+				in.Reserved[name+"."+d] = scope
+			}
+		}
+	}
+	// A reservation's name stays taken while it has no address to answer with.
 	for scope, sc := range cfg.Scopes {
 		for _, r := range sc.Reservations {
 			for _, n := range r.DNSNames() {
-				c, err := dnsanswer.CanonicalName(n)
-				if err != nil {
-					continue
-				}
-				in.Reserved[c] = scope
-				if !containsDot(c) {
-					for _, d := range domains {
-						in.Reserved[c+"."+d] = scope
-					}
+				if c, err := dnsanswer.CanonicalName(n); err == nil {
+					taken(c, scope)
 				}
 			}
+		}
+	}
+	for _, n := range in.ReservedNames {
+		if _, ok := in.Reserved[n.Name]; !ok {
+			taken(n.Name, n.Scope)
 		}
 	}
 	return in

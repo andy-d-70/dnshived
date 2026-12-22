@@ -17,6 +17,10 @@ type ReservedName struct {
 	Name  string
 	IP    netip.Addr
 	Scope string
+	// Follows marks a name that moves with its device; it is served with a TTL of 0.
+	Follows bool
+	// Derived marks the form under the local domain: added only to a name without records, and without a reverse record.
+	Derived bool
 }
 
 // ReservedNames lists the names of every reservation in the order the central dnsmasq published them: scopes by name,
@@ -87,10 +91,12 @@ func MergeReserved(spec *dnsanswer.Spec, names []ReservedName, ttl uint32) {
 	}
 	have := map[rrIdent]struct{}{}
 	rev := map[string]struct{}{}
+	taken := map[string]bool{}
 	for _, rr := range spec.RRs {
 		if _, ok := owners[rr.Owner]; !ok {
 			continue
 		}
+		taken[rr.Owner] = true
 		switch rr.Type {
 		case dnsanswer.TypeA, dnsanswer.TypeAAAA:
 			if ip, ok := netip.AddrFromSlice(rr.RData); ok {
@@ -108,19 +114,26 @@ func MergeReserved(spec *dnsanswer.Spec, names []ReservedName, ttl uint32) {
 		if !n.IP.Is4() {
 			typ = dnsanswer.TypeAAAA
 		}
+		if n.Derived && taken[n.Name] {
+			continue
+		}
+		rrTTL := ttl
+		if n.Follows {
+			rrTTL = 0
+		}
 		if k := addrIdent(n.Name, typ, n.IP); !hasIdent(have, k) {
 			have[k] = struct{}{}
 			start := len(arena)
 			arena = append(arena, n.IP.AsSlice()...)
-			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: n.Name, Type: typ, TTL: ttl, RData: arena[start:len(arena):len(arena)]})
+			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: n.Name, Type: typ, TTL: rrTTL, RData: arena[start:len(arena):len(arena)]})
 		}
-		if _, ok := rev[revs[i]]; ok || named[revs[i]+" "+n.Name] || !count.Room(revs[i]) {
+		if _, ok := rev[revs[i]]; ok || n.Derived || named[revs[i]+" "+n.Name] || !count.Room(revs[i]) {
 			continue
 		}
 		named[revs[i]+" "+n.Name] = true
 		count.Add(revs[i])
 		if w, err := dnsanswer.ToWire(n.Name); err == nil {
-			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: revs[i], Type: dnsanswer.TypePTR, TTL: ttl, RData: w})
+			spec.RRs = append(spec.RRs, dnsanswer.RR{Owner: revs[i], Type: dnsanswer.TypePTR, TTL: rrTTL, RData: w})
 		}
 	}
 }

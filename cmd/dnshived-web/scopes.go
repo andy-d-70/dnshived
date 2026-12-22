@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"html/template"
+	"log"
 	"net"
 	"net/http"
 	"net/netip"
@@ -908,6 +909,7 @@ type scopeDetailData struct {
 	OwnServers         bool
 	DefaultDHCPOptions []string
 	ShelfCount         int
+	Names              deviceNames
 	DnsmasqLog         []string
 	DnsmasqPID         int
 	DnsmasqRunningAs   string
@@ -1104,6 +1106,7 @@ func handleScopeDetail(ref *configRef, store *TemplateStore) http.HandlerFunc {
 			data.DefaultDHCPOptions = c.DefaultDHCPOptions
 			if view, _, err := shelfView(nodesIncludingSelf(cfg), c); err == nil {
 				data.ShelfCount = len(shelfAll(view))
+				data.Names = deviceNamesOf(view)
 			}
 			data.VIP = sc.VIP
 			data.Gateway = sc.Gateway
@@ -1301,6 +1304,18 @@ func promoteLeaseFormHandler(ref *configRef) http.HandlerFunc {
 					res.Names = append(res.Names, n)
 				}
 			}
+		}
+		nodes := nodesIncludingSelf(cfg)
+		view := c
+		if len(res.DNSNames()) > 0 {
+			if v, _, err := shelfView(nodes, c); err != nil {
+				log.Printf("[WEB] names of %s checked without the shelf rows: %v", res.MAC, err)
+			} else {
+				view = v
+			}
+		}
+		if refuseTakenNames(w, nodes, view, res.MAC, res.DNSNames()) {
+			return
 		}
 		sc.Reservations = upsertReservation(append([]config.Reservation{}, sc.Reservations...), res)
 		newScopes[scope] = sc

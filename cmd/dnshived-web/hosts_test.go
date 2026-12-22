@@ -100,8 +100,8 @@ func TestHostsTemplate_RendersRowsAndMenu(t *testing.T) {
 	err := hostsTmpl.Execute(&b, hostsPageData{
 		Total: 3,
 		Rows: []hostRow{
-			{Scope: "office", MAC: "da:a1:19:00:00:01", IP: "10.0.0.50", Name: "iPhone", Icon: "i", Private: true, Seen: true, TTL: "1h 00m", Renewed: "5m 00s ago"},
-			{Scope: "office", MAC: "aa:bb:cc:00:00:02", IP: "10.0.0.6", Name: "<b>x</b>", Reserved: true, TTL: "—", Renewed: "—"},
+			{Scope: "office", MAC: "da:a1:19:00:00:01", IP: "10.0.0.50", Name: "iPhone", Client: "iPhone", Given: "phone.example.lan", Icon: "i", Private: true, Seen: true, TTL: "1h 00m", Renewed: "5m 00s ago"},
+			{Scope: "office", MAC: "aa:bb:cc:00:00:02", IP: "10.0.0.6", Client: "<b>x</b>", Reserved: true, TTL: "—", Renewed: "—"},
 			{Scope: "office", MAC: "aa:bb:cc:00:00:03", IP: "10.0.0.77", Unknown: true, Seen: true, TTL: "—", Renewed: "—"},
 		},
 	})
@@ -123,6 +123,9 @@ func TestHostsTemplate_RendersRowsAndMenu(t *testing.T) {
 	}
 	if strings.Count(out, ">Edit…<") != 1 || strings.Count(out, ">Remove reservation…<") != 1 || strings.Count(out, "Block…") != 3 {
 		t.Error("a reserved host offers Edit, every host with a menu offers Block")
+	}
+	if !strings.Contains(out, `iPhone <span class="dim">(phone.example.lan)</span>`) || strings.Count(out, ">DNS names…<") != 1 {
+		t.Error("the client's name is followed by the given one, and only a dynamic host offers DNS names")
 	}
 	if !strings.Contains(out, "private (randomized) MAC") {
 		t.Error("a private MAC carries its explanation")

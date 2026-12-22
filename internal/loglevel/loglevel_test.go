@@ -220,6 +220,37 @@ func TestAutoSumsUpScopesAndShowsHeldLinesOnWarning(t *testing.T) {
 	}
 }
 
+func TestAutoSumsUpTheSameWarningForManyScopes(t *testing.T) {
+	buf := reset(t)
+	t0 := time.Now()
+	now = func() time.Time { return t0 }
+	for _, s := range []string{"a-1", "a-2", "a-3"} {
+		Debugf("[AGENT:PLANE] scope %s built", s)
+	}
+	for _, s := range []string{"a-1", "a-2", "a-3"} {
+		Warnf("[AGENT:SCOPEBEACON] core-2 unreachable on scope %s", s)
+	}
+	out := buf.String()
+	if n := strings.Count(out, "\n"); n != 2 || !strings.Contains(out, "scope a-1 built") {
+		t.Fatalf("want the first warning and its held line only: %q", out)
+	}
+	buf.Reset()
+	Debugf("[AGENT:TOKEN_ACQ] witness confirmed for scope %s", "a-2")
+	if buf.Len() != 0 {
+		t.Fatalf("a summed warning opened its scope: %q", buf.String())
+	}
+	Warnf("[AGENT:GATE] scope %s: gate closed", "a-2")
+	if out := buf.String(); !strings.Contains(out, "[HELD ") || !strings.Contains(out, "unreachable on scope a-2") {
+		t.Fatalf("another warning must bring out what was held: %q", out)
+	}
+	buf.Reset()
+	now = func() time.Time { return t0.Add(warnBurstFor + time.Second) }
+	flushBursts()
+	if !strings.Contains(buf.String(), "[AGENT:SCOPEBEACON] 2 more like this: a-2, a-3") {
+		t.Fatalf("no summary of the warnings: %q", buf.String())
+	}
+}
+
 func TestCapturedLinesFollowTheLevel(t *testing.T) {
 	buf := reset(t)
 	w := Writer(buf)

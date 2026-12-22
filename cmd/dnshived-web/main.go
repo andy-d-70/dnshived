@@ -174,6 +174,8 @@ func main() {
 	mux.HandleFunc("POST /scopes/parked/remove", requirePermission(store, webauth.PermEditScopes, handleParkedRemove(ref)))
 	mux.HandleFunc("POST /scopes/{name}/reservations", requirePermission(store, webauth.PermEditScopes, promoteLeaseFormHandler(ref)))
 	mux.HandleFunc("GET /shelf", requirePermission(store, webauth.PermViewStatus, handleShelfPage(ref)))
+	mux.HandleFunc("GET /devices/names/search", requirePermission(store, webauth.PermEditScopes, handleNameSearch(ref)))
+	mux.HandleFunc("POST /devices/names", requirePermission(store, webauth.PermEditScopes, handleDeviceNames(ref)))
 	mux.HandleFunc("POST /shelf/action", requirePermission(store, webauth.PermEditScopes, handleShelfAction(ref)))
 	mux.HandleFunc("GET /findings", requirePermission(store, webauth.PermViewStatus, handleFindingsPage(ref)))
 	mux.HandleFunc("POST /findings/action", requirePermission(store, webauth.PermEditScopes, handleFindingsAction(ref)))

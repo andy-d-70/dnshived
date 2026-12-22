@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"dnshived/internal/dhcpserver"
+	"dnshived/internal/dnsrepl"
 	"dnshived/internal/dnsstore"
 	"dnshived/internal/leasesync"
+	"dnshived/internal/loglevel"
 )
 
 const (
@@ -39,6 +41,7 @@ func (l *leaseRuntime) feedAgentLoop(ctx context.Context) {
 			}
 			rev, last = v.Rev(), now
 			l.ag.SetStoreDHCPLeases(activeStoreLeases(v, now))
+			l.releaseMoved(v, now)
 		}
 	}
 }
@@ -61,4 +64,19 @@ func activeStoreLeases(v *dnsstore.View, now time.Time) []leasesync.SyncedLease 
 		return true
 	})
 	return out
+}
+
+// releaseMoved runs on the leading core only, so one core decides.
+func (l *leaseRuntime) releaseMoved(v *dnsstore.View, now time.Time) {
+	cfg := currentConfig.Load()
+	if cfg == nil || l.node.Role() != dnsrepl.Leader {
+		return
+	}
+	writes := movedLeases(cfg, v, now.UnixMilli())
+	if len(writes) == 0 {
+		return
+	}
+	if _, err := l.gateAndCommit(writes); err != nil {
+		loglevel.Warnf("[LEASESTORE:ERROR] release the leases of moved devices: %v", err)
+	}
 }

@@ -2,8 +2,17 @@
 
 ## 0.9.8.13 — in development
 
+### DNS names follow the device
+\+ Extra DNS names for dynamic and shelved clients\
+\+ Names follow a device reserved in several scopes, TTL 0\
+\+ Client names shown as `client (name.domain)` on Hosts and scope pages\
+\+ Names in use are listed while typing a name, with a copy button\
+\+ A DNS name already in use is refused on save\
+~ Reservation names also resolve under the local domain\
+~ The old reserved lease is released when a device moves
+
 ### Quieter logs
-- The log level `auto` now writes one line per event while the cluster is healthy: when many scopes do the same thing, the first is logged and the rest are summed up in one line. When something fails, the lines held back for that scope are written first, then full detail for it for 5 minutes. In `auto`, refusals, logins, configuration commits and changes made by the helper are always written.
+- The log level `auto` now writes one line per event while the cluster is healthy: when many scopes do the same thing, the first is logged and the rest are summed up in one line, warnings included (as when another core restarts). When something fails, the lines held back for that scope are written first, then full detail for it for 5 minutes. In `auto`, refusals, logins, configuration commits and changes made by the helper are always written.
 - The log level now also applies to the DHCP relay, the DNS relay, the web interface and the probe host, not only to the core daemon.
 - Warnings carry the syslog warning severity, so a log host can filter on it.
 - Routine state reads of the helper are logged at `debug` only. keepalived's state dump lines are left out of the journal on systems with systemd 253 or newer.
