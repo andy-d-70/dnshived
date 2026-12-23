@@ -1,3 +1,10 @@
+dnshived (0.9.8.13~dev-48) unstable; urgency=medium
+
+  * + Local domain names can be picked as probe DNS checks, with search.
+  * - The DNS editor buttons Import, Mail setup and record sets have one height.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 23 Dec 2026 05:00:00 +0100
+
 dnshived (0.9.8.13~dev-47) unstable; urgency=medium
 
   * - The warning about a refused dnsmasq file goes once dnsmasq is retired.

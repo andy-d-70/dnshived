@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +29,8 @@ import (
 
 const (
 	devicePeerPath  = dataPeerPrefix + "devices"
+	deviceRevHeader = "X-Dnshived-Rev"
+	deviceCatchUp   = 2 * time.Second
 	deviceStepEvery = 5 * time.Second
 	deviceSystem    = "dnshived"
 	pruneEvery      = time.Hour
@@ -105,7 +108,17 @@ func (j *cfgJournalRuntime) writeDevices(req devices.Request) (devices.Answer, e
 	if resp.StatusCode != http.StatusOK {
 		return ans, fmt.Errorf("%s refused the change: %s", leader, strings.TrimSpace(string(raw[:min(len(raw), 200)])))
 	}
+	rev, _ := strconv.ParseUint(resp.Header.Get(deviceRevHeader), 10, 64)
+	j.awaitRev(rev, deviceCatchUp)
 	return ans, json.Unmarshal(raw, &ans)
+}
+
+// awaitRev lets this core catch up with a change the leader has saved, so what is read from it next holds the change.
+// A follower hears of it within one heartbeat; a leader that does not say its revision is not waited for.
+func (j *cfgJournalRuntime) awaitRev(rev uint64, most time.Duration) {
+	for end := time.Now().Add(most); j.store.View().Rev() < rev && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 func (j *cfgJournalRuntime) handleDevicePeer(allow func(*http.Request) bool) http.HandlerFunc {
@@ -130,6 +143,7 @@ func (j *cfgJournalRuntime) handleDevicePeer(allow func(*http.Request) bool) htt
 			http.Error(w, err.Error(), http.StatusServiceUnavailable)
 			return
 		}
+		w.Header().Set(deviceRevHeader, strconv.FormatUint(j.store.View().Rev(), 10))
 		writeJSON(w, http.StatusOK, ans)
 	}
 }

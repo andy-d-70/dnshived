@@ -5,6 +5,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -13,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1810,6 +1812,7 @@ type dnsConfigFormData struct {
 	DefaultDNSChecksText string
 	GlobalDNSRecordsText string
 	GlobalDNSNames       []dnsCheckOption
+	GlobalDNSTotal       int
 	// Pending: see clusterFormData.Pending.
 	Pending bool
 }
@@ -1820,28 +1823,79 @@ type dnsCheckOption struct {
 	Name, Type string
 }
 
-func buildDNSConfigFormData(c config.Cluster, node NodeConfig) dnsConfigFormData {
-	seen := make(map[string]bool)
-	var opts []dnsCheckOption
-	for _, r := range c.GlobalDNSRecords {
-		key := r.Name + "|" + r.Type
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		opts = append(opts, dnsCheckOption{Name: r.Name, Type: r.Type})
+// dnsCheckShown bounds the picker: a local domain may hold far more names than a list can show.
+const dnsCheckShown = 200
+
+// dnsCheckChoices are the names every scope answers, the global records and the local domains', that hold q: the
+// first dnsCheckShown of them in order, and how many records match. Only those shown are kept while scanning.
+func dnsCheckChoices(c config.Cluster, q string) ([]dnsCheckOption, int) {
+	q = strings.ToLower(strings.TrimSpace(q))
+	compare := func(x, y dnsCheckOption) int {
+		return cmp.Or(strings.Compare(x.Name, y.Name), strings.Compare(x.Type, y.Type))
 	}
-	sort.Slice(opts, func(i, j int) bool {
-		if opts[i].Name != opts[j].Name {
-			return opts[i].Name < opts[j].Name
+	shown := make([]dnsCheckOption, 0, dnsCheckShown+1)
+	total := 0
+	add := func(name, typ string) {
+		// A wildcard is no name to ask for, and raw records have no check.
+		if typ == "RAW" || strings.HasPrefix(name, "*") || !strings.Contains(strings.ToLower(name), q) {
+			return
 		}
-		return opts[i].Type < opts[j].Type
-	})
+		o := dnsCheckOption{Name: name, Type: typ}
+		i, known := slices.BinarySearchFunc(shown, o, compare)
+		if known {
+			return
+		}
+		total++
+		if i < dnsCheckShown {
+			shown = slices.Insert(shown, i, o)[:min(len(shown)+1, dnsCheckShown)]
+		}
+	}
+	for _, r := range c.GlobalDNSRecords {
+		add(r.Name, r.Type)
+	}
+	for _, d := range c.LocalDomains {
+		for i := range d.Records {
+			if !d.Records[i].Disabled {
+				r := d.ExpandedRecord(i)
+				add(r.Name, r.Type)
+			}
+		}
+	}
+	return shown, total
+}
+
+func buildDNSConfigFormData(c config.Cluster, node NodeConfig) dnsConfigFormData {
+	opts, total := dnsCheckChoices(c, "")
 	return dnsConfigFormData{
 		SourceNode:           node.Name,
 		DefaultDNSChecksText: formatDNSCheckLines(c.DefaultDNSChecks),
 		GlobalDNSRecordsText: formatDNSRecordLines(c.GlobalDNSRecords),
 		GlobalDNSNames:       opts,
+		GlobalDNSTotal:       total,
+	}
+}
+
+// handleDNSCheckNames (GET /probes/dns-checks/names?q=) answers the picker's search.
+func handleDNSCheckNames(ref *configRef) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if len(q) > 253 {
+			http.Error(w, "search text too long", http.StatusBadRequest)
+			return
+		}
+		c, _, _, err := currentEditableConfig(nodesIncludingSelf(ref.Load()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		opts, total := dnsCheckChoices(c, q)
+		values := make([]string, len(opts))
+		for i, o := range opts {
+			values[i] = o.Name + "|" + o.Type
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{"values": values, "total": total})
 	}
 }
 

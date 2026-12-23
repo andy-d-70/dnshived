@@ -87,9 +87,17 @@ func TestDevices_ShelfMovesOnceAllCoresAreReadyAndStaysInRows(t *testing.T) {
 		}
 	}
 	two := shelved("two", "02:00:00:00:00:02", "10.0.0.12")
+	began := time.Now()
 	ans, err := follower.j.writeDevices(devices.Request{Author: "ann", Puts: []devices.Put{{Res: two}}})
+	if took := time.Since(began); took > time.Second {
+		t.Fatalf("the follower's write took %v", took)
+	}
 	if err != nil || ans.Done != 1 {
 		t.Fatalf("follower write: %+v %v", ans, err)
+	}
+	// What the follower answered for is what it reads next: the web page is built from this core.
+	if list, err := devices.List(follower.j.store.View()); err != nil || len(list) != 2 {
+		t.Fatalf("the follower does not show its own write yet: %d entries, %v", len(list), err)
 	}
 	d.shelfOn(d.leader, 2)
 

@@ -869,14 +869,45 @@ for example <code>claude.ai.|A</code>; <code>orf.at/A</code> and
 <code>orf.at A</code> work too. Types: A, AAAA, CNAME, PTR, TXT, MX, SRV, NAPTR,
 CAA. Blank = built-in default (<code>claude.ai.|A</code>); once you list any
 check, only your list is used.</p>
-{{if .GlobalDNSNames}}<p><select id="dns_check_quick_add" multiple size="6">
+{{if .GlobalDNSNames}}<p><input type="search" id="dns_check_find" placeholder="Search names…" aria-label="Search names to check" size="40" autocomplete="off"><br>
+<select id="dns_check_quick_add" multiple size="6" style="min-width:24rem">
 {{range .GlobalDNSNames}}<option value="{{.Name}}|{{.Type}}">{{.Name}} ({{.Type}})</option>{{end}}
 </select>
 <button type="button" onclick="addSelectedDNSChecks()">+ add selected</button>
-<span class="dim">— only <a href="/config/dns">global_dns_records</a> names
-are offered: a scope-local name only resolves against that one scope's own
-DNS, but this check runs against every scope, so a local-only name
-would spuriously fail everywhere else.</span></p>
+<span class="dim" id="dns_check_count">{{len .GlobalDNSNames}} of {{.GlobalDNSTotal}} records</span>
+<span class="dim">— names from <a href="/config/dns">global_dns_records</a> and the
+<a href="/config/domains">local domains</a>: every scope answers them.</span></p>
+<script>
+(function(){
+  var find=document.getElementById('dns_check_find'), sel=document.getElementById('dns_check_quick_add'), count=document.getElementById('dns_check_count');
+  if(!find||!sel) return;
+  var timer, seq=0;
+  find.addEventListener('keydown',function(e){ if(e.key==='Enter') e.preventDefault(); });
+  find.addEventListener('input',function(){
+    clearTimeout(timer);
+    var my=++seq;
+    timer=setTimeout(function(){
+      fetch('/probes/dns-checks/names?q='+encodeURIComponent(find.value))
+        .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function(d){
+          if(my!==seq) return;
+          var kept=Array.prototype.filter.call(sel.options,function(o){ return o.selected; });
+          var have=kept.map(function(o){ return o.value; });
+          sel.textContent='';
+          kept.forEach(function(o){ sel.appendChild(o); });
+          (d.values||[]).forEach(function(v){
+            if(have.indexOf(v)!==-1) return;
+            var o=document.createElement('option'), at=v.lastIndexOf('|');
+            o.value=v; o.textContent=v.slice(0,at)+' ('+v.slice(at+1)+')';
+            sel.appendChild(o);
+          });
+          count.textContent=(d.values||[]).length+' of '+d.total+' records';
+        })
+        .catch(function(){ if(my===seq) count.textContent='the names cannot be read'; });
+    },250);
+  });
+})();
+</script>
 <script>
 function addSelectedDNSChecks(){
   var sel = document.getElementById('dns_check_quick_add');
@@ -1093,6 +1124,7 @@ type probeManagementData struct {
 
 	DefaultDNSChecksText string
 	GlobalDNSNames       []dnsCheckOption
+	GlobalDNSTotal       int
 	ProbeIntervalMS      int
 
 	ManualProbeHosts []manualProbeHost
@@ -1219,6 +1251,7 @@ func buildProbeManagementData(c config.Cluster, node NodeConfig, probeHosts []No
 		ProbeHostDotStyles:    probeHostDotStyles(probeHosts),
 		DefaultDNSChecksText:  dns.DefaultDNSChecksText,
 		GlobalDNSNames:        dns.GlobalDNSNames,
+		GlobalDNSTotal:        dns.GlobalDNSTotal,
 		ProbeIntervalMS:       c.ProbeIntervalMS,
 		ManualProbeHosts:      buildManualProbeHosts(probeHosts, c.Scopes),
 		ManualIfaces:          manualInterfaceChoices(c),

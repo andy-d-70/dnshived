@@ -1095,3 +1095,22 @@ func TestWithoutMembersDropsJoinedNodes(t *testing.T) {
 		t.Errorf("withoutMembers = %+v, want only 192.0.2.60", got)
 	}
 }
+
+func TestDNSCheckChoices_LocalDomainsSearchAndBound(t *testing.T) {
+	d := config.LocalDomain{Name: "office.lan"}
+	for i := range dnsCheckShown + 5 {
+		d.Records = append(d.Records, config.LocalDomainHost{Host: fmt.Sprintf("pc-%03d", i), Type: "A", Value: "192.0.2.1"})
+	}
+	d.Records = append(d.Records, config.LocalDomainHost{Host: "nas", Type: "A", Value: "192.0.2.2"},
+		config.LocalDomainHost{Host: "*", Type: "A", Value: "192.0.2.3"},
+		config.LocalDomainHost{Host: "off", Type: "A", Value: "192.0.2.4", Disabled: true})
+	c := config.Cluster{LocalDomains: []config.LocalDomain{d}}
+
+	opts, total := dnsCheckChoices(c, "")
+	if len(opts) != dnsCheckShown || total != dnsCheckShown+6 {
+		t.Fatalf("shown %d of %d", len(opts), total)
+	}
+	if opts, total = dnsCheckChoices(c, "NAS"); total != 1 || opts[0].Name != "nas.office.lan." {
+		t.Fatalf("%d %+v", total, opts)
+	}
+}

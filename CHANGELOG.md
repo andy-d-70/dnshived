@@ -8,8 +8,10 @@
 \+ Client names shown as `client (name.domain)` on Hosts and scope pages\
 \+ Names in use are listed while typing a name, with a copy button\
 \+ A DNS name already in use is refused on save\
+\+ Local domain names can be picked as probe DNS checks, with search\
 \- The warning about a refused dnsmasq file goes once dnsmasq is retired\
 \- Long warnings in the health checks wrap instead of being cut off\
+\- The DNS editor buttons Import, Mail setup and record sets have one height\
 ~ The installer offers releases and only the newest development build\
 ~ Reservation names also resolve under the local domain\
 ~ The web interface names dnsmasq only where it still runs\
