@@ -245,6 +245,7 @@ func main() {
 	mux.HandleFunc("GET /hosts/vendors", requirePermission(store, webauth.PermViewStatus, handleVendors(ref)))
 	mux.HandleFunc("GET /hosts/vendors.csv", requirePermission(store, webauth.PermViewStatus, handleVendorsCSV(ref)))
 	mux.HandleFunc("/hosts", requirePermission(store, webauth.PermViewStatus, handleHosts(ref)))
+	mux.HandleFunc("POST /names/test", requirePermission(store, webauth.PermViewStatus, handleNameTest(ref)))
 	mux.HandleFunc("/simulator", requirePermission(store, webauth.PermViewStatus, handleSimulator(ref)))
 	mux.HandleFunc("GET /config/database", requirePermission(store, webauth.PermViewStatus, handleDatabase(ref)))
 	mux.HandleFunc("GET /dns/store", requirePermission(store, webauth.PermViewStatus, handleDNSStore(ref)))

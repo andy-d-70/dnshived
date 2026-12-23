@@ -613,6 +613,7 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
 <span class="grow"></span>
 <a class="lbtn" href="/simulator" title="Work out what a client would get in a scope, without sending anything">Client simulator</a>
 <button type="button" class="btn quiet sm" id="check-all" title="Ask the serving nodes which of the hosts on this page answer ARP right now">Check shown</button>
+<button type="button" class="btn quiet sm" data-ntest-all title="The probe host asks DNS for the names of the hosts on this page">Test names shown</button>
 </div>
 ` + pagerBarDefineHTML + `
 {{template "pagerbar" .PagerTop}}
@@ -621,9 +622,9 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
 <colgroup><col style="width:12%"><col style="width:21%"><col style="width:12%"><col style="width:15%"><col style="width:9%"><col style="width:12%"><col style="width:5%"><col style="width:9%"><col style="width:5%"></colgroup>
 <tr>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th>Last renewed</th><th>Type</th><th>Kind</th><th></th></tr>
 {{range .Rows}}
-<tr data-scope="{{.Scope}}" data-ip="{{.IP}}">
+<tr data-scope="{{.Scope}}" data-ip="{{.IP}}" data-tn="{{or .Given .Client}}" data-tw="{{.IP}}" data-tscope="{{.Scope}}">
   <td style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><a href="/scopes/{{.Scope}}">{{.Scope}}</a></td>
-  <td style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Client}}{{if .Given}} ({{.Given}}){{end}}">{{or .Client "—"}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}</td>
+  <td data-nt-cell style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Client}}{{if .Given}} ({{.Given}}){{end}}">{{or .Client "—"}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}</td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.IP}}<span data-alive style="display:inline-block;width:1.2em;text-align:center"></span></td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.MAC}}{{if .Private}} <span class="dim" title="A private (randomized) MAC address: the device may use a different one on another network, so a reservation or block by this MAC can stop matching.">P</span>{{end}}</td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.TTL}}</td>
@@ -634,6 +635,7 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
   <div class="row-menu-list" role="menu">
   {{if .Unknown}}<button type="button" role="menuitem" data-res data-mode="reserve" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="" title="Reserve this address for this MAC; staged as a pending change">Reserve…</button>{{end}}
   <button type="button" role="menuitem" data-check title="Ask the serving node whether this address answers ARP right now">Check now</button>
+  <button type="button" role="menuitem" data-ntest title="The probe host asks DNS for the names of this entry">Test name</button>
   {{if and (not .Reserved) (not .Unknown)}}<button type="button" role="menuitem" data-devnames data-mac="{{.MAC}}" data-ip="{{.IP}}" data-names="{{.ShelfNames}}" data-back="hosts" title="Give this client extra DNS names; it stays dynamic">DNS names…</button>
   <button type="button" role="menuitem" data-res data-mode="static" data-scope="{{.Scope}}" data-mac="{{.MAC}}" data-ip="{{.IP}}" data-name="{{.Name}}" title="Open the reservation editor with this lease: address, name, client ID and extra names">Make static…</button>
   <form method="post" action="/scopes/{{.Scope}}/leases/release" onsubmit="return confirm('Release lease {{.IP}} ({{.MAC}})? The client will need to request an address again.')"><input type="hidden" name="mac" value="{{.MAC}}"><input type="hidden" name="ip" value="{{.IP}}"><button type="submit" role="menuitem">Release</button></form>{{end}}
@@ -649,7 +651,7 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
 {{template "pagerbar" .PagerBottom}}
 {{if eq .Total 0}}<p class="dim">{{if .Q}}(no host matches the search){{else}}(no hosts yet){{end}}</p>{{end}}
 <p class="dim"><b>Dynamic</b>: a client with an active lease. <b>Reserved</b>: a fixed address from the scope's configuration, listed even when the client is not on the network. <b>Static?</b>: answers on the network with neither lease nor reservation. <b>Time left</b> and <b>Last renewed</b> come from the lease, so they are empty (&mdash;) for hosts without one.</p>
-` + resDialogHTML + devNamesDialogHTML + `` + hostsCheckScript + rowMenuScriptHTML + comboboxScriptHTML))
+` + resDialogHTML + devNamesDialogHTML + `` + hostsCheckScript + nameTestHTML + rowMenuScriptHTML + comboboxScriptHTML))
 
 const hostsCheckScript = `<script>
 (function(){

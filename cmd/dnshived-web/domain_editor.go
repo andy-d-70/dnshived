@@ -25,6 +25,7 @@ type domRow struct {
 	Line                   string
 	Dynamic                bool
 	Title                  string
+	FQDN                   string
 }
 
 // Wildcard marks a record that is stored but not answered.
@@ -142,6 +143,19 @@ func domainRowsFor(cluster config.Cluster, d config.LocalDomain, virtual bool) (
 		}
 	}
 	return static, dyn
+}
+
+// domRowFQDN is the name to ask DNS for; empty for a wildcard, which is not answered.
+func domRowFQDN(host, domain string, virtual bool) string {
+	switch {
+	case isWildcardName(host):
+		return ""
+	case virtual:
+		return host
+	case host == "@":
+		return domain
+	}
+	return host + "." + domain
 }
 
 func ttlText(t int) string {
@@ -317,6 +331,9 @@ func buildDomEditor(cluster config.Cluster, pending bool, q url.Values) domEdito
 	page = min(max(page, 1), pages)
 	start, end := (page-1)*size, min(page*size, len(rows))
 	data.Rows = rows[start:end]
+	for i := range data.Rows {
+		data.Rows[i].FQDN = domRowFQDN(data.Rows[i].Host, cur.Name, virtual)
+	}
 	data.PagerTop, data.PagerBottom = newPagerBars("/config/domains", keep, per, len(rows), page, pages, start, end)
 	data.FilterHidden = hiddenFields(keep, "d", "per", "show", "sort", "dir")
 	data.Headers = domSortHeaders(keep, sortKey, desc)
@@ -610,7 +627,7 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 <form method="get" action="/config/domains">{{range .FilterHidden}}<input type="hidden" name="{{.Name}}" value="{{.Value}}">{{end}}<input type="search" name="q" value="{{.Q}}" placeholder="Search name, type or value…" aria-label="Search records"></form>
 {{range .Chips}}<a class="lchip{{if .Active}} sel{{end}}" href="{{.URL}}">{{.Label}}</a>{{end}}
 <span class="grow"></span>
-{{if not .Virtual}}{{if not .Linked}}<button type="button" class="lbtn" id="imp-open" title="Paste or load a zone file or record lines; you see what is new first">Import…</button><button type="button" class="lbtn" id="mail-open" title="Build SPF, DMARC and DKIM records for this domain; you see what is new first">Mail setup…</button>{{if .Sets}}<button type="button" class="lbtn" id="set-open" title="Add the records of a record set to this domain; you see collisions first">Apply a record set…</button>{{end}}{{end}}<a class="lbtn" href="/config/domains/{{.Domain.Name}}/export" title="Download the records as a zone file">Export</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=csv" title="Download the records as a CSV file: name, ttl, type, data">CSV</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=lines" title="Download the records as text lines, one per record">TXT</a>{{end}}
+{{if not .Virtual}}{{if not .Linked}}<button type="button" class="lbtn" id="imp-open" title="Paste or load a zone file or record lines; you see what is new first">Import…</button><button type="button" class="lbtn" id="mail-open" title="Build SPF, DMARC and DKIM records for this domain; you see what is new first">Mail setup…</button>{{if .Sets}}<button type="button" class="lbtn" id="set-open" title="Add the records of a record set to this domain; you see collisions first">Apply a record set…</button>{{end}}{{end}}<button type="button" class="lbtn" data-ntest-all title="The probe host asks DNS for the records shown">Test shown</button><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export" title="Download the records as a zone file">Export</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=csv" title="Download the records as a CSV file: name, ttl, type, data">CSV</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=lines" title="Download the records as text lines, one per record">TXT</a>{{end}}
 </div>
 {{template "pagerbar" .PagerTop}}
 {{if .BulkActions}}<style>.bulkbar{display:flex;align-items:center;gap:.5rem;min-height:2.4rem;margin:.2rem 0}</style><form method="post" action="/config/domains/{{.Domain.Name}}/bulk" id="bulk-form" class="bulkbar" data-total="{{.Total}}" data-shown="{{len .Rows}}">
@@ -620,14 +637,15 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 <input name="value" id="bulk-value" placeholder="new value" size="24" aria-label="New value" style="display:none">
 <span id="bulk-target-wrap" style="display:none"><select name="target" id="bulk-target" class="js-combo" aria-label="Target domain">{{range .BulkTargets}}<option>{{.}}</option>{{end}}</select></span>
 <input type="hidden" name="q" value="{{.Q}}"><input type="hidden" name="show" value="{{.Show}}"><input type="hidden" name="all" id="bulk-all" value="">
-<button type="submit" class="btn-primary sm">Preview…</button> <a href="#" id="bulk-allmatch" style="display:none"></a></span></form>{{end}}
+<button type="submit" class="btn-primary sm">Preview…</button> <button type="button" class="lbtn" data-ntest-checked>Test names</button> <a href="#" id="bulk-allmatch" style="display:none"></a></span></form>{{end}}
 <div class="table-wrap"><table class="list-table dom-table" border="1" cellpadding="4">
 <colgroup><col style="width:2.2rem"><col style="width:22%"><col style="width:7%"><col><col style="width:7%"><col style="width:3.5rem"></colgroup>
 <tr><th>{{if .BulkActions}}<input type="checkbox" id="sel-all" aria-label="Select the shown records">{{end}}</th>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
-{{range .Rows}}<tr>
+{{range .Rows}}<tr data-tn="{{.FQDN}}" data-tt="{{.Type}}" data-tw="{{.Value}}">
 <td style="text-align:center">{{if and .Line $.BulkActions}}<input type="checkbox" class="sel" name="line" value="{{.Line}}" form="bulk-form" aria-label="Select {{.Host}} {{.Type}}">{{end}}</td>
-<td class="mono">{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}{{if .Wildcard}} <span class="chip warn" title="This version does not answer wildcard records: clients asking for names under it get no address from this record. Add the names you need one by one.">not answered</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
+<td class="mono" data-nt-cell>{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}{{if .Wildcard}} <span class="chip warn" title="This version does not answer wildcard records: clients asking for names under it get no address from this record. Add the names you need one by one.">not answered</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
 <td style="width:3rem;text-align:center">{{if .Line}}{{if not $.Linked}}<details class="row-menu"><summary aria-haspopup="menu" title="actions">&#9776;</summary><div class="row-menu-list" role="menu">
+<button type="button" role="menuitem" data-ntest title="The probe host asks DNS for the names of this entry">Test name</button>
 <button type="button" role="menuitem" class="rec-edit" data-line="{{.Line}}">Edit…</button>
 <form method="post" action="/config/domains/{{$.Domain.Name}}/bulk/stage"><input type="hidden" name="action" value="{{if .Off}}enable{{else}}disable{{end}}"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem">{{if .Off}}Enable{{else}}Disable{{end}}</button></form>
 {{if or (eq .Type "A") (eq .Type "AAAA") (eq .Type "CNAME")}}<form method="post" action="/config/domains/{{$.Domain.Name}}/template" onsubmit="var n=prompt('Name of the record set made from {{.Host}} (its records, service records and aliases):','{{.Host}}');if(!n)return false;this.set_name.value=n;return true"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="set_name"><button type="submit" role="menuitem">Make a record set…</button></form>{{end}}
@@ -738,5 +756,5 @@ if(bf){
 var c=document.getElementById('rec-cancel');if(c&&dlg)c.addEventListener('click',function(){dlg.close()});
 })();
 </script>
-` + rowMenuScriptHTML + comboboxScriptHTML + `
+` + nameTestHTML + rowMenuScriptHTML + comboboxScriptHTML + `
 `))

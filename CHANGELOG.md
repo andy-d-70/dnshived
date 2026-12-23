@@ -9,6 +9,7 @@
 \+ Names in use are listed while typing a name, with a copy button\
 \+ A DNS name already in use is refused on save\
 \+ Local domain names can be picked as probe DNS checks, with search\
+\+ Test given DNS names from the probe host, in the client lists and under Hostnames\
 \- The warning about a refused dnsmasq file goes once dnsmasq is retired\
 \- Long warnings in the health checks wrap instead of being cut off\
 \- The DNS editor buttons Import, Mail setup and record sets have one height\

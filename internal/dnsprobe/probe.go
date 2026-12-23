@@ -58,6 +58,7 @@ type Result struct {
 	RCode    int // valid only when Answered
 	Latency  time.Duration
 	Data     string
+	All      []string // every answer of the queried type, Data first
 }
 
 // Probe sends one qtype-record query for qname (DefaultQName/DefaultQType
@@ -103,11 +104,15 @@ func ProbeAddr(hostport string, qname string, qtype string, timeout time.Duratio
 		if err != nil {
 			return Result{Answered: false}, nil // timeout — not an error, just "no answer"
 		}
-		rcode, data, ok := parseResponse(buf[:n], id, qtypeNum)
+		rcode, all, ok := parseAnswers(buf[:n], id, qtypeNum)
 		if !ok {
 			continue // not our transaction — keep waiting until the deadline
 		}
-		return Result{Answered: true, RCode: rcode, Latency: time.Since(start), Data: data}, nil
+		res := Result{Answered: true, RCode: rcode, Latency: time.Since(start), All: all}
+		if len(all) > 0 {
+			res.Data = all[0]
+		}
+		return res, nil
 	}
 }
 
@@ -192,19 +197,28 @@ func decodeName(msg []byte, offset int) (name string, consumed int, err error) {
 	return strings.Join(labels, ".") + ".", realConsumed, nil
 }
 
-// parseResponse checks the fixed 12-byte header and, for a matching-ID
-// response, decodes the first answer record matching qtype; ok=false means
-// not our transaction.
+// parseResponse is parseAnswers cut to the first answer.
 func parseResponse(msg []byte, id uint16, qtype uint16) (rcode int, data string, ok bool) {
+	rcode, all, ok := parseAnswers(msg, id, qtype)
+	if len(all) > 0 {
+		data = all[0]
+	}
+	return rcode, data, ok
+}
+
+// parseAnswers checks the fixed 12-byte header and, for a matching-ID
+// response, decodes the answer records matching qtype; ok=false means
+// not our transaction.
+func parseAnswers(msg []byte, id uint16, qtype uint16) (rcode int, all []string, ok bool) {
 	if len(msg) < 12 {
-		return 0, "", false
+		return 0, nil, false
 	}
 	if binary.BigEndian.Uint16(msg[0:2]) != id {
-		return 0, "", false
+		return 0, nil, false
 	}
 	flags := binary.BigEndian.Uint16(msg[2:4])
 	if flags&flagsQR == 0 {
-		return 0, "", false // a query, not a response — not what we're waiting for
+		return 0, nil, false // a query, not a response — not what we're waiting for
 	}
 	rcode = int(flags & 0x000F)
 
@@ -215,7 +229,7 @@ func parseResponse(msg []byte, id uint16, qtype uint16) (rcode int, data string,
 	for i := 0; i < qdcount; i++ {
 		_, n, err := decodeName(msg, pos)
 		if err != nil {
-			return rcode, "", true // header matched; malformed body doesn't change Answered
+			return rcode, nil, true // header matched; malformed body doesn't change Answered
 		}
 		pos += n + 4 // QTYPE(2) + QCLASS(2)
 	}
@@ -239,12 +253,11 @@ func parseResponse(msg []byte, id uint16, qtype uint16) (rcode int, data string,
 			break
 		}
 		if rrType == qtype {
-			data = decodeRData(msg, rdataStart, msg[rdataStart:rdataStart+rdlength], rrType)
-			return rcode, data, true
+			all = append(all, decodeRData(msg, rdataStart, msg[rdataStart:rdataStart+rdlength], rrType))
 		}
 		pos = rdataStart + rdlength
 	}
-	return rcode, "", true
+	return rcode, all, true
 }
 
 // decodeRData decodes one answer record's RDATA into Result.Data's
