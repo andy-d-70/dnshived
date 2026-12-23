@@ -14,6 +14,7 @@
 \- The warning about a refused dnsmasq file goes once dnsmasq is retired\
 \- Long warnings in the health checks wrap instead of being cut off\
 \- The DNS editor buttons Import, Mail setup and record sets have one height\
+\- The Pending changes button stays readable while its own page is open\
 ~ The installer offers releases and only the newest development build\
 ~ Reservation names also resolve under the local domain\
 ~ The web interface names dnsmasq only where it still runs\

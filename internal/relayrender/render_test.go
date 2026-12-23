@@ -350,7 +350,7 @@ func TestLoadConfig_OldRelayJSONWithoutOptionalLimits(t *testing.T) {
 func TestRender_CarriesNodeIDAndCoreCount(t *testing.T) {
 	c := testCluster()
 	c.NodeID = "core-1-701bf1ca87ae"
-	c.Peers = []string{"192.168.0.52:9443", "192.168.0.26:9443"}
+	c.Peers = []string{"192.0.2.12:9443", "192.0.2.13:9443"}
 	cfg, err := RenderRelayConfig(c, "")
 	if err != nil {
 		t.Fatal(err)

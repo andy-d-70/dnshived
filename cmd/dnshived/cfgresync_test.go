@@ -33,7 +33,7 @@ func logLevelOf(t *testing.T, c *testCore) any {
 }
 
 // diverge makes c's configuration hold value outside the journal, with a matching stamp: what the faulty voter
-// counts left on the lab cores.
+// counts left on the cores.
 func diverge(t *testing.T, c *testCore, value string) {
 	t.Helper()
 	tree, rev, sum, err := c.j.doc.Load()

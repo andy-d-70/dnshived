@@ -624,7 +624,7 @@ var hostsTmpl = template.Must(newTemplate("hosts").Parse(`<!doctype html>
 {{range .Rows}}
 <tr data-scope="{{.Scope}}" data-ip="{{.IP}}" data-tn="{{or .Given .Client}}" data-tw="{{.IP}}" data-tscope="{{.Scope}}">
   <td style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><a href="/scopes/{{.Scope}}">{{.Scope}}</a></td>
-  <td data-nt-cell style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{.Client}}{{if .Given}} ({{.Given}}){{end}}">{{or .Client "—"}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}</td>
+  <td data-nt-cell style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="{{if .Client}}{{.Client}}{{if .Given}} ({{.Given}}){{end}}{{else}}{{.Given}}{{end}}">{{if .Client}}{{.Client}}{{if .Given}} <span class="dim">({{.Given}})</span>{{end}}{{else}}{{or .Given "—"}}{{end}}</td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.IP}}<span data-alive style="display:inline-block;width:1.2em;text-align:center"></span></td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap">{{.MAC}}{{if .Private}} <span class="dim" title="A private (randomized) MAC address: the device may use a different one on another network, so a reservation or block by this MAC can stop matching.">P</span>{{end}}</td>
   <td style="font-variant-numeric:tabular-nums;white-space:nowrap"{{with .NoLeaseWhy}} title="{{.}}"{{end}}>{{.TTL}}</td>

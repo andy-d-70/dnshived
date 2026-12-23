@@ -13,7 +13,7 @@ import (
 )
 
 // The central server picks other free addresses than the shadow would. The shadow must follow the central
-// server's offers too, or its own offers block the addresses the central server hands out (found on the lab:
+// server's offers too, or its own offers block the addresses the central server hands out (seen as
 // "central ACK, own NAK" while clients took the offered address).
 func TestShadow_FollowsTheCentralServersOffers(t *testing.T) {
 	r, _, ci := newShadowRelay(t)

@@ -624,7 +624,7 @@ border:1px solid var(--accent);border-radius:7px;font-size:var(--fs-md);font-wei
 display:inline-flex;align-items:center;justify-content:center;white-space:nowrap}
 #pending-marker{position:absolute;right:.3rem;top:50%;transform:translateY(-50%);margin:0!important;font-size:.6rem}
 .nav-outer .nav-pending-btn:hover{background:var(--accent);opacity:.9}
-.nav-outer .nav-pending-btn[aria-current=page]{box-shadow:inset 0 -2px 0 var(--on-accent)}
+.nav-outer .nav-pending-btn[aria-current=page]{background:var(--accent);box-shadow:inset 0 -2px 0 var(--on-accent)}
 .nav-theme-select{flex-shrink:0;align-self:center}
 /* the label changes with the theme; a fixed width keeps the buttons beside it from moving */
 #theme_switcher{width:5.6rem;text-align:center}
