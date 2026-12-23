@@ -135,6 +135,12 @@ func directUpstreams(list []string) *[]string {
 func (a *Agent) retireDnsmasq(name string, hash *string) error {
 	a.mu.Lock()
 	*hash = ""
+	// A configuration dnsmasq refused is no longer waiting for anything.
+	path := coreDNSConfigPath(a.dataDir)
+	if name == "core-dhcp" {
+		path = coreDHCPConfigPath(a.dataDir)
+	}
+	delete(a.refusedConfigs, path)
 	a.mu.Unlock()
 	if !a.unitActive("dnshived-dnsmasq@" + name + ".service") {
 		return nil

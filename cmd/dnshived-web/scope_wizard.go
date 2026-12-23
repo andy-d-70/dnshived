@@ -261,7 +261,7 @@ dhcp_options, replacing (not adding to) the default.</p>
 <button type="submit" name="action" value="step2">&larr; Back</button>
 <button type="submit" name="action" value="review">Next &rarr;</button>
 <h2>3. DNS options</h2>
-<p><span class="info-ico" title="DHCP option 6 — the DNS server(s) clients are told to use. dnshived (default) means dnsmasq's own built-in self-advertisement, no override needed. Other lets you point clients at a different resolver, or list several separated by commas.">&#9432;</span> DNS server for clients (option 6)</p>
+<p><span class="info-ico" title="DHCP option 6 — the DNS server(s) clients are told to use. dnshived (default) means this cluster itself, no override needed. Other lets you point clients at a different resolver, or list several separated by commas.">&#9432;</span> DNS server for clients (option 6)</p>
 <label><input type="radio" name="client_dns_choice" value="dnshived" {{if not .ClientDNSServerText}}checked{{end}} onclick="document.getElementById('w_client_dns_server').disabled=true"> dnshived (default)</label>
 &nbsp;&nbsp;
 <label><input type="radio" id="w_client_dns_server_other" name="client_dns_choice" value="other" {{if .ClientDNSServerText}}checked{{end}} onclick="document.getElementById('w_client_dns_server').disabled=false"> other</label>

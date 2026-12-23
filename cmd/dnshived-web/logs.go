@@ -141,8 +141,8 @@ scripting/diffing): <a href="/audit" onclick="return showLogModal('Audit log (ra
 </section>
 
 <section class="tab-pane" id="daemons" data-tab="Daemon logs" data-tab-order="3">
-<h2>Daemon logs (incl. dnsmasq)</h2>
-
+<h2>Daemon logs{{if .Dnsmasq}} (incl. dnsmasq){{end}}</h2>
+{{if .Dnsmasq}}
 <h3>dnsmasq (shared central instances)</h3>
 <p class="dim">The shared central dnsmasq instances every scope's real
 DHCP/DNS flows through since the "relay everywhere" cutover — links
@@ -155,6 +155,7 @@ open the real tail in a popup.</p>
 </ul>
 {{end}}
 {{if not .DnsmasqLogNodes}}<p class="dim">(no core nodes configured)</p>{{end}}
+{{end}}
 
 <h3>Node daemons (dnshived, dnshived-web, dnshived-helper, keepalived, relays)</h3>
 <p class="dim">These log to the systemd journal only (no per-daemon log
@@ -197,6 +198,8 @@ type logsPageData struct {
 	Filters []string
 	Current string
 	Audit   []auditSectionRow
+	// Dnsmasq is false once the cluster serves DHCP and DNS itself.
+	Dnsmasq bool
 	// DnsmasqLogNodes: one row per configured core node.
 	DnsmasqLogNodes []daemonLogNodeRow
 	DaemonLogNodes  []daemonLogNodeRow
@@ -332,6 +335,9 @@ func handleLogs(ref *configRef) http.HandlerFunc {
 			}
 		}
 
+		c, _, _, cfgErr := currentEditableConfig(nodes)
+		dnsmasq := cfgErr != nil || !c.OwnServers
+
 		var daemonLogNodes []daemonLogNodeRow
 		for _, n := range nodes {
 			daemonLogNodes = append(daemonLogNodes, daemonLogNodeRow{Node: n.Name, NodeClass: roleClass(n.Name), Units: coreDaemonLogUnits})
@@ -346,6 +352,7 @@ func handleLogs(ref *configRef) http.HandlerFunc {
 			Filters:             filters,
 			Current:             filter,
 			Audit:               audit,
+			Dnsmasq:             dnsmasq,
 			DnsmasqLogNodes:     dnsmasqLogNodes,
 			DaemonLogNodes:      daemonLogNodes,
 			ProbeDaemonLogNodes: probeDaemonLogNodes,

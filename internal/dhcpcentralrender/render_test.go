@@ -116,7 +116,7 @@ func TestRender_TagScopesCustomDHCPOptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if !strings.Contains(out, "dhcp-option=tag:av-dante,option:66,192.0.2.5") {
+	if !strings.Contains(out, "dhcp-option=tag:av-dante,66,192.0.2.5") {
 		t.Errorf("av-dante's own DHCPOptions must be tag-scoped to av-dante; got:\n%s", out)
 	}
 }
@@ -206,10 +206,10 @@ func TestRender_FallsBackToClusterDefaultDHCPOptionsWhenScopeHasNone(t *testing.
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
-	if !strings.Contains(out, "dhcp-option=tag:office,option:42,192.0.2.1") {
+	if !strings.Contains(out, "dhcp-option=tag:office,42,192.0.2.1") {
 		t.Errorf("office should inherit tag-scoped DefaultDHCPOptions; got:\n%s", out)
 	}
-	if strings.Contains(out, "dhcp-option=tag:av-dante,option:42,192.0.2.1") {
+	if strings.Contains(out, "dhcp-option=tag:av-dante,42,192.0.2.1") {
 		t.Errorf("av-dante has its own DHCPOptions and must NOT also inherit the cluster default; got:\n%s", out)
 	}
 }

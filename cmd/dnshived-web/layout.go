@@ -688,6 +688,7 @@ button.btn-sm,.row-menu>summary{min-height:36px}
 .checks li.dim::before{content:"·";color:var(--muted)}
 .checks li{color:var(--text);font-weight:400}
 .checks li b{font-weight:600;flex:none}
+.checks li.warn,.checks li.crit{white-space:normal;overflow-wrap:anywhere}
 .banner.warn{border-left-color:var(--warn)}
 .banner.crit{border-left-color:var(--crit)}
 table.small th,table.small td{padding:.3rem .5rem;font-size:var(--fs-md)}

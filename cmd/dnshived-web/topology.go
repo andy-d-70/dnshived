@@ -133,6 +133,10 @@ func buildTopologyNode(node NodeConfig, st nodeStatus, statErr error, c config.C
 		if servingSet[name] {
 			badge, badgeClass = "serving", "ok"
 		}
+		unit := ""
+		if !c.OwnServers {
+			unit = scopeDnsmasqUnit(name)
+		}
 		byParent[sc.Parent] = append(byParent[sc.Parent], topologyVLAN{
 			ScopeName:       name,
 			VLANID:          sc.VLANID,
@@ -141,7 +145,7 @@ func buildTopologyNode(node NodeConfig, st nodeStatus, statErr error, c config.C
 			VIP:             sc.VIP,
 			VRRPID:          sc.VRRPID,
 			PreferredWorker: sc.PreferredWorker,
-			DnsmasqUnit:     scopeDnsmasqUnit(name),
+			DnsmasqUnit:     unit,
 			Badge:           badge,
 			BadgeClass:      badgeClass,
 			Color:           sc.Color,
@@ -691,7 +695,7 @@ var topologyTmpl = template.Must(newTemplate("topology").Parse(`<!doctype html>
 ` + navHTML + `
 ` + scopesTopologyHead + `
 
-<p class="dim">Physical wiring: interface &rarr; VLAN &rarr; IP &rarr; VRRP &rarr; dnsmasq. Combined
+<p class="dim">Physical wiring: interface &rarr; VLAN &rarr; IP &rarr; VRRP &rarr; DHCP and DNS. Combined
 view groups every scope with its worker(s) and probe status in one card; split view shows each
 node's own full tree.</p>
 

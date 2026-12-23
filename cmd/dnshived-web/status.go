@@ -1382,7 +1382,7 @@ setting once every node is reachable.</strong></p>
 <li class="{{.TrunksClass}}" title="{{if .TrunksTitle}}{{.TrunksTitle}}{{else}}every configured trunk on every stable core: verified once that node has heard a topology beacon from another core on it, assumed while nothing has been heard{{end}}"><b>Trunks</b> {{.TrunksText}}</li>
 <li class="{{.ArbiterQuorumClass}}" title="every core hands out witness tokens; a scope is served only with grants from 2 of the 3 cores, shown here are the cores that answer"><b>Witness quorum</b> {{.ArbiterQuorumText}}</li>
 <li class="{{if eq .Witness "healthy"}}ok{{else}}warn{{end}}" title="the time-limited token that authorizes a node to keep a scope's DHCP gate open — renewed continuously while healthy; a node that stops renewing (crash, network loss) has its gate close automatically once its current token expires, which is what actually prevents two nodes serving the same scope at once. Shown: witness state, then how many tokens are active"><b>Witness</b> {{.Witness}} · {{.ActiveTokens}} active</li>
-<li class="{{.DaemonSummaryClass}}" title="systemd unit health (dnshived itself, dnsmasq, keepalived, relays, ...) on every node; independent of State: a unit can be unhealthy while the cluster's own quorum logic stays fine, and vice versa"><b>Daemons</b> {{.DaemonSummary}} <a href="/daemons">details →</a></li>
+<li class="{{.DaemonSummaryClass}}" title="systemd unit health (dnshived itself, keepalived, relays, ...) on every node; independent of State: a unit can be unhealthy while the cluster's own quorum logic stays fine, and vice versa"><b>Daemons</b> {{.DaemonSummary}} <a href="/daemons">details →</a></li>
 </ul>
 </section>
 <section class="card card-wide" id="events-card" data-w="events">

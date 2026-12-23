@@ -313,3 +313,25 @@ func TestStatusTmpl_RendersRecentEventsCard(t *testing.T) {
 		t.Error("an empty event list must say so")
 	}
 }
+
+func TestHandleLogs_NoDnsmasqSectionWhenServingItself(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/candidate":
+			_, _ = w.Write([]byte(`{"exists":false}`))
+		case "/api/v1/config":
+			_, _ = w.Write([]byte(`{"own_servers":true}`))
+		default:
+			_, _ = w.Write([]byte("{}"))
+		}
+	}))
+	defer srv.Close()
+
+	cfg := &WebConfig{Nodes: []NodeConfig{{Name: "core-1", Addr: strings.TrimPrefix(srv.URL, "http://")}}}
+	rec := httptest.NewRecorder()
+	handleLogs(newConfigRef(cfg))(rec, httptest.NewRequest(http.MethodGet, "/logs", nil))
+
+	if body := rec.Body.String(); strings.Contains(body, "dnsmasq") || !strings.Contains(body, "Daemon logs") {
+		t.Errorf("expected the daemon logs without any dnsmasq section, got:\n%s", body)
+	}
+}

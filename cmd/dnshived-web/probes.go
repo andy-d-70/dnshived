@@ -875,7 +875,7 @@ check, only your list is used.</p>
 <button type="button" onclick="addSelectedDNSChecks()">+ add selected</button>
 <span class="dim">— only <a href="/config/dns">global_dns_records</a> names
 are offered: a scope-local name only resolves against that one scope's own
-dnsmasq, but this check runs against every scope, so a local-only name
+DNS, but this check runs against every scope, so a local-only name
 would spuriously fail everywhere else.</span></p>
 <script>
 function addSelectedDNSChecks(){

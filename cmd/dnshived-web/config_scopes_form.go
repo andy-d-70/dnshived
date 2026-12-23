@@ -111,7 +111,7 @@ function confirmScopesSave(){
   });
   if(toDelete.length > 0){
     return confirm('This will stage the DELETION of ' + toDelete.length + ' scope(s) (' + toDelete.join(', ') +
-      ') as a pending change — their VLAN interface, DHCP gate, and dnsmasq unit are only actually torn down ' +
+      ') as a pending change — their VLAN interface, DHCP gate, and DHCP and DNS service are only actually torn down ' +
       'once you commit from Pending changes. Continue?');
   }
   return confirm('This will stage the whole scope set as a pending change on every configured node — nothing is applied until you commit it. Continue?');
@@ -148,8 +148,8 @@ see docs/SCOPE_LIFECYCLE.md). Cluster-wide settings (tokens, platform,
 etc.) live on their own page: <a href="/config">edit cluster &rarr;</a>. DNS/
 DHCP defaults live on another: <a href="/config/dhcp">edit DHCP
 &rarr;</a>, DNS on <a href="/config/dns">edit DNS &rarr;</a>. Each row's "edit &#8599;" link
-opens that scope's own full detail page (live leases, VRRP/serving state,
-dnsmasq log) in a new tab — this table stays for fast bulk edits across many
+opens that scope's own full detail page (live leases, VRRP/serving state)
+ in a new tab — this table stays for fast bulk edits across many
 scopes at once.</p>
 
 <input type="text" id="scope-search" class="scope-search" placeholder="search scopes… (name, VLAN, VIP, gateway, DNS entries — anything)" oninput="filterScopes()">

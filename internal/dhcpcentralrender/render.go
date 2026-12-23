@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -17,6 +18,9 @@ import (
 	"dnshived/internal/dnsmasqrender"
 	"dnshived/internal/trunkaddr"
 )
+
+// dnsmasq takes option: before a name only; our own server also reads "option:252".
+var numberedOption = regexp.MustCompile(`(^|,)\s*option:([0-9]+\b)`)
 
 const DefaultAddress = "127.0.0.21"
 
@@ -202,7 +206,7 @@ func renderScopes(buf *strings.Builder, cluster config.Cluster, names []string, 
 			fmt.Fprintf(buf, "dhcp-option=tag:%s,option:dns-server,%s\n", name, ans.DNSServers)
 		}
 		for _, opt := range ans.Options {
-			fmt.Fprintf(buf, "dhcp-option=tag:%s,%s\n", name, opt)
+			fmt.Fprintf(buf, "dhcp-option=tag:%s,%s\n", name, numberedOption.ReplaceAllString(opt, "$1$2"))
 		}
 
 		allReservations = append(allReservations, sc.Reservations...)

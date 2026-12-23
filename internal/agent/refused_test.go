@@ -27,3 +27,19 @@ func TestRefusedConfig_QuotesTheLineAndIsForgottenWithoutDnsmasq(t *testing.T) {
 		t.Errorf("still reported: %v", got)
 	}
 }
+
+func TestRetireDnsmasqForgetsItsRefusal(t *testing.T) {
+	a := &Agent{dataDir: t.TempDir()}
+	a.refusedConfigs = map[string]refusedConfig{
+		coreDHCPConfigPath(a.dataDir): {why: "x", what: "central DHCP"},
+		coreDNSConfigPath(a.dataDir):  {why: "y", what: "central DNS"},
+	}
+	var hash string
+	if err := a.retireDnsmasq("core-dhcp", &hash); err != nil {
+		t.Fatal(err)
+	}
+	got := a.RefusedConfigs()
+	if len(got) != 1 || !strings.Contains(got[0], "central DNS") {
+		t.Fatalf("only the retired service's refusal goes: %v", got)
+	}
+}

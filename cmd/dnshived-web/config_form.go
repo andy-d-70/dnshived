@@ -80,7 +80,7 @@ moved to <a href="/probes">probes &rarr;</a>.</p>
 </section>
 <section class="tab-pane" id="tab-addresses" data-tab="DNS &amp; DHCP addresses" data-tab-order="3">
 <h2 id="dns">Core DNS/DHCP addresses</h2>
-<p class="dim">Loopback bind addresses of the two central dnsmasq instances on every node:
+<p class="dim">Used only while own_servers is off: the loopback bind addresses of the two central dnsmasq instances on every node:
 dnsmasq.central (DNS) and the central DHCP. Cluster-wide, identical on every
 node (unlike node_ip). Blank = the built-in default (127.0.0.42 and
 127.0.0.21). Checked on save: a real IPv4 address in 127.0.0.0/8, not
@@ -90,7 +90,7 @@ two must differ. Changing either needs a daemon restart.</p>
 <tr><td>core_dns_address</td><td><input name="core_dns_address" value="{{.Cluster.CoreDNSAddress}}" size="20" placeholder="127.0.0.42"></td></tr>
 <tr><td>core_dhcp_address</td><td><input name="core_dhcp_address" value="{{.Cluster.CoreDHCPAddress}}" size="20" placeholder="127.0.0.21"></td></tr>
 <tr><td>own_servers<br><small class="dim">serve DHCP and DNS without dnsmasq: every scope is answered by the relays' own DHCP server, and the DNS relay answers and forwards itself. A cluster upgraded from a release with dnsmasq switches it on by itself once every core is up to date, has copied the leases, and every scope can be answered. Switching it off keeps dnsmasq (it must still be installed on every core).</small></td><td><input type="checkbox" name="own_servers" value="1" {{if .Cluster.OwnServers}}checked{{end}}></td></tr>
-<tr><td>core_dns_query_logging<br><small class="dim">real per-query logging for dnsmasq.central (DNS query volume is typically far higher than DHCP transaction volume — off by default). View the result on <a href="/logs#daemons">Logs → Daemon logs</a> once enabled.</small></td><td><input type="checkbox" name="core_dns_query_logging" value="1" {{if .Cluster.CoreDNSQueryLogging}}checked{{end}}></td></tr>
+<tr><td>core_dns_query_logging<br><small class="dim">used only while own_servers is off: real per-query logging for dnsmasq.central (DNS query volume is typically far higher than DHCP transaction volume — off by default). View the result on <a href="/logs#daemons">Logs → Daemon logs</a> once enabled.</small></td><td><input type="checkbox" name="core_dns_query_logging" value="1" {{if .Cluster.CoreDNSQueryLogging}}checked{{end}}></td></tr>
 <tr><td>dns_rebind_protection<br><small class="dim">do not pass on a resolver's answers that point into a private network (DNS rebinding). Domains with a server of their own are always allowed. Works while own_servers is on; off by default.</small></td><td><input type="checkbox" name="dns_rebind_protection" value="1" {{if .Cluster.DNSRebindProtection}}checked{{end}}></td></tr>
 <tr><td>dns_rebind_allow<br><small class="dim">domains your resolver may answer with private addresses, one per line, e.g. corp.example</small></td><td><textarea name="dns_rebind_allow" rows="3" cols="40" data-line-list>{{range .Cluster.DNSRebindAllow}}{{.}}
 {{end}}</textarea></td></tr>

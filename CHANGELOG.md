@@ -8,7 +8,10 @@
 \+ Client names shown as `client (name.domain)` on Hosts and scope pages\
 \+ Names in use are listed while typing a name, with a copy button\
 \+ A DNS name already in use is refused on save\
+\- The warning about a refused dnsmasq file goes once dnsmasq is retired\
+\- Long warnings in the health checks wrap instead of being cut off\
 ~ Reservation names also resolve under the local domain\
+~ The web interface names dnsmasq only where it still runs\
 ~ The old reserved lease is released when a device moves
 
 ### Quieter logs
