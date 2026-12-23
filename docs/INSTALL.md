@@ -103,12 +103,12 @@ node's keys and is readable by root only. In a cluster, update one node at
 a time and wait until it is stable again. Without questions:
 `install.sh --non-interactive --version v<release>`.
 
-The list also shows development builds: branches on the git server with a
-version newer than the installed one, marked as not released and meant for
-testing. The default answer is the newest release, or staying where you are
+Besides the releases the menu offers the newest development build: the
+highest version newer than the installed one on a branch of the git server,
+marked as not released and meant for testing. The default answer is the newest release, or staying where you are
 when there is no newer release. `install.sh --list` shows every release, subrelease and branch version
 with its date, compared with the installed one; `install.sh --branch <name>` installs one
-without the menu. The menu also lists older versions, marked as a downgrade: choosing one asks you to type `downgrade`, takes the usual copy of the configuration and data, and then installs that version with the current installer. A downgrade is not tested; `--version` and `--branch` still refuse older versions. A first install always takes the newest release. Before it offers anything, the script moves a clone that sits on a branch up to the branch's state on the git server and restarts itself; a clone on a release tag, with local commits or with changed files is left as it is.
+without the menu. Other builds are installed with `--branch`. The menu also lists older releases, marked as a downgrade: choosing one asks you to type `downgrade`, takes the usual copy of the configuration and data, and then installs that version with the current installer. A downgrade is not tested; `--version` and `--branch` still refuse older versions. A first install always takes the newest release. Before it offers anything, the script moves a clone that sits on a branch up to the branch's state on the git server and restarts itself; a clone on a release tag, with local commits or with changed files is left as it is.
 
 Every run is logged in `/var/log/dnshived-install.log`, without the login
 code. A failed update can be undone only by installing the earlier package

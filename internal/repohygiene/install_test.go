@@ -165,6 +165,7 @@ func buildRepo(t *testing.T) string {
 	branch("work/0.9.11", "v0.9.10", "0.9.11~dev-1", true)
 	branch("work/old", "v0.9.8.12", "0.9.8.1", true)
 	branch("work/bare", "v0.9.8.11", "0.9.12~dev-1", false)
+	branch("dependabot/go_modules/x", "v0.9.10", "0.9.13~dev-1", true)
 	gitRun(t, up, "checkout", "-q", "-B", "main", "v0.9.10")
 	clone := filepath.Join(t.TempDir(), "clone")
 	gitRun(t, up, "clone", "-q", up, clone)
@@ -199,7 +200,7 @@ func TestInstallDevBuilds(t *testing.T) {
 			t.Fatal(err, out)
 		}
 		if got := branches(out); !strings.Contains(got, "work/0.9.9=0.9.9~dev-3") || !strings.Contains(got, "work/0.9.11=0.9.11~dev-1") ||
-			strings.Contains(got, "old") || strings.Contains(got, "bare") || strings.Contains(got, "main") {
+			strings.Contains(got, "old") || strings.Contains(got, "bare") || strings.Contains(got, "dependabot") || strings.Contains(got, "main") {
 			t.Errorf("builds = %q", got)
 		}
 	})
@@ -236,6 +237,12 @@ func TestInstallDevBuilds(t *testing.T) {
 	choose := func(stdin, have, branch string, interactive int) (string, error) {
 		return run(stdin, `interactive=$1 want_version= want_branch=$2; choose_release "$3"; echo "chosen=$chosen stay=$stay"`, fmt.Sprint(interactive), branch, have)
 	}
+	t.Run("the menu offers only the newest build", func(t *testing.T) {
+		menu, _ := choose("0\n", "0.9.8.11.1", "", 1)
+		if !strings.Contains(menu, "work/0.9.11") || strings.Contains(menu, "work/0.9.9") || strings.Contains(menu, "dependabot") {
+			t.Errorf("%s", menu)
+		}
+	})
 	t.Run("asked for a branch", func(t *testing.T) {
 		if out, err := choose("", "0.9.8.12", "work/0.9.9", 0); err != nil || !strings.HasSuffix(out, "chosen=origin/work/0.9.9 stay=0") {
 			t.Errorf("%v: %s", err, out)
@@ -250,13 +257,13 @@ func TestInstallDevBuilds(t *testing.T) {
 	}
 	t.Run("menu lists releases then builds and takes the release by default", func(t *testing.T) {
 		out, err := choose("\n", "0.9.8.11.1", "", 1)
-		if err != nil || !strings.HasSuffix(out, "chosen=v0.9.10 stay=0") || !strings.Contains(out, "development builds (not released") {
+		if err != nil || !strings.HasSuffix(out, "chosen=v0.9.10 stay=0") || !strings.Contains(out, "newest development build (not released") {
 			t.Errorf("%v: %s", err, out)
 		}
 	})
 	t.Run("menu also offers older versions, a downgrade needs the typed word", func(t *testing.T) {
 		menu, err := choose("0\n", "0.9.11", "", 1)
-		if err != nil || !strings.Contains(menu, "there is no newer release") || !strings.Contains(menu, "older versions") ||
+		if err != nil || !strings.Contains(menu, "there is no newer release") || !strings.Contains(menu, "older releases") ||
 			!regexp.MustCompile(`(?m)^\s+\d+\) v0\.9\.10$`).MatchString(menu) {
 			t.Fatalf("%v: %s", err, menu)
 		}

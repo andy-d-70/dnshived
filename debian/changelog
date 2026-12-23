@@ -1,11 +1,17 @@
+dnshived (0.9.8.13~dev-47) unstable; urgency=medium
+
+  * - The warning about a refused dnsmasq file goes once dnsmasq is retired.
+  * - Long warnings in the health checks wrap instead of being cut off.
+  * ~ The web interface names dnsmasq only where it still runs.
+  * ~ The installer offers releases and only the newest development build.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 23 Dec 2026 03:50:00 +0100
+
 dnshived (0.9.8.13~dev-46) unstable; urgency=medium
 
   * + DNS names for dynamic and shelved clients, names follow the device.
   * + Names in use are listed while typing, a taken DNS name is refused.
-  * - The warning about a refused dnsmasq file goes once dnsmasq is retired.
-  * - Long warnings in the health checks wrap instead of being cut off.
   * ~ The same warning for many scopes is summed up.
-  * ~ The web interface names dnsmasq only where it still runs.
 
  -- Andreas Dunkl <andreas@dunkl.net>  Tue, 22 Dec 2026 19:00:00 +0100
 

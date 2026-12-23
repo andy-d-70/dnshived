@@ -142,7 +142,7 @@ list_versions() {
     echo "branches (development builds, not released):"
     while read -r ref; do
         b=${ref#refs/remotes/origin/}
-        [[ $b != HEAD && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
+        [[ $b != HEAD && $b != dependabot/* && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
         ver=$(repo show "origin/$b:debian/changelog" 2>/dev/null | sed -n '1s/^dnshived (\([^)]*\)).*/\1/p') || true
         [[ -n $ver ]] || continue
         inst="installer"
@@ -172,27 +172,29 @@ refresh_installer() {
     DNSHIVED_REFRESHED=1 exec bash "$APP_DIR/install.sh" ${args[@]+"${args[@]}"}
 }
 
-# development builds: branches on the git server that carry this installer and a version newer than HAVE, newest
-# first, as "branch version date commit" lines; at most LIMIT (default 5)
+# development builds: branches on the git server that carry this installer and a version newer than HAVE, latest
+# commit first, as "branch version date commit" lines; at most LIMIT (default 5)
 dev_builds() {
-    local have=$1 limit=${2:-5} all=${3-} ref b ver n=0
+    local have=$1 limit=${2:-5} ref b ver n=0
     while read -r ref; do
         b=${ref#refs/remotes/origin/}
-        [[ $b != HEAD && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
+        [[ $b != HEAD && $b != dependabot/* && $b =~ ^[A-Za-z0-9._/-]+$ ]] || continue
         repo cat-file -e "origin/$b:install.sh" 2>/dev/null || continue
         ! repo describe --exact-match --tags "origin/$b" >/dev/null 2>&1 || continue
         ver=$(repo show "origin/$b:debian/changelog" 2>/dev/null | sed -n '1s/^dnshived (\([^)]*\)).*/\1/p')
         [[ -n $ver ]] || continue
-        [[ -n $all || -z $have ]] || version_gt "$ver" "$have" || continue
-        [[ -z $all || $ver != "$have" ]] || continue
+        [[ -z $have ]] || version_gt "$ver" "$have" || continue
         printf '%s\t%s\t%s\t%s\n' "$b" "$ver" "$(repo log -1 --format=%cs "origin/$b")" "$(repo rev-parse --short "origin/$b")"
         ((++n < limit)) || break
     done < <(repo for-each-ref --sort=-committerdate --format='%(refname)' refs/remotes/origin)
 }
 
+# the one build the menu offers: the highest version among those newer than HAVE, whatever branch carries it
+latest_build() { dev_builds "$1" 1000 | sort -t $'\t' -k2,2Vr -k3,3r | sed -n 1p; }
+
 # choose_release INSTALLED: sets chosen to a tag or origin/BRANCH, or leaves it empty to stay
 choose_release() {
-    local have=$1 tags=() newer=() older=() builds=() olderbuilds=() names=() tag ver date commit n choice default line first_older
+    local have=$1 tags=() newer=() older=() builds=() names=() tag ver date commit n choice default line first_older
     chosen= stay=0
     if [[ -n ${want_branch-} ]]; then
         line=$(dev_builds "$have" 1000 | awk -F'\t' -v b="$want_branch" '$1 == b') || true
@@ -215,7 +217,7 @@ choose_release() {
         ((!${#newer[@]})) || chosen=${newer[0]}
         return 0
     fi
-    mapfile -t builds < <(dev_builds "$have")
+    mapfile -t builds < <(latest_build "$have")
     if ((!interactive)); then
         if ((!${#newer[@]} && !${#builds[@]})); then
             echo "installed: $have - there is no newer release"
@@ -223,17 +225,13 @@ choose_release() {
         fi
         echo "installed: $have"
         ((!${#newer[@]})) || echo "newest release: ${newer[0]} (use --version ${newer[0]})"
-        ((!${#builds[@]})) || echo "development builds: use --branch NAME (${builds[0]%%$'\t'*} and others)"
+        ((!${#builds[@]})) || echo "newest development build: use --branch ${builds[0]%%$'\t'*}"
         stay=1
         return 0
     fi
     for tag in ${tags[@]+"${tags[@]}"}; do
         if version_gt "$have" "${tag#v}"; then older=("$tag" "${older[@]}"); fi
     done
-    while IFS=$'\t' read -r line ver date commit; do
-        [[ -n $line ]] || continue
-        if version_gt "$have" "$ver"; then olderbuilds+=("$line"$'\t'"$ver"$'\t'"$date"$'\t'"$commit"); fi
-    done < <(dev_builds "$have" 30 all)
     echo "installed: $have"
     if ((${#newer[@]})); then
         echo "newer releases (notes: on the project's GitHub page):"
@@ -243,7 +241,7 @@ choose_release() {
         echo "there is no newer release"
     fi
     if ((${#builds[@]})); then
-        echo "development builds (not released, for testing):"
+        echo "newest development build (not released, for testing):"
         for line in "${builds[@]}"; do
             names+=("origin/${line%%$'\t'*}")
             IFS=$'\t' read -r tag ver date commit <<<"$line"
@@ -251,16 +249,11 @@ choose_release() {
         done
     fi
     first_older=${#names[@]}
-    if ((${#older[@]} || ${#olderbuilds[@]})); then
-        echo "older versions (installing one of these is a downgrade, which is not tested):"
-        for tag in ${older[@]+"${older[@]}"}; do
+    if ((${#older[@]})); then
+        echo "older releases (installing one of these is a downgrade, which is not tested):"
+        for tag in "${older[@]}"; do
             names+=("$tag")
             printf '  %d) %s\n' "${#names[@]}" "$tag"
-        done
-        for line in ${olderbuilds[@]+"${olderbuilds[@]}"}; do
-            names+=("origin/${line%%$'\t'*}")
-            IFS=$'\t' read -r tag ver date commit <<<"$line"
-            printf '  %d) %s  %s  %s  %s\n' "${#names[@]}" "$tag" "$ver" "$date" "$commit"
         done
     fi
     echo "  0) stay on the installed one"
