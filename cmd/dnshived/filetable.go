@@ -6,6 +6,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,11 +46,17 @@ type fileTable struct {
 	chown     func(string) error
 	cfg       *config.Cluster
 	leases    *[]config.DNSRecord
-	files     bool // dns-files.enable
-	direct    bool // dns-direct.enable
-	why       string
-	digest    [32]byte
-	wrote     bool
+	// published are the reservation names of the table last written.
+	published []dnsdata.ReservedName
+	// names were resolved from plan at the lease revision leaseRev.
+	names    []dnsdata.ReservedName
+	plan     *dnsdata.NamePlan
+	leaseRev uint64
+	files    bool // dns-files.enable
+	direct   bool // dns-direct.enable
+	why      string
+	digest   [32]byte
+	wrote    bool
 }
 
 // off stops the relay from being pointed at a table: one left from an earlier run is emptied, so a relay that still
@@ -85,6 +92,19 @@ func (f *fileTable) write(spec *dnsanswer.Spec) (*dnsanswer.Table, bool) {
 	return table, true
 }
 
+// reservationNames reads the leases again only after the plan or a lease row changed.
+func (f *fileTable) reservationNames(c *config.Cluster) []dnsdata.ReservedName {
+	plan := namePlan(c, firstLocalDomain(c))
+	var rev uint64
+	if l := leaseStore.Load(); l != nil {
+		rev = l.store.View().Rev()
+	}
+	if plan != f.plan || rev != f.leaseRev {
+		f.plan, f.leaseRev, f.names = plan, rev, plan.Resolve(deviceLeases)
+	}
+	return f.names
+}
+
 // update writes the table of c unless it is already published. While dnsmasq writes the query log the table stays
 // empty, because an answer from the relay would be missing from it. A table that cannot be built is replaced by an
 // empty one: forwarding everything is right, an outdated answer is not.
@@ -98,7 +118,12 @@ func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
 		authoritative, known := f.cutover()
 		fromStore = authoritative || !known
 	}
-	if c == f.cfg && leases == f.leases && fromStore == f.fromStore {
+	// Without the store these are the only source of the names under the local domain and of names following a device.
+	var names []dnsdata.ReservedName
+	if !fromStore && c.OwnServers {
+		names = f.reservationNames(c)
+	}
+	if c == f.cfg && leases == f.leases && fromStore == f.fromStore && slices.Equal(names, f.published) {
 		return
 	}
 	f.fromStore = fromStore
@@ -121,12 +146,17 @@ func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
 	}
 	var records []config.DNSRecord
 	if c.OwnServers || !c.CoreDNSQueryLogging {
-		records = dnscentralrender.Records(*c)
+		if c.OwnServers {
+			records = dnsdata.ConfigRecords(c)
+		} else {
+			records = dnscentralrender.Records(*c)
+		}
 		if leases != nil {
 			records = append(records, *leases...)
 		}
 	}
 	spec, errs := dnsdata.SpecFromRecords(records, uint32(time.Now().Unix()), dnsStoreNegTTL)
+	dnsdata.MergeReserved(spec, names, 0)
 	problem := ""
 	if len(errs) > 0 {
 		problem = "a record cannot be answered by the relay: " + errs[0].Error()
@@ -142,7 +172,7 @@ func (f *fileTable) update(c *config.Cluster, leases *[]config.DNSRecord) {
 	if len(errs) > 0 && (f.cfg == nil || f.cfg != c) {
 		loglevel.Warnf("[DNSFILES] %d record(s) the relay cannot answer, first: %v", len(errs), errs[0])
 	}
-	f.cfg, f.leases = c, leases
+	f.cfg, f.leases, f.published = c, leases, names
 	dnsrelayrender.SetTableFiles(f.path)
 	f.setDirect(c, leases, problem)
 }

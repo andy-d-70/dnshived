@@ -9,10 +9,35 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 
 	"dnshived/internal/config"
 )
+
+// lockedLog: the journal driver logs from its own goroutine while the test reads and resets.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *lockedLog) Reset() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.Reset()
+}
 
 func TestStageLog(t *testing.T) {
 	path := writeBaseConfig(t)
@@ -27,7 +52,7 @@ func TestStageLog(t *testing.T) {
 	secret := *base
 	secret.APITokens = []config.APIToken{{Name: "ops", Token: "never-in-a-log-0123456789abcdef", Role: "admin"}}
 
-	var out bytes.Buffer
+	var out lockedLog
 	log.SetOutput(&out)
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 	h := j.handlePendingStage(func() string { return j.dataDir })

@@ -187,8 +187,8 @@ func handleNameTest(ref *configRef) http.HandlerFunc {
 const nameTestHTML = `<style>
 .nt-mark{display:inline-block;width:1.1em;font-weight:700}
 .nt-mark[data-nt=ok]{color:var(--ok)}.nt-mark[data-nt=other],.nt-mark[data-nt=none]{color:#d33a3a}.nt-mark[data-nt=err],.nt-mark[data-nt=wait]{color:var(--muted)}
-.nt-text{margin-left:.45rem;font-size:12px;color:var(--muted)}
-.nt-mark:empty{display:none}
+.nt-text{margin-right:.45rem;font-size:12px;color:var(--muted)}
+.nt-mark:empty,.nt-text:empty{display:none}
 </style>
 <script>
 (function(){
@@ -198,8 +198,8 @@ var icons={ok:'\u2713',other:'\u2717',none:'\u2717',err:'?',wait:'\u2026'},rank=
 function show(tr,state,text,title){
  var cell=tr.querySelector('[data-nt-cell]');if(!cell)return;
  var m=cell.querySelector('.nt-mark'),t=cell.querySelector('.nt-text');
- if(!m){m=document.createElement('span');m.className='nt-mark';cell.insertBefore(m,cell.firstChild);t=document.createElement('span');t.className='nt-text';cell.appendChild(t)}
- m.dataset.nt=state;m.textContent=icons[state]||'';t.textContent=text;cell.title=title;
+ if(!m){m=document.createElement('span');m.className='nt-mark';cell.insertBefore(m,cell.firstChild);t=document.createElement('span');t.className='nt-text';cell.insertBefore(t,m.nextSibling)}
+ m.dataset.nt=state;m.textContent=icons[state]||'';t.textContent=state==='ok'?'':text;cell.title=title;
 }
 function entries(tr){
  var type=tr.dataset.tt||'A',want=type==='A'||type==='AAAA'?tr.dataset.tw||'':'';

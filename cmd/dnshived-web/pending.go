@@ -145,32 +145,7 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 		out = append(out, clusterDiffEntry{"sanity_check_disabled", fmt.Sprintf("%v → %v", live.SanityCheckDisabled, candidate.SanityCheckDisabled)})
 	}
 	if !reflect.DeepEqual(live.LocalDomains, candidate.LocalDomains) {
-		domainLine := func(d config.LocalDomain) string {
-			forked := ""
-			if d.ForkedFrom != "" {
-				forked = ", forked from " + d.ForkedFrom
-			}
-			off := 0
-			for _, r := range d.Records {
-				if r.Disabled {
-					off++
-				}
-			}
-			if off > 0 {
-				forked = fmt.Sprintf(", %d disabled%s", off, forked)
-			}
-			return fmt.Sprintf("%s (ttl=%d, %d record(s)%s)", d.Name, d.TTL, len(d.Records), forked)
-		}
-		oldLines := make([]string, len(live.LocalDomains))
-		for i, d := range live.LocalDomains {
-			oldLines[i] = domainLine(d)
-		}
-		newLines := make([]string, len(candidate.LocalDomains))
-		for i, d := range candidate.LocalDomains {
-			newLines[i] = domainLine(d)
-		}
-		added, removed := diffLines(oldLines, newLines)
-		for _, d := range diffLineDetails(added, removed) {
+		for _, d := range diffLocalDomains(live.LocalDomains, candidate.LocalDomains) {
 			out = append(out, clusterDiffEntry{"local_domains", d})
 		}
 	}
@@ -190,6 +165,81 @@ func diffClusterFields(live, candidate config.Cluster) []clusterDiffEntry {
 		out = append(out, clusterDiffEntry{"backup_replicate_to_peers", fmt.Sprintf("%v → %v", live.BackupReplicateToPeers, candidate.BackupReplicateToPeers)})
 	}
 	return out
+}
+
+const domainDiffMax = 200
+
+// diffLocalDomains never returns nothing for lists that differ: a candidate without a listed difference counts as
+// not pending, while the change stays staged.
+func diffLocalDomains(live, candidate []config.LocalDomain) []string {
+	summary := func(d config.LocalDomain) string {
+		extra := ""
+		off := 0
+		for _, r := range d.Records {
+			if r.Disabled {
+				off++
+			}
+		}
+		if off > 0 {
+			extra = fmt.Sprintf(", %d disabled", off)
+		}
+		if d.ForkedFrom != "" {
+			extra += ", forked from " + d.ForkedFrom
+		}
+		return fmt.Sprintf("%s (ttl=%d, %d record(s)%s)", d.Name, d.TTL, len(d.Records), extra)
+	}
+	old := make(map[string]config.LocalDomain, len(live))
+	for _, d := range live {
+		old[d.Name] = d
+	}
+	var out []string
+	kept := make(map[string]bool, len(candidate))
+	for _, d := range candidate {
+		was, ok := old[d.Name]
+		if !ok {
+			out = append(out, "added: "+summary(d))
+			continue
+		}
+		kept[d.Name] = true
+		if reflect.DeepEqual(was, d) {
+			continue
+		}
+		before := len(out)
+		if was.TTL != d.TTL {
+			out = append(out, fmt.Sprintf("%s: ttl %d → %d", d.Name, was.TTL, d.TTL))
+		}
+		if was.ForkedFrom != d.ForkedFrom {
+			out = append(out, fmt.Sprintf("%s: forked from %q → %q", d.Name, was.ForkedFrom, d.ForkedFrom))
+		}
+		added, removed := diffLines(domainHostLines(was.Records), domainHostLines(d.Records))
+		lines := diffLineDetails(added, removed)
+		if len(lines) > domainDiffMax {
+			lines = append(lines[:domainDiffMax], fmt.Sprintf("… and %d more", len(lines)-domainDiffMax))
+		}
+		for _, l := range lines {
+			out = append(out, d.Name+": "+l)
+		}
+		if len(out) == before {
+			out = append(out, d.Name+": records changed")
+		}
+	}
+	for _, d := range live {
+		if !kept[d.Name] {
+			out = append(out, "removed: "+summary(d))
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "order of the domains changed")
+	}
+	return out
+}
+
+func domainHostLines(records []config.LocalDomainHost) []string {
+	lines := make([]string, len(records))
+	for i, r := range records {
+		lines[i] = formatDomainHostLine(r)
+	}
+	return lines
 }
 
 // scopeRightsFields are the diffClusterFields labels a scopeadmin may commit.

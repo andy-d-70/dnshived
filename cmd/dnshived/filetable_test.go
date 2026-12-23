@@ -209,3 +209,26 @@ func TestFileTable_StoreBeforeCutover(t *testing.T) {
 		t.Fatalf("with dnsmasq behind it nothing changes: %q", dnsrelayrender.TableFile())
 	}
 }
+
+func TestFileTable_ReservationNamesUnderTheLocalDomain(t *testing.T) {
+	t.Cleanup(func() { dnsrelayrender.SetTableFiles(""); dnsrelayrender.SetDirectUpstreams(nil) })
+	f := &fileTable{path: filepath.Join(t.TempDir(), fileTableName), chown: func(string) error { return nil }}
+	f.update(&config.Cluster{
+		OwnServers:   true,
+		LocalDomains: []config.LocalDomain{{Name: "demo.lan"}},
+		Scopes: map[string]config.ScopeConfig{"s": {Reservations: []config.Reservation{
+			{MAC: "02:00:00:00:00:01", IP: "192.0.2.50", Hostname: "printer"},
+		}}},
+	}, nil)
+	b, err := os.ReadFile(f.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tb, _, err := dnsanswer.DecodeTable(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tb.Names() != 3 || tb.Records() != 3 {
+		t.Fatalf("names %d records %d, want printer, printer.demo.lan and one reverse record", tb.Names(), tb.Records())
+	}
+}

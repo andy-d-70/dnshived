@@ -10,6 +10,7 @@
 \+ A DNS name already in use is refused on save\
 \+ Local domain names can be picked as probe DNS checks, with search\
 \+ Test given DNS names from the probe host, in the client lists and under Hostnames\
+\- A changed DNS record shows on Pending changes; it was staged unseen and the next change of it refused\
 \- The warning about a refused dnsmasq file goes once dnsmasq is retired\
 \- Long warnings in the health checks wrap instead of being cut off\
 \- The DNS editor buttons Import, Mail setup and record sets have one height\

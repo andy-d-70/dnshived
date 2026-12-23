@@ -76,11 +76,7 @@ func dnsStoreInput() dnsservice.CompileInput {
 			in.Zones = append(in.Zones, dnsanswer.Zone{Name: c})
 		}
 	}
-	domain := ""
-	if len(domains) > 0 {
-		domain = domains[0]
-	}
-	in.ReservedNames = namePlan(cfg, domain).Resolve(deviceLeases)
+	in.ReservedNames = namePlan(cfg, firstLocalDomain(cfg)).Resolve(deviceLeases)
 	taken := func(name, scope string) {
 		in.Reserved[name] = scope
 		if !containsDot(name) {
@@ -105,6 +101,16 @@ func dnsStoreInput() dnsservice.CompileInput {
 		}
 	}
 	return in
+}
+
+// firstLocalDomain is the domain that names without a dot are also published under.
+func firstLocalDomain(c *config.Cluster) string {
+	for _, d := range c.LocalDomains {
+		if name, err := dnsanswer.CanonicalName(d.Name); err == nil {
+			return name
+		}
+	}
+	return ""
 }
 
 func containsDot(s string) bool {

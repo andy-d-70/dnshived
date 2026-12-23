@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -824,5 +825,39 @@ func TestDiffScopeFields_TheMissingDHCPFieldsAndTheSafetyNet(t *testing.T) {
 	extra := config.ScopeConfig{Extra: map[string]json.RawMessage{"future": json.RawMessage(`1`)}}
 	if d := diffScopeFields(config.ScopeConfig{}, extra); len(d) != 1 || !strings.Contains(d[0], "other settings") {
 		t.Errorf("a change no field line names is still a diff: %v", d)
+	}
+}
+
+func TestDiffClusterFields_LocalDomainRecordChangesAreListed(t *testing.T) {
+	domain := func(records ...config.LocalDomainHost) config.Cluster {
+		return config.Cluster{LocalDomains: []config.LocalDomain{{Name: "foo.lan", Records: records}}}
+	}
+	a := config.LocalDomainHost{Host: "test", Type: "A", Value: "192.0.2.1"}
+	changed, off := a, a
+	changed.Value = "192.0.2.2"
+	off.Disabled = true
+	two := config.LocalDomainHost{Host: "nas", Type: "A", Value: "192.0.2.9"}
+	for name, c := range map[string]struct {
+		live, cand config.Cluster
+		want       []string
+	}{
+		"value":        {domain(a), domain(changed), []string{"foo.lan: removed: A|test|192.0.2.1", "foo.lan: added: A|test|192.0.2.2"}},
+		"disabled":     {domain(a), domain(off), []string{"foo.lan: removed: A|test|192.0.2.1", "foo.lan: added: A|test|192.0.2.1|" + offToken}},
+		"record order": {domain(a, two), domain(two, a), []string{"foo.lan: records changed"}},
+		"domain order": {
+			config.Cluster{LocalDomains: []config.LocalDomain{{Name: "a.lan"}, {Name: "b.lan"}}},
+			config.Cluster{LocalDomains: []config.LocalDomain{{Name: "b.lan"}, {Name: "a.lan"}}},
+			[]string{"order of the domains changed"},
+		},
+	} {
+		var got []string
+		for _, d := range diffClusterFields(c.live, c.cand) {
+			if d.Label == "local_domains" {
+				got = append(got, d.Detail)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
 	}
 }
