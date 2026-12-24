@@ -4,12 +4,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,4 +122,44 @@ func TestTableLoop_LoadsKeepsOnDamageAndReloads(t *testing.T) {
 	wait(func() bool { return localTable.Load() != first }, "the reload")
 	setTablePath("")
 	wait(func() bool { return localTable.Load() == nil }, "the table to be dropped when the path is cleared")
+}
+
+type logBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+func TestTableLoop_LogsATableItCannotReachOnce(t *testing.T) {
+	var out logBuffer
+	old := logger.Writer()
+	logger.SetOutput(&out)
+	t.Cleanup(func() { logger.SetOutput(old) })
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	// A path below a file cannot be reached, also for root.
+	setTablePath(filepath.Join(file, "dnstable.bin"))
+	t.Cleanup(func() { setTablePath("") })
+	go func() { defer close(done); tableLoop(ctx) }()
+	time.Sleep(3500 * time.Millisecond)
+	cancel()
+	<-done
+	if n := strings.Count(out.String(), "local names are not answered"); n != 1 {
+		t.Fatalf("logged %d times: %q", n, out.String())
+	}
 }

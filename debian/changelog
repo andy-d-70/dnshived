@@ -1,3 +1,19 @@
+dnshived (0.9.8.13~dev-55) unstable; urgency=medium
+
+  * - Local names resolve also where the DNS relay could not enter the
+      data directory, and the relay logs when it cannot reach its table.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 14:35:00 +0100
+
+dnshived (0.9.8.13~dev-54) unstable; urgency=medium
+
+  * - Mail subjects with non-ASCII characters are encoded.
+  * - Enabling the daily report no longer sends one at once.
+  * - DNS rebinding protection also checks HTTPS and SVCB records.
+  * + A webhook over plain http is marked as not encrypted.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 12:20:00 +0100
+
 dnshived (0.9.8.13~dev-53) unstable; urgency=medium
 
   * - The What's new panel has its notes: the changelog is built into the program.

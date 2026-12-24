@@ -147,6 +147,8 @@ exit 0
 %post
 mkdir -p /etc/dnshived /var/lib/dnshived /var/log/dnshived
 chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
+# The DNS relay runs as its own user and reads the table of local names in here.
+chmod o+x /var/lib/dnshived
 systemd-tmpfiles --create %{_tmpfilesdir}/dnshived.conf || :
 # ARP table limits for many scopes; by name, so a file of the same name in /etc/sysctl.d wins.
 neigh_applied=no

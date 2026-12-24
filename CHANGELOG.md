@@ -27,6 +27,8 @@
 \- Mail subjects with umlauts or other non-ASCII characters are encoded\
 \- Enabling the daily report no longer sends one at once\
 \- DNS rebinding protection also checks the addresses in HTTPS and SVCB records\
+\- Local names resolve also on a node whose data directory the DNS relay could not enter\
+\- The DNS relay logs when it cannot reach its table of local names\
 ~ Documentation describes the own DHCP and DNS servers, the data store and the current web interface\
 
 ### Quieter logs

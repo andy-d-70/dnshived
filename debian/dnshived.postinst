@@ -32,6 +32,8 @@ mkdir -p /var/log/dnshived
 # boot by dnshived-helper.service's own ExecStartPre (mkdir+chmod).
 
 chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
+# The DNS relay runs as its own user and reads the table of local names in here.
+chmod o+x /var/lib/dnshived
 
 # A fresh install does not seed /etc/dnshived/cluster.json: without one
 # the node boots into bootstrap mode (setup wizard and join code).

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 	"hash/fnv"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/netip"
@@ -2922,7 +2923,7 @@ func setTablePath(p string) { tablePath.Store(&p) }
 // tableLoop loads the answer table the daemon publishes and swaps it in when the file changes. A damaged or
 // unreadable file is reported once and the table in use stays; clearing the path drops the table.
 func tableLoop(ctx context.Context) {
-	var lastPath string
+	var lastPath, lastStatErr string
 	var lastMod time.Time
 	var lastSize int64
 	tick := time.NewTicker(time.Second)
@@ -2950,7 +2951,16 @@ func tableLoop(ctx context.Context) {
 			continue
 		}
 		st, err := os.Stat(path)
-		if err != nil || path == lastPath && st.ModTime().Equal(lastMod) && st.Size() == lastSize {
+		if err != nil {
+			// A table not published yet is normal; one that cannot be reached leaves local names unanswered.
+			if !errors.Is(err, fs.ErrNotExist) && err.Error() != lastStatErr {
+				lastStatErr = err.Error()
+				logger.Printf("[ERROR] table: %v (local names are not answered from it)", err)
+			}
+			continue
+		}
+		lastStatErr = ""
+		if path == lastPath && st.ModTime().Equal(lastMod) && st.Size() == lastSize {
 			continue
 		}
 		lastPath, lastMod, lastSize = path, st.ModTime(), st.Size()
