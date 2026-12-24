@@ -66,3 +66,29 @@ func TestRebindBlockedHonoursTheSettings(t *testing.T) {
 		t.Error("blocked although the protection is off")
 	}
 }
+
+func TestHasPrivateAnswer_ServiceBindingHints(t *testing.T) {
+	answer := func(typ, key byte, addr string) []byte {
+		name, err := encodeName("www.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := netip.MustParseAddr(addr).AsSlice()
+		rdata := append([]byte{0, 1, 0, 0, key, 0, byte(len(a))}, a...)
+		msg := append([]byte{0, 1, 0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0}, name...)
+		msg = append(msg, 0, typ, 0, 1, 0xC0, 12, 0, typ, 0, 1, 0, 0, 0, 60, 0, byte(len(rdata)))
+		return append(msg, rdata...)
+	}
+	for _, typ := range []byte{typeSVCB, typeHTTPS} {
+		if !hasPrivateAnswer(answer(typ, svcParamIPv4Hint, "192.168.1.1")) || !hasPrivateAnswer(answer(typ, svcParamIPv6Hint, "fd00::1")) {
+			t.Errorf("type %d: a private hint was not seen", typ)
+		}
+		if hasPrivateAnswer(answer(typ, svcParamIPv4Hint, "93.184.216.34")) {
+			t.Errorf("type %d: a public hint seen as private", typ)
+		}
+	}
+	full := answer(typeHTTPS, svcParamIPv4Hint, "10.0.0.1")
+	for i := range full {
+		hasPrivateAnswer(full[:i])
+	}
+}

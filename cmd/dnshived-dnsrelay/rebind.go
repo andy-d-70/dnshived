@@ -78,9 +78,58 @@ func hasPrivateAnswer(msg []byte) bool {
 		if off+size > len(msg) {
 			return false
 		}
-		if typ == 1 && size == 4 || typ == 28 && size == 16 {
-			a, _ := netip.AddrFromSlice(msg[off : off+size])
-			if a = a.Unmap(); a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified() {
+		rdata := msg[off : off+size]
+		switch {
+		case typ == 1 && size == 4 || typ == 28 && size == 16:
+			if privateAddress(rdata) {
+				return true
+			}
+		case typ == typeSVCB || typ == typeHTTPS:
+			if privateHint(rdata) {
+				return true
+			}
+		}
+		off += size
+	}
+	return false
+}
+
+const (
+	typeSVCB  = 64
+	typeHTTPS = 65
+
+	svcParamIPv4Hint = 4
+	svcParamIPv6Hint = 6
+)
+
+func privateAddress(raw []byte) bool {
+	a, ok := netip.AddrFromSlice(raw)
+	a = a.Unmap()
+	return ok && (a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast() || a.IsUnspecified())
+}
+
+// privateHint looks at the address hints of an SVCB or HTTPS record, which clients connect to (RFC 9460 7.3):
+// priority, target name, then parameters of key, length and value.
+func privateHint(rdata []byte) bool {
+	off, ok := wireNameEnd(rdata, 2)
+	if !ok {
+		return false
+	}
+	for off+4 <= len(rdata) {
+		key, size := binary.BigEndian.Uint16(rdata[off:]), int(binary.BigEndian.Uint16(rdata[off+2:]))
+		off += 4
+		if off+size > len(rdata) {
+			return false
+		}
+		width := 0
+		switch key {
+		case svcParamIPv4Hint:
+			width = 4
+		case svcParamIPv6Hint:
+			width = 16
+		}
+		for i := off; width > 0 && i+width <= off+size; i += width {
+			if privateAddress(rdata[i : i+width]) {
 				return true
 			}
 		}

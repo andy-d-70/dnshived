@@ -2,11 +2,18 @@
 
 Short answers to questions that come up repeatedly.
 
-## Why dnsmasq?
+## Why our own DHCP and DNS servers?
 
-Battle-tested, lightweight, widely deployed DNS+DHCP in one process.
-dnsmasq handles the data plane; dnshived handles coordination. No
-reason to reimplement what already works.
+Up to 0.9.8.11 dnsmasq answered and dnshived only coordinated it. From
+0.9.8.12 the relays answer themselves. Scope gates, lease replication,
+changes without a restart and thousands of VLANs all needed control
+inside the server: when a lease counts as written, what a running server
+reloads, and which process may answer at all.
+
+The price is that dnshived now has to get the protocols right itself.
+The rule is strict RFC conformance; known differences are listed in the
+README. A cluster upgraded from an older release can stay on dnsmasq by
+switching `own_servers` off.
 
 ## Why not Kea or BIND?
 
@@ -15,13 +22,17 @@ doesn't do DHCP. Both add dependencies and complexity that don't fit a
 small-to-medium network appliance. dnshived has zero external
 dependencies.
 
-## Why not Raft?
+## Why not Raft for authority?
 
 Mutual exclusion doesn't require distributed consensus. A 2-of-3
-witness quorum across three symmetric arbiter instances is simpler
-than Raft, has fewer failure modes, and needs no leader election. Raft
-solves replicated state machines; dnshived doesn't replicate state.
-Each node computes authority independently from config.
+witness quorum across three symmetric arbiter instances is simpler,
+has fewer failure modes and needs no leader election. Who may serve a
+scope is computed by each node and granted by the witnesses.
+
+Data is different. Leases and configuration have to survive the loss of
+a node without two versions of the truth, so the data store replicates
+them with Raft's safety rules. A store without a leader delays writes;
+it does not hand out authority.
 
 ## Why three nodes, not N?
 
@@ -37,21 +48,23 @@ other. Without a witness, both serve: dual active. Exclusive,
 HMAC-signed tokens, granted only on 2-of-3 agreement across all three
 arbiter instances, close this gap with no extra infrastructure.
 
-## Why no database?
+## Why our own data store?
 
-Configuration is a replicated deterministic seed. Every node computes
-the same decisions from the same config. The only state that must
-survive a restart is local: the fencing watermark and the incarnation
-counter, each persisted with fsync.
+The first releases had none: a JSON file was the whole state. Leases of
+thousands of scopes, large DNS zones and changes that must not be lost
+outgrew that. The store is written in Go with the standard library only,
+runs inside the dnshived processes and needs nothing installed or
+administered.
 
-## Why a JSON config file?
+## Why still a JSON config file?
 
-JSON is readable, diffable, version-controllable and parseable without
-external libraries. `cluster.json` is the single source of truth on
-each node. Normal changes go through the web UI, which stages a
-candidate and applies it on commit (scope changes hot-reload, a few
-cluster-wide fields need a restart, warned about before commit).
-Hand-editing the file still works and needs a daemon restart.
+JSON is readable, diffable and parseable without external libraries. The
+files are written on every core next to the database and are used
+whenever the database is behind or does not agree, so a node can always
+be read and repaired with a text editor. Normal changes go through the
+web UI, which stages a candidate and applies it on commit (scope changes
+hot-reload, a few cluster-wide fields need a restart, warned about before
+commit). Hand-editing still works and needs a daemon restart.
 
 ## Why silence over availability?
 
@@ -97,7 +110,7 @@ Two planes, deliberately separate:
 
 - **Network plane**, built once at startup and left running: VLAN
   interfaces, node IPs, the consolidated keepalived instance, the
-  relays and the central dnsmasq pair, rendered configs. Its invariant
+  relays, rendered configs. Its invariant
   is "this node is physically able to serve the scope". The DHCP gate
   is part of it and closed by default.
 - **Authority plane**, changed on failover, rebalance or operator
@@ -152,22 +165,21 @@ when the authorization's deadline passes.
   (`docs/FREEZE.md`).
 - Opening or closing the gate is a message over the relay's local
   socket, with no firewall rule involved.
-- dnsmasq's own `dhcp-relay=` was evaluated first and rejected: relay
-  and server cannot share a host (both need port 67, and replies to a
-  local `giaddr` are not relayed back out). `dnshived-dhcp-relay` is a
-  separate, purpose-built relay.
+- With its own DHCP server the gate sits in the same process as the
+  server: a closed gate means no answer is built or sent.
 
 DNS needs no gate: a duplicate or stale DNS answer is not a safety
 violation, so `dnshived-dnsrelay` answers active-active on every node.
 
 ## Lease state on failover
 
-A new owner without the old owner's leases would re-offer different
-addresses, and dnsmasq's duplicate-address ping-check costs ~3 s per
-new allocation. Dynamic leases are therefore shadowed across the cores
-(`internal/leasesync`) so a new owner knows them; `dhcp_no_ping` is an
-optional per-scope setting for networks that prefer speed over the
-ping check.
+A new owner without the old owner's leases would offer different
+addresses to known clients. Leases are therefore replicated in the data
+store, and the server sends a reply only after the lease is written. It
+checks an address for another user before offering it; `dhcp_no_ping` is
+an optional per-scope setting for networks that prefer speed over that
+check. A cluster still serving with dnsmasq shadows leases between the
+cores instead (`internal/leasesync`).
 
 ## A stopped daemon's gates run out by themselves
 
@@ -217,8 +229,8 @@ lost from config. Interfaces left over from before a rebuild, never
 recorded there, are invisible to it.
 
 A second, independent sweep compares what is actually on the host
-(interfaces under the `Platform.Workers` trunks, `dnshived-dnsmasq@*`
-units) with what `cluster.json` says should exist,
+(interfaces under the `Platform.Workers` trunks, and `dnshived-dnsmasq@*`
+units left from older releases) with what `cluster.json` says should exist,
 and removes the rest. It runs on every `CheckPlaneHealth` tick, on
 every commit, and when a scope beacon loses a peer. `Platform.Mgmt` is
 never touched. See `docs/COOKBOOK.md`, "Host-driven orphan sweep".

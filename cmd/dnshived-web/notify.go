@@ -38,6 +38,8 @@ const (
 // purpose: every instance decides alone whether it is the one that sends.
 type notifyState struct {
 	LastSummary time.Time `json:"last_summary"`
+	// SummaryOff records that the report was off, so that turning it on starts a new period.
+	SummaryOff  bool      `json:"summary_off,omitempty"`
 	LastEvents  time.Time `json:"last_events"`
 	Lost        []string  `json:"lost,omitempty"`
 	StableSince time.Time `json:"stable_since,omitempty"`
@@ -219,6 +221,13 @@ func (d notifyDeps) tick() {
 		changed = true
 	}
 
+	switch on := s.Summary.Enabled && len(s.Summary.Targets) > 0; {
+	case !on && !st.SummaryOff:
+		st.SummaryOff, changed = true, true
+	case on && st.SummaryOff:
+		st.SummaryOff, st.LastSummary, st.LastLeases, changed = false, now, nil, true
+		st.BackupsOK, st.BackupsBad = 0, 0
+	}
 	if s.Summary.Due(st.LastSummary, now, d.loc) {
 		total := d.sendSummary(s, rows, st, now)
 		st.LastSummary, st.LastLeases, changed = now, total, true
@@ -842,7 +851,7 @@ one the web UIs can reach, so one message goes out, not one per core.</p>
 <tr><th>Name</th><th>Kind</th><th>Address or URL</th><th></th></tr>
 {{range .Settings.Destinations}}<tr>
 <td>{{.Name}}</td><td>{{.Kind}}</td>
-<td>{{if eq .Kind "webhook"}}<span class="dim" title="The address is a secret and is never shown again.">webhook (address hidden)</span>{{else}}{{.Address}}{{end}}</td>
+<td>{{if eq .Kind "webhook"}}<span class="dim" title="The address is a secret and is never shown again.">webhook (address hidden)</span>{{if .Unencrypted}} <span class="warn" title="This address starts with http://, so the messages and any token in the address travel unencrypted. Use an https:// address if the service offers one.">not encrypted</span>{{end}}{{else}}{{.Address}}{{end}}</td>
 <td><form method="post" action="/notify" style="display:inline"><input type="hidden" name="id" value="{{.ID}}">
 <button name="action" value="test" title="Sends one test message to this destination.">Send test</button>
 <button name="action" value="remove" class="btn-cancel" title="Removes the destination and every route to it.">Remove</button></form></td>

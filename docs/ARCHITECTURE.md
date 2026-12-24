@@ -3,7 +3,7 @@
 ## Problem statement
 
 Professional AV networks and VLAN-heavy environments need reliable DNS
-and DHCP. Standard approaches (a single dnsmasq instance, or two with
+and DHCP. Standard approaches (a single server, or two with
 failover scripts) fail under network partitions: when two DHCP servers
 both believe they are authoritative, they hand out conflicting leases,
 and the corruption can take hours to resolve.
@@ -21,9 +21,12 @@ unlikely.
 3. **Evidence-based trust.** Every decision uses currently observable
    evidence: quorum, lease validity, fencing watermarks, witness tokens.
 4. **Zero external dependencies.** Static binaries, stdlib-only Go core,
-   no database, no message queue, no external coordination service.
-5. **Configuration is a deterministic seed.** Given the same config,
-   every node computes the same authority decisions independently.
+   no database server, no message queue, no external coordination
+   service. The DHCP server, the DNS server and the data store are part
+   of dnshived.
+5. **Authority is computed, not voted.** Given the same configuration and
+   cluster state, every node computes the same authority decisions
+   independently. Replicating data (below) never decides who may serve.
 
 ## Cluster topology
 
@@ -32,8 +35,7 @@ unlikely.
 │  core-1   │─────│  core-2   │─────│  core-3   │
 │ dhcp relay│     │ dhcp relay│     │ dhcp relay│
 │ dns relay │     │ dns relay │     │ dns relay │
-│ dnsmasq   │     │ dnsmasq   │     │ dnsmasq   │
-│ (central) │     │ (central) │     │ (central) │
+│ data store│     │ data store│     │ data store│
 │ keepalived│     │ keepalived│     │ keepalived│
 │ arbiter   │     │ arbiter   │     │ arbiter   │
 │ web UI    │     │ web UI    │     │ web UI    │
@@ -45,15 +47,17 @@ unlikely.
 Three symmetric nodes; any single one can serve 100% of scopes. Every
 node builds every configured scope's VLAN interface.
 
-- **DHCP:** `dnshived-dhcp-relay` listens on each scope's VLAN and relays to
-  one central DHCP dnsmasq per node on loopback. Each scope is a gate
-  inside the relay, closed by default. The daemon opens it with the
+- **DHCP:** `dnshived-dhcp-relay` listens on each scope's VLAN and answers
+  with a DHCP server of its own. A reply is sent only after its lease is
+  written durably. Each scope is a gate inside the relay, closed by
+  default. The daemon opens it with the
   node's witness tokens over a local socket, and the relay closes it
   again when the authorization's deadline passes, so a daemon that stops
   renewing loses its scopes by itself.
 - **DNS:** `dnshived-dnsrelay` answers on every node (active-active, no
-  gate: DNS cannot dual-conflict the way DHCP can) and forwards what it
-  can't answer to the central DNS dnsmasq.
+  gate: DNS cannot dual-conflict the way DHCP can). It answers the
+  cluster's own names, lease names and reverse zones itself and forwards
+  the rest to the configured resolvers.
 - **Witness:** every node runs an arbiter instance; a scope's witness
   token needs 2-of-3 agreement, so no single node is a point of failure.
 
@@ -81,8 +85,8 @@ is used by the reconcile loop, the tests, the API
 
 ## Network plane and authority plane
 
-The network plane (VLAN interfaces, node IPs, keepalived, relays,
-central dnsmasq) is built once and left running. Authority changes are
+The network plane (VLAN interfaces, node IPs, keepalived, relays)
+is built once and left running. Authority changes are
 a VRRP-priority write (where the VIP lives) plus a DHCP gate flip, never
 infrastructure construction or teardown. Details and reasoning:
 `docs/DESIGN_DECISIONS.md`.
@@ -101,10 +105,36 @@ node:
 The loop is convergent: the same inputs give the same output, and
 transient failures resolve on the next tick.
 
+## Data and replication
+
+dnshived has its own store, one replica per core, for the configuration,
+pending changes, templates, the shelf and the DHCP leases.
+Writes follow Raft's safety rules (`internal/dnsrepl`): one leader per
+term, and a record is committed only when a majority of the cores holds
+it. Without a majority nothing new is committed.
+
+- **Configuration.** `cluster.json` and its parts are still written on
+  every core and are used whenever the database is behind or does not
+  agree. An upgraded cluster moves into the database by itself once every
+  core runs the same version, a backup password is set and nothing is
+  pending; until then the files are the source.
+- **Leases.** Kept in the replicated store, so a new owner of a scope
+  knows them.
+- **DNS records.** A separate DNS store for large record sets exists and
+  is optional. Until a cluster is switched over to it, records come from
+  the configuration.
+- **Web interface documents** (users, unstaged DNS edits and others) are
+  copied between the web instances on their own.
+
+A cluster upgraded from a release with dnsmasq keeps serving with it
+until every core can take over, then switches to its own servers
+(`own_servers`); see `docs/UPGRADE.md`.
+
 ## Config changes
 
 `dnshived-web` stages a change as a candidate on every node; a commit
-applies it. Scope changes hot-reload without a restart; a few
+applies it. Edits of DNS records are first kept as drafts and staged
+together. Scope changes hot-reload without a restart; a few
 cluster-wide fields need a restart, which the web UI warns about before
 commit and performs one node at a time. A hand-edited `cluster.json`
 needs a daemon restart. See `docs/SCOPE_LIFECYCLE.md`.
@@ -120,7 +150,8 @@ dnshived-helper (root)
     ├── DHCP gate:    set/get-dhcp-gate, dhcp-gate-dump
     ├── keepalived:   ensure/reload-keepalived, get-vrrp-state, vrrp-dump
     ├── relays:       restart/reload/stop-relay, -dnsrelay
-    ├── central:      restart/reload-core-dhcp, -core-dns
+    ├── dnsmasq:      restart/reload-core-dhcp, -core-dns (only while a
+    │                 cluster still serves with dnsmasq)
     ├── mgmt VIP:     ensure/reload/restart/stop-mgmt-keepalived
     └── operator:     restart-daemon, restart-web, journal-tail, add-scopes
 ```
@@ -141,7 +172,7 @@ returning from a partition never serves with stale state.
 Two nodes can each have quorum (2/3) without seeing each other. Each
 scope therefore also needs an exclusive, HMAC-signed witness token,
 granted only on 2-of-3 agreement across the three arbiter instances.
-No consensus algorithm, no database.
+The grants need no leader election and no replicated log.
 
 In a two-core cluster both cores are needed for that agreement. When one of
 them dies, the survivor closes its own scopes after a few seconds and opens
@@ -157,8 +188,10 @@ until it expires.
 A separate, static-priority, 3-way VRRP instance gives operators one
 stable address for the web UI: core-3 preferred (110), then core-1
 (100), core-2 (90). No gate, no witness; it is not a scope. The web UI
-is also reachable directly on every node. Web UI auth is stateless HTTP
-Basic, so a VIP move needs no re-login.
+is also reachable directly on every node. A browser logs in once and
+holds a signed session cookie (idle timeout, 12 hours at most); the
+signing key is replicated with the users, so a VIP move needs no
+re-login. Scripts may use HTTP Basic.
 
 ## Coordination plane
 

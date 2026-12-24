@@ -78,6 +78,11 @@ type Destination struct {
 	Address string `json:"address"`
 }
 
+// Unencrypted says that a webhook's messages and the token in its address travel in the clear.
+func (d Destination) Unencrypted() bool {
+	return d.Kind == KindWebhook && strings.HasPrefix(strings.ToLower(d.Address), "http://")
+}
+
 // Summary is the daily report, sent at Hour:Minute local time. Interval is
 // kept as "daily" for cores that still read it; any stored value means daily.
 type Summary struct {

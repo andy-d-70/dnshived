@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"html/template"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/mail"
@@ -166,7 +167,7 @@ func sendMailHTML(s webauth.SMTPSettings, to, subject, body, html string) error 
 	}
 	head := "From: dnshived <" + s.From + ">\r\n" +
 		"To: <" + to + ">\r\n" +
-		"Subject: " + subject + "\r\n" +
+		subjectHeader(subject) +
 		"Date: " + time.Now().Format(time.RFC1123Z) + "\r\n" +
 		"Message-ID: <" + hex.EncodeToString(id) + "@" + host + ">\r\n" +
 		"MIME-Version: 1.0\r\n"
@@ -190,6 +191,22 @@ func sendMailHTML(s webauth.SMTPSettings, to, subject, body, html string) error 
 		return fmt.Errorf("message refused: %w", err)
 	}
 	return c.Quit()
+}
+
+// subjectHeader is the Subject line. Anything but plain ASCII goes as RFC 2047 encoded words, folded so that no
+// line with one is longer than 76 characters; control characters never reach the header.
+func subjectHeader(subject string) string {
+	subject = strings.Map(func(r rune) rune {
+		if r < ' ' || r == 0x7f {
+			return ' '
+		}
+		return r
+	}, subject)
+	enc := mime.QEncoding.Encode("utf-8", subject)
+	if enc == subject {
+		return "Subject: " + subject + "\r\n"
+	}
+	return "Subject:\r\n " + strings.ReplaceAll(enc, "?= =?", "?=\r\n =?") + "\r\n"
 }
 
 // notifyUser mails a security notice to name's address, in the background;

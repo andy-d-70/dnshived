@@ -169,7 +169,7 @@ Known differences:
 
 - [UPGRADE.md](docs/UPGRADE.md) — upgrading to 0.9.8.12
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — design constraints, authority model, "why"
-- [DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md) — "why not Raft?", "why dnsmasq?", etc.
+- [DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md) — "why not Raft?", "why our own servers?", etc.
 
 - [FREEZE.md](docs/FREEZE.md) — the install/upgrade contract: what's frozen, what isn't
 - [INSTALL.md](docs/INSTALL.md) — installation and deployment

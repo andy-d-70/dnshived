@@ -22,6 +22,13 @@
 ~ The web interface names dnsmasq only where it still runs\
 ~ The old reserved lease is released when a device moves
 
+### Mail, notifications and rebinding protection
+\+ A webhook address over plain `http://` is marked as unencrypted\
+\- Mail subjects with umlauts or other non-ASCII characters are encoded\
+\- Enabling the daily report no longer sends one at once\
+\- DNS rebinding protection also checks the addresses in HTTPS and SVCB records\
+~ Architecture and design documents describe the own DHCP and DNS servers and the data store\
+
 ### Quieter logs
 - The log level `auto` now writes one line per event while the cluster is healthy: when many scopes do the same thing, the first is logged and the rest are summed up in one line, warnings included (as when another core restarts). When something fails, the lines held back for that scope are written first, then full detail for it for 5 minutes. In `auto`, refusals, logins, configuration commits and changes made by the helper are always written.
 - The log level now also applies to the DHCP relay, the DNS relay, the web interface and the probe host, not only to the core daemon.

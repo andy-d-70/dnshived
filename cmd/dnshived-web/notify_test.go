@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -558,5 +559,55 @@ func TestUnservedScopes_UnknownWithoutCores(t *testing.T) {
 	rows := []statusRow{{Node: NodeConfig{Name: "core-1"}, FetchError: "down", Status: nodeStatus{Role: "core-1", ConfiguredScopes: []string{"x"}}}}
 	if got, known := unservedScopes(rows); known || got != nil {
 		t.Errorf("no core answers: nothing is known (%v %v)", got, known)
+	}
+}
+
+func TestNotifyTick_EnablingTheSummaryDoesNotSendAtOnce(t *testing.T) {
+	s := notifySettings()
+	s.Summary.Enabled = false
+	r := newNotifyRig(t, s, "core-1")
+	r.deps.tick()
+	r.now = r.now.AddDate(0, 0, 3)
+	r.deps.tick()
+	s.Summary.Enabled = true
+	r.deps.settings = func() notify.Settings { return s }
+	r.deps.tick()
+	if len(r.sent) != 0 {
+		t.Fatalf("sent on enabling: %+v", r.sent)
+	}
+	r.now = r.now.AddDate(0, 0, 1)
+	r.deps.tick()
+	if len(r.sent) != 1 {
+		t.Fatalf("the report of the next day: %+v", r.sent)
+	}
+}
+
+func TestSubjectHeader(t *testing.T) {
+	if got := subjectHeader("[lab] Summary: all fine"); got != "Subject: [lab] Summary: all fine\r\n" {
+		t.Errorf("plain: %q", got)
+	}
+	want := "[Büro] Alarm: " + strings.Repeat("Räume ", 30) + "\r\nBcc: x"
+	got := subjectHeader(want)
+	for _, line := range strings.Split(strings.TrimSuffix(got, "\r\n"), "\r\n") {
+		if len(line) > 76 || strings.HasPrefix(line, "Bcc") {
+			t.Errorf("line %q", line)
+		}
+		for _, r := range line {
+			if r > 126 {
+				t.Fatalf("not ASCII: %q", line)
+			}
+		}
+	}
+	dec, err := new(mime.WordDecoder).DecodeHeader(strings.TrimSpace(strings.ReplaceAll(strings.TrimPrefix(got, "Subject:"), "\r\n", "")))
+	if err != nil || dec != strings.ReplaceAll(want, "\r\n", "  ") {
+		t.Errorf("decoded %q, %v", dec, err)
+	}
+}
+
+func TestDestinationUnencrypted(t *testing.T) {
+	for addr, want := range map[string]bool{"http://hook.example/x": true, "HTTP://hook.example/x": true, "https://hook.example/x": false} {
+		if got := (notify.Destination{Kind: notify.KindWebhook, Address: addr}).Unencrypted(); got != want {
+			t.Errorf("%s: %v", addr, got)
+		}
 	}
 }
