@@ -18,7 +18,7 @@ Control plane (user dnshived): authority predicate, reconciliation loop
     ▼
 Helper (root): ip, systemctl (nft only to remove the table an old release left)
     ▼
-dnsmasq, keepalived, relays (data plane)
+keepalived, relays (data plane; dnsmasq only on clusters still using it)
 ```
 
 Each boundary trusts only the layer above it, and only for specific
@@ -320,7 +320,7 @@ Every binary parses its flags strictly: an unknown flag or a stray argument prin
   root-owned PID files (which the helper signals).
 - keepalived (scope and mgmt units): root, limited to `CAP_NET_ADMIN`,
   `CAP_NET_RAW`, `CAP_NET_BROADCAST`, `CAP_KILL`.
-- dnsmasq runs as `dnshived` from the start, with `CAP_NET_BIND_SERVICE`,
+- dnsmasq, on a cluster that still serves with it, runs as `dnshived` from the start, with `CAP_NET_BIND_SERVICE`,
   `CAP_NET_ADMIN`, `CAP_NET_RAW`; its lease script runs as `dnshived`
   too.
 - keepalived and dnsmasq set no `NoNewPrivileges`: under SELinux it

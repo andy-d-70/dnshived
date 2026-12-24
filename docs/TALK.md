@@ -60,8 +60,8 @@ across all three nodes' own arbiter instances. At most one owner,
 enforced cryptographically — and no single node, arbiter included, is
 a point of failure.
 
-No distributed consensus algorithm. No database. A small witness
-quorum.
+Authority needs no distributed consensus algorithm and no database: a
+small witness quorum is enough.
 
 **Takeaway:** you don't need Raft to solve mutual exclusion. Sometimes
 a lightweight witness quorum is enough — and simpler to reason about.
@@ -131,8 +131,9 @@ natural consequence of good architecture.
 ### 8. What we didn't build (3 min)
 
 - No leader election (every node runs an arbiter instance; 2-of-3 quorum, not a vote)
-- No distributed database (config is a deterministic seed)
-- No Raft (a witness token is simpler and sufficient)
+- No database server to run (the data store is part of dnshived)
+- No Raft for authority (a witness token is simpler and sufficient);
+  Raft's safety rules are used only to replicate data
 - No runtime rebalancing (the operator decides, the system executes)
 - No external dependencies (single static binary, stdlib-only Go)
 - No root in the controller (a fixed, allowlisted command set over a

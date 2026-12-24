@@ -273,11 +273,17 @@ sends and, in brackets, the names set for it.
     and reported; nothing is overwritten. Tick "take the copied entries off the
     shelf" to move instead of copy. The result waits on Pending changes.
   - **Deleting.** **Delete…** removes entries for good, after a backup.
+  - **In the database.** Once every core runs a version that can and the
+    configuration is in the database, the shelf has database rows of its own.
+    Deleting from the shelf and putting reservations onto it then take effect at
+    once. The removal from a scope still waits on Pending changes, so
+    discarding it leaves the entry in both places.
   - **Older versions.** A core older than this version does not use the
     shelf but keeps it unchanged when it rewrites the configuration.
-- **What's new** (account menu, or the update window in the footer) shows the
-  changes shipped with the installed version from
-  `/usr/share/doc/dnshived/CHANGELOG.md`. With the update check on (footer,
+- **What's new** shows the changes of the installed version. The changelog is
+  built into the web interface. The version number in the footer opens the
+  notes of the running version; the account menu and the update window in the
+  footer open the full page. With the update check on (footer,
   off by default) it also lists newer releases and development builds taken
   from the project's branches, marked as not released. Once a day the page's
   host asks GitHub for the release list, the branch list and each branch's
@@ -336,7 +342,7 @@ reserved address outside the scope network, its network or broadcast address,
 or the scope's VIP. Data like this from an earlier version still loads and is
 listed as a warning when you stage a change; remove it when you can.
 
-If dnsmasq refuses a configuration all the same, the previous one stays in use
+On a cluster that still serves with dnsmasq: if dnsmasq refuses a configuration all the same, the previous one stays in use
 and the Overview shows `config_refused` with dnsmasq's message. Later changes
 are not answered until it is corrected.
 
@@ -393,7 +399,7 @@ may still be running, and the decision is yours.
 
 **DNS** opens on the domains editor: the local domains on the left (with the number of records; a link mark for a linked domain) and the chosen domain's records on the right. The first row adds a record: pick the type (A, AAAA, CNAME, MX, TXT, SRV, PTR, CAA), the name (`@` for the domain itself), the value (MX and SRV have priority, weight, port and target fields) and an optional TTL. The list has search over name, type and value, sorting by name, type, value or TTL, and the shared page size; the chips show all records, the static ones or the names that DHCP reservations publish (read-only; edit those under DHCP, Hosts). A row's menu edits it as a line (`TYPE|NAME|VALUE…`, the format of the text editor) or deletes it. The entry *(DHCP names)* lists every name the reservations publish, short ones included.
 
-- Every change is staged as a pending change, like all others. A record that duplicates another, or a CNAME beside other data at the same name, is refused with a message that names the record in the way.
+- Adding, editing and deleting a record saves a **draft**: it is kept by every web instance but is not yet a pending change. **Stage** puts your drafts of all domains on Pending changes in one step, **Discard mine** drops them. Drafts are not part of a backup. Bulk edits, imports, record sets and the default TTL are staged directly. A record that duplicates another, or a CNAME beside other data at the same name, is refused with a message that names the record in the way.
 - **Default TTL** (next to the domain actions) is the TTL of records without their own; empty uses the DNS server default. A linked domain follows its original.
 - A **linked** domain answers with the records of its original and is read-only here; edit the original, the change is copied. *Link a new domain* makes one, *Unlink* turns a link into a standalone copy.
 - **Import** takes a zone file (A, AAAA, CNAME, PTR, MX, SRV, TXT, CAA) or the editor's lines, pasted or loaded from a file (at most 512 KiB and 5000 lines), and lists each record as new, duplicate, conflict or skipped. Only the new ones are staged. **Export** downloads the domain as a zone file (`.zone`); `?format=lines` gives the editor's lines.
@@ -548,13 +554,18 @@ Extend scripts for Observium, LibreNMS or Nagios; installation is in
 
 | Level | Behavior |
 |-------|----------|
-| `auto` (default) | WARNING when STABLE >30 s, DEBUG when unstable |
+| `auto` (default) | one line per event while healthy, full detail for a failing scope for 5 minutes |
 | `debug` | everything |
 | `info` | INFO and above |
 | `warning` | WARNING and above |
 
-State transitions are always logged; the event ring buffer captures
-everything regardless of level.
+In `auto`, when many scopes do the same thing, the first is logged and the
+rest are summed up in one line. When something fails, the lines held back for
+that scope are written first. Refusals, logins, configuration commits and
+changes made by the helper are always written. The level applies to every
+dnshived program.
+
+The event ring buffer captures everything regardless of level.
 
 ## Config validation
 
@@ -590,7 +601,8 @@ Measured on three cores with 2 vCPUs each, two of them with 1 GB of RAM and one 
 | 10,200 reservations, 100,000 records | 13 MB | 6 to 16% | 25 to 370 ms | daemon about 300 MB, web 200 to 315 MB RSS; a 1 GB node uses swap |
 
 Addresses are answered from memory at every size (a lookup took 0 ms with 118,000 host records). What a large
-configuration costs is memory and the work after a change: dnsmasq is restarted for the central DNS and needs about a
+configuration costs is memory and the work after a change. These figures were measured while dnsmasq answered and
+have not been measured again with the own servers: dnsmasq is restarted for the central DNS and needs about a
 minute of CPU to read 100,000 records, a commit of a 7 MB configuration takes about 7 seconds, a daemon restart about 18
 seconds. Plan 2 GB of RAM per core for more than about 5,000 reservations or 50,000 records; the web UI also keeps decoded
 copies of the configuration (at most 32 MiB of JSON in total).

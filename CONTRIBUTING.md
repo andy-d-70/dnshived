@@ -9,7 +9,7 @@ Open an issue first for anything larger than a small fix, so that the approach i
 
 ## Building and testing
 
-Use Go 1.26.11 or newer: older toolchains carry known standard-library vulnerabilities into the binaries.
+Use Go 1.26.12 or newer: older toolchains carry known standard-library vulnerabilities into the binaries.
 
 ```sh
 make                  # build

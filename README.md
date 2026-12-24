@@ -23,7 +23,7 @@ Most HA systems prioritize availability over safety. For DNS/DHCP, that's
 backwards. A 15-second DHCP outage is invisible to clients. A 15-second
 dual-active window can corrupt an entire network.
 
-dnshived is built so that this failure mode cannot happen: a node serves DHCP for a scope only while it holds quorum, ownership, a valid lease, an unfenced epoch and an exclusive witness token, and every handover closes the old node's DHCP gate before the new one opens. The guarantee rests on those tokens expiring on time, so it assumes the nodes' clocks are synchronised (an arbiter whose clock is not synchronised refuses to grant tokens).
+dnshived is built so that this failure mode cannot happen: a node serves DHCP for a scope only while it holds quorum, ownership, a valid lease, an unfenced epoch and an exclusive witness token, and every handover closes the old node's DHCP gate before the new one opens. The guarantee rests on those tokens expiring on time. Each core measures how far its clock runs behind the others and closes its gate that much earlier. A clock that is not synchronised is reported and does not stop serving, so run a time service on every node.
 
 ## How it works
 

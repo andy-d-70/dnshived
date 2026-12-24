@@ -56,7 +56,8 @@ For each configured scope, in name order (`constructScope`):
 
 Then the shared, per-node configs are re-rendered to include it: the
 consolidated keepalived config (one VRRP instance per scope), the DHCP
-relay, the DNS relay, the central DHCP and DNS dnsmasq. These are
+relay, the DNS relay and, while the cluster still serves with dnsmasq,
+the central DHCP and DNS dnsmasq. These are
 rebuilt from the full scope set each time, not patched.
 
 The gate stays closed until the authority predicate decides this node
