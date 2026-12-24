@@ -272,6 +272,7 @@ every operation and rejects unknown commands.
 | `restart-daemon`, `restart-helper`, `restart-web` | operator actions from the web UI |
 | `journal-tail` | fixed unit allowlist |
 | `link-up` | interface name format, interface must exist; only ever brings a link up |
+| `remove-legacy-nft` | removes the firewall table an old release left; no parameters |
 | `remove-gate-rule-unscoped` | orphan gate rule with no scope; interface name format only |
 | `manage-unit` | fixed action/unit list: `enable-now` dnshived-web, `enable` dnshived-helper, `disable-now` the probe, relay, keepalived and web units and any `dnshived-dnsmasq@` instance (adopt and self-decommission) |
 | `reset-scope-state`, `finish-decommission` | self-decommission: drop the `add-scopes` allowlist, schedule the restart into bootstrap mode, stop the helper |
@@ -289,11 +290,9 @@ The helper opens a second socket, `/run/dnshived/addr-probe.sock` (`root:dnshive
 
 `dnshived --emergency-close-gates` (run as root) asks the relay to
 revoke every scope over its gate socket. Stopping the daemon does not
-call it: each scope closes at its authorization deadline, the moment
-fewer than a majority of the cores still hold a witness grant for this
-core (with three cores: the second-latest expiry), minus a 3 s margin and minus how far the relay's
-clock runs behind the arbiters (measured from the tokens' grant times),
-so a gate never outlives the permission the other cores hold.
+call it: each scope closes at its authorization deadline, so a gate never
+outlives the permission the other cores hold (`docs/DESIGN_DECISIONS.md`,
+"A stopped daemon's gates run out by themselves").
 
 ## VRRP authentication
 

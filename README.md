@@ -114,20 +114,8 @@ sudo /opt/dnshived/install.sh
 ```
 
 Each [release](https://github.com/andy-d-70/dnshived/releases) has a `.deb` and an `.rpm`
-attached (`sudo apt install ./dnshived_*.deb` or `sudo dnf install ./dnshived-*.rpm`). To build
-them yourself:
-
-```sh
-git clone https://github.com/andy-d-70/dnshived.git
-cd dnshived
-git checkout v0.9.8.12   # latest release
-
-# Debian/Ubuntu
-sudo apt install debhelper golang-go && make deb && sudo apt install ../dnshived*.deb
-
-# CentOS/Rocky/RHEL-derivative
-sudo dnf install golang rpm-build && make rpm && sudo dnf install ./rpmbuild/RPMS/*/dnshived-*.rpm
-```
+attached (`sudo apt install ./dnshived_*.deb` or `sudo dnf install ./dnshived-*.rpm`).
+To build them yourself, see [INSTALL.md](docs/INSTALL.md).
 
 Every core needs a running time service with several sources: chrony
 (recommended) or ntpd/ntpsec, not systemd-timesyncd alone (see INSTALL.md).

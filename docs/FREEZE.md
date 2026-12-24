@@ -282,10 +282,10 @@ the node that currently owns a scope still gives that scope a bounded
 gap (~15-20 s) until the new process earns STABLE again; a plain daemon
 restart within the permission's lifetime does not.
 
-Upgrade every node, including probe hosts, in one window. Do not roll
-the upgrade one node at a time: a node on this release refuses the
-unsigned pings and beacons of 0.9.8.5, so the upgraded node is isolated
-from the others until they follow (tested on the testlab, 2026-10-30).
+One exception to upgrading one node at a time: from 0.9.8.5, upgrade every
+node, including probe hosts, in one window. A later release refuses that
+release's unsigned pings and beacons, so an upgraded node is isolated until
+the others follow (tested on the testlab, 2026-10-30).
 An upgrade from 0.9.8.5 also removes the nftables table that release's
 DHCP gate left behind, through the helper; the helper needs the
 `nftables` tools for that step.

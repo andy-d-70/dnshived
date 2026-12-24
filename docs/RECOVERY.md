@@ -38,6 +38,8 @@ as long as it reaches a majority of the cluster's `reach_targets` (or the
 default gateway when none are set) and hears no other core on the scope's
 network. A node that fails these checks may be the one that is cut off,
 so it serves no DHCP; its log says why (`AGENT:STANDALONE_REFUSED`).
+Choose targets behind independent paths, so a node that is cut off does not
+reach them.
 
 Configuration changes are refused while the others are gone
 (`no_quorum`).
@@ -97,17 +99,7 @@ death", for why there is no faster path.
 
 ## Lost web UI password
 
-"Forgot password?" on the login page mails a reset link when the user
-has an email address and mail is configured; an admin can also set a
-new password on the Users page. Without either, run on any core node:
-
-```sh
-sudo /usr/local/bin/dnshived-web -reset-user <name>     # prompts for the new password
-```
-
-Users are replicated to every core, so once is enough and no restart is
-needed. A logged-in user changes their own password on the Password
-page.
+See "Reset a lost web-UI password" in [COOKBOOK.md](COOKBOOK.md).
 
 ## Management VIP not reachable
 

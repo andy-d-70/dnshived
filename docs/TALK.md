@@ -135,7 +135,7 @@ natural consequence of good architecture.
 - No Raft for authority (a witness token is simpler and sufficient);
   Raft's safety rules are used only to replicate data
 - No runtime rebalancing (the operator decides, the system executes)
-- No external dependencies (single static binary, stdlib-only Go)
+- No external dependencies (static binaries, stdlib-only Go)
 - No root in the controller (a fixed, allowlisted command set over a
   Unix socket — the daemon never touches ip, systemctl, or nft
   directly)

@@ -34,19 +34,6 @@ A hand-edited `cluster.json` needs `systemctl restart dnshived`; the
 removed scope is then torn down at startup
 (`DecommissionRemovedScopes`). Mechanics: `docs/SCOPE_LIFECYCLE.md`.
 
-### Host-driven orphan sweep
-
-Besides the config diff above, every node compares what actually
-exists on the host (interfaces under the `Platform.Workers` trunks,
-`dnshived-dnsmasq@*` units) with what
-`cluster.json` says should exist, and removes the rest. It runs on
-every plane-health tick, on every commit, and when a scope beacon loses
-a peer, so stray interfaces need no manual cleanup. `Platform.Mgmt` is
-never touched.
-
-It does not run in bootstrap mode (no agent runs there); see the next
-recipe.
-
 ## Return a node to bootstrap mode
 
 Use **Offboard** on Cluster settings → Nodes and commit. The node tears down its
@@ -159,13 +146,9 @@ The allowlist is explicit; nothing is derived from
 
 ## Two of three cores are gone: keep the last one serving
 
-DHCP and DNS keep running on the last core by themselves: once every peer
-has been unreachable for the fail-grace period, it serves DHCP alone as
-long as it reaches a majority of the cluster's `reach_targets` (or the
-default gateway when none are set) and hears no other core on a scope's
-network. Choose targets behind independent paths, so a core that is cut
-off itself does not reach them. The steps below are for changing the
-configuration while the others are gone.
+DHCP and DNS keep running on the last core by themselves; when and on what
+conditions is in "Two nodes down, one up" of [RECOVERY.md](RECOVERY.md). The
+steps below are for changing the configuration while the others are gone.
 
 With the outage rules on (see `docs/OPERATIONS.md`) a node that sees fewer
 than a strict majority of the configured cores refuses configuration

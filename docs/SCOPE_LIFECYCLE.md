@@ -40,8 +40,8 @@ few that need a restart are flagged on Pending changes.
 At startup, anything in `known-scopes.json` but missing from
 `cluster.json` is torn down. On a hot reload the old in-memory scope
 set is diffed against the new one directly. Independently, the
-host-driven orphan sweep removes anything on the host that no config
-explains (`docs/COOKBOOK.md`, "Host-driven orphan sweep").
+host-driven orphan sweep (below) removes anything on the host that no config
+explains.
 
 ## Building a scope
 
@@ -79,6 +79,18 @@ every tick. The plane-health check uses the same path for later drift
 
 The helper's allowlist only grows, so a removed scope's name stays in it
 and teardown is never refused.
+
+## Host-driven orphan sweep
+
+Besides the config diff above, every node compares what actually exists on
+the host (interfaces under the `Platform.Workers` trunks, `dnshived-dnsmasq@*`
+units) with what `cluster.json` says should exist, and removes the rest. It
+runs on every plane-health tick, on every commit, and when a scope beacon
+loses a peer, so stray interfaces need no manual cleanup. `Platform.Mgmt` is
+never touched.
+
+It does not run in bootstrap mode (no agent runs there); see "Return a node
+to bootstrap mode" in [COOKBOOK.md](COOKBOOK.md).
 
 ## Verifying either direction
 

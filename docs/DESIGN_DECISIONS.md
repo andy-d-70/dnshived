@@ -43,10 +43,9 @@ More than three isn't prohibited, just not needed yet.
 
 ## Why a witness?
 
-Two nodes can each have majority quorum (2/3) without seeing each
-other. Without a witness, both serve: dual active. Exclusive,
-HMAC-signed tokens, granted only on 2-of-3 agreement across all three
-arbiter instances, close this gap with no extra infrastructure.
+Quorum alone does not make authority exclusive: two nodes can each see a
+majority without seeing each other. The witness tokens close that gap with
+no extra infrastructure (`docs/ARCHITECTURE.md`, "Witness protocol").
 
 ## Why our own data store?
 
@@ -85,24 +84,22 @@ dnshived executes it without disruption.
 ## Why stdlib-only Go?
 
 Zero dependencies means zero supply-chain risk, zero version conflicts
-and a single static binary that runs on any Linux system. The core
-module builds with `CGO_ENABLED=0 go build`. The DNS relay is a
-separate module so its two `golang.org/x` dependencies never reach the
-core.
+and static binaries that run on any Linux system. The core module builds
+with `CGO_ENABLED=0 go build`. The DNS relay is a separate module so its
+one dependency, `golang.org/x/sys`, never reaches the core.
 
 ## Node identity colors
 
 Every UI marks which node is which with one consistent color per role,
 kept separate from health colors (ok/warn/crit) so the two are never
-confused: core-1 red, core-2 blue, core-3 black (white in
-`dnshived-top`), probe hosts green.
+confused: core-1 red, core-2 blue, core-3 white.
 
-- `cmd/dnshived-web`: `--core-1`/`--core-2`/`--core-3`/`--worker-probe`
-  CSS properties in `layout.go`, applied via `.node-core-N` and
-  `roleClass()`; values differ per theme but keep their hue.
+- `cmd/dnshived-web`: a numbered dot (`--nd-1`/`--nd-2`/`--nd-3` in
+  `layout.go`, applied via `.node-core-N`); probe hosts purple. An admin can
+  set another colour per node.
 - `cmd/dnshived-top`: `cNodeA`/`cNodeB`/`cNodeC`, the plain (3x) ANSI
   colors, not the bright (9x) ones health status uses; applied via
-  `nodeIdentityColor(role)`.
+  `nodeIdentityColor(role)`. Probe hosts cyan.
 
 ## Network plane and authority plane
 
@@ -233,4 +230,4 @@ A second, independent sweep compares what is actually on the host
 units left from older releases) with what `cluster.json` says should exist,
 and removes the rest. It runs on every `CheckPlaneHealth` tick, on
 every commit, and when a scope beacon loses a peer. `Platform.Mgmt` is
-never touched. See `docs/COOKBOOK.md`, "Host-driven orphan sweep".
+never touched. See `docs/SCOPE_LIFECYCLE.md`, "Host-driven orphan sweep".

@@ -1,7 +1,8 @@
 # Tools
 
-Small helpers that ship with, or support the build of, dnshived. Everything
-runs from the repo root and needs no lab.
+Small helpers that ship with, or support the build of, dnshived. Commands run
+from the repo root. The `lab-*` scripts need a running test cluster; the
+scripts not listed here are development and test helpers.
 
 ## Build
 

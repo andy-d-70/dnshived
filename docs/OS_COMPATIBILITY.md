@@ -36,9 +36,13 @@ What the packages do, by hand:
 # 1. System user/group
 groupadd --system dnshived                      # RHEL-family
 useradd --system --home-dir /var/lib/dnshived --shell /sbin/nologin --gid dnshived dnshived
-# Debian/Ubuntu:
-# addgroup --system dnshived
-# adduser --system --home /var/lib/dnshived --shell /usr/sbin/nologin --ingroup dnshived dnshived
+# The two relays run as users of their own, and dnshived joins their groups
+for r in dnshived-relay dnshived-dnsrelay; do
+    groupadd --system "$r"
+    useradd --system --gid "$r" --home-dir /nonexistent --no-create-home --shell /sbin/nologin "$r"
+    usermod -aG "$r" dnshived
+done
+# Debian/Ubuntu: the nologin shell is /usr/sbin/nologin
 
 mkdir -p /etc/dnshived /var/lib/dnshived /var/log/dnshived
 chown dnshived:dnshived /var/lib/dnshived /var/log/dnshived
@@ -77,13 +81,9 @@ directories listed there, and run `systemctl daemon-reload`.
 ## CentOS Stream 9 / Rocky Linux 9
 
 Build on the host itself from a git checkout (`make rpm` packs the
-tree with `git archive`), then install:
-
-```sh
-sudo dnf install -y nftables keepalived golang git rpm-build
-make rpm
-sudo dnf install -y ./rpmbuild/RPMS/*/dnshived-*.rpm
-```
+tree with `git archive`), as in "Build and install: CentOS Stream / Rocky
+Linux" of [INSTALL.md](INSTALL.md). Also install `nftables`, `keepalived`
+and `git`.
 
 All in the stock `baseos`/`appstream` repos; `make` comes in with
 `golang`. Versions seen (CentOS Stream 9, 2026-10): nftables 1.0.9,
