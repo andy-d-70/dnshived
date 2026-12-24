@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ type domRow struct {
 	Dynamic                bool
 	Title                  string
 	FQDN                   string
+	Draft                  draftMark
 }
 
 // Wildcard marks a record that is stored but not answered.
@@ -76,6 +78,8 @@ type domEditorData struct {
 	AddType      string
 	BulkTargets  []string
 	BulkActions  []bulkOption
+	Drafts       *draftBar
+	LocalOnly    bool
 }
 
 type bulkOption struct{ Value, Label string }
@@ -347,7 +351,19 @@ func handleDomainEditor(ref *configRef, templates *TemplateStore) http.HandlerFu
 			http.Error(w, "could not read the configuration from any node: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		data := buildDomEditor(cluster, pending, r.URL.Query())
+		user, _ := userFromContext(r)
+		domain := r.URL.Query().Get("d")
+		if domain == "" && len(cluster.LocalDomains) > 0 {
+			domain = slices.MinFunc(cluster.LocalDomains, func(a, b config.LocalDomain) int {
+				return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+			}).Name
+		}
+		view := viewDrafts(cluster, user.Name, domain)
+		data := buildDomEditor(view.Cluster, pending, r.URL.Query())
+		data.Drafts, data.LocalOnly = view.Bar, r.URL.Query().Get("only") == "1"
+		for i := range data.Rows {
+			data.Rows[i].Draft = view.Marks[domain][data.Rows[i].Line]
+		}
 		data.AddName = strings.TrimSpace(r.URL.Query().Get("addname"))
 		data.AddType = strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("addtype")))
 		data.Sets = templates.ByKind(TemplateKindDNS)
@@ -501,29 +517,30 @@ func mutateDomain(ref *configRef, w http.ResponseWriter, r *http.Request, name s
 
 func handleDomainRecordAdd(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		mutateDomain(ref, w, r, name, func(d *config.LocalDomain) error {
+		saveDraft(ref, w, r, r.PathValue("name"), func(records []config.LocalDomainHost) (dnsDraft, error) {
 			line, err := domRecordLine(r.PostForm)
 			if err != nil {
-				return err
+				return dnsDraft{}, err
 			}
 			h, err := parseDomainHostLine(line)
 			if err != nil {
-				return err
+				return dnsDraft{}, err
 			}
-			if err := precheckRecord(d.Records, h, -1); err != nil {
-				return err
+			if err := precheckRecord(records, h, -1); err != nil {
+				return dnsDraft{}, err
 			}
-			d.Records = append(d.Records, h)
-			return nil
+			return dnsDraft{Op: draftAdd, New: formatDomainHostLine(h)}, nil
 		})
 	}
 }
 
 func findRecordByLine(records []config.LocalDomainHost, line string) int {
 	line = strings.TrimSpace(line)
+	// The name is the second field of every line: comparing it first spares formatting every record.
+	_, rest, _ := strings.Cut(line, "|")
+	name, _, _ := strings.Cut(rest, "|")
 	for i, h := range records {
-		if formatDomainHostLine(h) == line {
+		if h.Host == name && formatDomainHostLine(h) == line {
 			return i
 		}
 	}
@@ -532,35 +549,31 @@ func findRecordByLine(records []config.LocalDomainHost, line string) int {
 
 func handleDomainRecordEdit(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		mutateDomain(ref, w, r, name, func(d *config.LocalDomain) error {
-			i := findRecordByLine(d.Records, r.PostForm.Get("old"))
+		saveDraft(ref, w, r, r.PathValue("name"), func(records []config.LocalDomainHost) (dnsDraft, error) {
+			i := findRecordByLine(records, r.PostForm.Get("old"))
 			if i < 0 {
-				return fmt.Errorf("the record changed in the meantime; reload and try again")
+				return dnsDraft{}, fmt.Errorf("the record changed in the meantime; reload and try again")
 			}
 			h, err := parseDomainHostLine(strings.TrimSpace(r.PostForm.Get("line")))
 			if err != nil {
-				return err
+				return dnsDraft{}, err
 			}
-			if err := precheckRecord(d.Records, h, i); err != nil {
-				return err
+			if err := precheckRecord(records, h, i); err != nil {
+				return dnsDraft{}, err
 			}
-			d.Records[i] = h
-			return nil
+			return dnsDraft{Op: draftEdit, Old: formatDomainHostLine(records[i]), New: formatDomainHostLine(h)}, nil
 		})
 	}
 }
 
 func handleDomainRecordDelete(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		mutateDomain(ref, w, r, name, func(d *config.LocalDomain) error {
-			i := findRecordByLine(d.Records, r.PostForm.Get("line"))
+		saveDraft(ref, w, r, r.PathValue("name"), func(records []config.LocalDomainHost) (dnsDraft, error) {
+			i := findRecordByLine(records, r.PostForm.Get("line"))
 			if i < 0 {
-				return fmt.Errorf("the record is already gone; reload")
+				return dnsDraft{}, fmt.Errorf("the record is already gone; reload")
 			}
-			d.Records = append(d.Records[:i], d.Records[i+1:]...)
-			return nil
+			return dnsDraft{Op: draftDelete, Old: formatDomainHostLine(records[i])}, nil
 		})
 	}
 }
@@ -597,6 +610,7 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 ` + dnsTabs("/config/domains") + `
 {{if .Error}}<p class="crit">{{.Error}}</p>{{end}}
 {{if .Done}}<p class="ok">{{.Done}}</p>{{end}}
+<style>.qa-name{position:relative;display:inline-block}.qa-pop{position:absolute;z-index:6;top:100%;left:0;margin-top:3px;width:max-content;max-width:32rem;background:var(--panel);border:1px solid var(--crit);color:var(--crit);border-radius:7px;padding:.3rem .6rem;box-shadow:0 6px 18px rgba(0,0,0,.18)}</style>
 <div class="dom-layout">
 <aside class="dom-rail card">
 <form method="get" action="/config/domains"><input type="search" name="rq" value="{{.RailQ}}" placeholder="Find a domain…" aria-label="Find a domain"></form>
@@ -613,7 +627,7 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 {{if and (not .Virtual) (not .Linked)}}
 <form method="post" action="/config/domains/{{.Domain.Name}}/records/add" class="quickadd" id="quickadd">
 <select name="type" id="qa-type" class="js-combo">{{range .Types}}<option{{if eq . $.AddType}} selected{{end}}>{{.}}</option>{{end}}</select>
-<input name="name" value="{{.AddName}}" placeholder="name (@ for the domain)" aria-label="Name" size="22">
+<span class="qa-name"><input name="name" id="qa-name" value="{{.AddName}}" placeholder="name (@ for the domain)" aria-label="Name" size="22" autocomplete="off" data-domain="{{.Domain.Name}}"><span class="qa-pop" id="qa-pop" role="status" hidden></span></span>
 <input name="value" id="qa-value" placeholder="value" aria-label="Value" size="26">
 <span class="qa-x" data-for="MX SRV"><input name="priority" placeholder="priority" size="6" aria-label="Priority"></span>
 <span class="qa-x" data-for="SRV"><input name="weight" placeholder="weight" size="6" aria-label="Weight"><input name="port" placeholder="port" size="6" aria-label="Port"></span>
@@ -630,26 +644,34 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 {{if not .Virtual}}{{if not .Linked}}<button type="button" class="lbtn" id="imp-open" title="Paste or load a zone file or record lines; you see what is new first">Import…</button><button type="button" class="lbtn" id="mail-open" title="Build SPF, DMARC and DKIM records for this domain; you see what is new first">Mail setup…</button>{{if .Sets}}<button type="button" class="lbtn" id="set-open" title="Add the records of a record set to this domain; you see collisions first">Apply a record set…</button>{{end}}{{end}}{{end}}<button type="button" class="lbtn" data-ntest-all title="The probe host asks DNS for the records shown">Test shown</button>{{if not .Virtual}}<a class="lbtn" href="/config/domains/{{.Domain.Name}}/export" title="Download the records as a zone file">Export</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=csv" title="Download the records as a CSV file: name, ttl, type, data">CSV</a><a class="lbtn" href="/config/domains/{{.Domain.Name}}/export?format=lines" title="Download the records as text lines, one per record">TXT</a>{{end}}
 </div>
 {{template "pagerbar" .PagerTop}}
-{{if .BulkActions}}<style>.bulkbar{display:flex;align-items:center;gap:.5rem;min-height:2.4rem;margin:.2rem 0}</style><form method="post" action="/config/domains/{{.Domain.Name}}/bulk" id="bulk-form" class="bulkbar" data-total="{{.Total}}" data-shown="{{len .Rows}}">
-<span id="bulk-count" class="dim">Select records to change several at once.</span>
+{{if .BulkActions}}<style>.bulkbar{display:flex;align-items:center;gap:.5rem;min-height:2.4rem;margin:.2rem 0}.draft-bar{display:flex;align-items:center;gap:.6rem;flex:1;font-variant-numeric:tabular-nums}.draft-bar details{position:relative;border:0;background:none;box-shadow:none;padding:0;margin:0}.draft-bar summary{cursor:pointer}.draft-list{position:absolute;z-index:6;top:1.6rem;left:0;width:max-content;max-width:44rem;max-height:16rem;overflow:auto;background:var(--panel);border:1px solid var(--border);border-radius:7px;padding:.4rem .7rem;box-shadow:0 6px 18px rgba(0,0,0,.18)}.draft-list div{display:flex;gap:.8rem;align-items:center;justify-content:space-between;padding:.15rem 0}.dr{display:inline-block;margin-left:.6rem;font:600 12px/1.3 system-ui,sans-serif;padding:0 .45rem;border-radius:9px;border:1px solid currentColor}.dr.new,.dr.changed{color:var(--accent)}.dr.del,.dr.oth{color:var(--muted)}.dr.oth{border-style:dashed}.dr.bad{color:var(--crit)}tr.gone td:nth-child(2),tr.gone td:nth-child(3),tr.gone td:nth-child(4){text-decoration:line-through;color:var(--muted)}</style><form method="post" action="/config/domains/{{.Domain.Name}}/bulk" id="bulk-form" class="bulkbar" data-total="{{.Total}}" data-shown="{{len .Rows}}">
+{{with .Drafts}}<span class="draft-bar" id="draft-bar">{{if .Total}}<b>{{.Total}} edit{{if ne .Total 1}}s{{end}} not staged</b>{{if ne .Total .Here}}<span class="dim">{{.Here}} in this domain</span>{{end}}<button type="submit" form="drafts-stage" class="lbtn primary" title="Put your edits of all domains on Pending changes in one step">Stage {{.Total}} edit{{if ne .Total 1}}s{{end}}</button><button type="submit" form="drafts-discard" class="lbtn" title="Drop all your unstaged edits">Discard mine</button>{{end}}
+{{if .Refused}}<details><summary class="crit">{{len .Refused}} cannot be staged</summary><div class="draft-list">{{range .Refused}}<div><span class="mono">{{.Text}}</span><button type="submit" form="draft-drop" name="id" value="{{.ID}}" class="lbtn">Discard</button></div>{{end}}</div></details>{{end}}
+{{if .Others}}<details><summary class="dim">{{len .Others}} unstaged by others</summary><div class="draft-list">{{range .Others}}<div><span class="mono">{{.Text}}</span><button type="submit" form="draft-drop" name="id" value="{{.ID}}" class="lbtn" title="Drop this person's unstaged edit">Discard</button></div>{{end}}</div></details>{{end}}
+{{if $.LocalOnly}}<span class="warn" title="No other core confirmed it yet; it is copied as soon as one answers">saved on this core only</span>{{end}}</span>{{end}}
+<span id="bulk-count" class="dim"{{if .Drafts}} style="display:none"{{end}}>Select records to change several at once.</span>
 <span id="bulk-ctl" style="display:none"><select name="action" id="bulk-action" class="js-combo" aria-label="Bulk action">{{range .BulkActions}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select>
 <input name="ttl" id="bulk-ttl" placeholder="seconds" size="8" inputmode="numeric" aria-label="TTL in seconds" style="display:none">
 <input name="value" id="bulk-value" placeholder="new value" size="24" aria-label="New value" style="display:none">
 <span id="bulk-target-wrap" style="display:none"><select name="target" id="bulk-target" class="js-combo" aria-label="Target domain">{{range .BulkTargets}}<option>{{.}}</option>{{end}}</select></span>
 <input type="hidden" name="q" value="{{.Q}}"><input type="hidden" name="show" value="{{.Show}}"><input type="hidden" name="all" id="bulk-all" value="">
-<button type="submit" class="btn-primary sm">Preview…</button> <button type="button" class="lbtn" data-ntest-checked>Test names</button> <a href="#" id="bulk-allmatch" style="display:none"></a></span></form>{{end}}
+<button type="submit" class="btn-primary sm">Preview…</button> <button type="button" class="lbtn" data-ntest-checked>Test names</button> <a href="#" id="bulk-allmatch" style="display:none"></a></span></form>
+<form method="post" action="/config/domains/drafts/stage" id="drafts-stage"><input type="hidden" name="d" value="{{.Domain.Name}}"></form>
+<form method="post" action="/config/domains/drafts/discard" id="drafts-discard" onsubmit="return confirm('Discard all your unstaged edits?')"><input type="hidden" name="d" value="{{.Domain.Name}}"><input type="hidden" name="all" value="1"></form>
+<form method="post" action="/config/domains/drafts/discard" id="draft-drop"><input type="hidden" name="d" value="{{.Domain.Name}}"></form>{{end}}
 <div class="table-wrap"><table class="list-table dom-table" border="1" cellpadding="4">
 <colgroup><col style="width:2.2rem"><col style="width:22%"><col style="width:7%"><col><col style="width:7%"><col style="width:3.5rem"></colgroup>
 <tr><th>{{if .BulkActions}}<input type="checkbox" id="sel-all" aria-label="Select the shown records">{{end}}</th>{{range .Headers}}<th aria-sort="{{.AriaSort}}"><a href="{{.URL}}" style="color:inherit;text-decoration:none">{{.Label}}<span style="display:inline-block;width:1em">{{.Arrow}}</span></a></th>{{end}}<th></th></tr>
-{{range .Rows}}<tr data-tn="{{.FQDN}}" data-tt="{{.Type}}" data-tw="{{.Value}}">
-<td style="text-align:center">{{if and .Line $.BulkActions}}<input type="checkbox" class="sel" name="line" value="{{.Line}}" form="bulk-form" aria-label="Select {{.Host}} {{.Type}}">{{end}}</td>
-<td class="mono" data-nt-cell>{{.Host}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}{{if .Wildcard}} <span class="chip warn" title="This version does not answer wildcard records: clients asking for names under it get no address from this record. Add the names you need one by one.">not answered</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
+{{range .Rows}}<tr{{if eq .Draft.Class "del"}} class="gone"{{end}} data-tn="{{.FQDN}}" data-tt="{{.Type}}" data-tw="{{.Value}}">
+<td style="text-align:center">{{if and .Line $.BulkActions (or (not .Draft.ID) (eq .Draft.Class "bad"))}}<input type="checkbox" class="sel" name="line" value="{{.Line}}" form="bulk-form" aria-label="Select {{.Host}} {{.Type}}">{{end}}</td>
+<td class="mono" data-nt-cell>{{.Host}}{{if .Draft.Label}}<span class="dr {{.Draft.Class}}" title="{{.Draft.Tip}}">{{.Draft.Label}}</span>{{end}}{{if .Dynamic}} <span class="chip" title="{{.Title}}">DHCP</span>{{end}}{{if .Off}} <span class="chip warn" title="kept in the domain but not answered">○ disabled</span>{{end}}{{if .Wildcard}} <span class="chip warn" title="This version does not answer wildcard records: clients asking for names under it get no address from this record. Add the names you need one by one.">not answered</span>{{end}}</td><td>{{.Type}}</td><td class="mono" title="{{.Value}}">{{.Value}}</td><td>{{.TTL}}</td>
 <td style="width:3rem;text-align:center">{{if .Line}}{{if not $.Linked}}<details class="row-menu"><summary aria-haspopup="menu" title="actions">&#9776;</summary><div class="row-menu-list" role="menu">
 <button type="button" role="menuitem" data-ntest title="The probe host asks DNS for the names of this entry">Test name</button>
-<button type="button" role="menuitem" class="rec-edit" data-line="{{.Line}}">Edit…</button>
-<form method="post" action="/config/domains/{{$.Domain.Name}}/bulk/stage"><input type="hidden" name="action" value="{{if .Off}}enable{{else}}disable{{end}}"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem">{{if .Off}}Enable{{else}}Disable{{end}}</button></form>
-{{if or (eq .Type "A") (eq .Type "AAAA") (eq .Type "CNAME")}}<form method="post" action="/config/domains/{{$.Domain.Name}}/template" onsubmit="var n=prompt('Name of the record set made from {{.Host}} (its records, service records and aliases):','{{.Host}}');if(!n)return false;this.set_name.value=n;return true"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="set_name"><button type="submit" role="menuitem">Make a record set…</button></form>{{end}}
-<form method="post" action="/config/domains/{{$.Domain.Name}}/records/delete" onsubmit="return confirm('Delete this record?')"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem" class="danger">Delete…</button></form>
+{{if .Draft.ID}}<button type="submit" role="menuitem" form="draft-drop" name="id" value="{{.Draft.ID}}">{{if eq .Draft.Class "bad"}}Discard my edit{{else}}Undo this edit{{end}}</button>{{end}}
+{{if ne .Draft.Class "del"}}<button type="button" role="menuitem" class="rec-edit" data-line="{{.Line}}">Edit…</button>
+{{if or (not .Draft.ID) (eq .Draft.Class "bad")}}<form method="post" action="/config/domains/{{$.Domain.Name}}/bulk/stage"><input type="hidden" name="action" value="{{if .Off}}enable{{else}}disable{{end}}"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem">{{if .Off}}Enable{{else}}Disable{{end}}</button></form>
+{{if or (eq .Type "A") (eq .Type "AAAA") (eq .Type "CNAME")}}<form method="post" action="/config/domains/{{$.Domain.Name}}/template" onsubmit="var n=prompt('Name of the record set made from {{.Host}} (its records, service records and aliases):','{{.Host}}');if(!n)return false;this.set_name.value=n;return true"><input type="hidden" name="host" value="{{.Host}}"><input type="hidden" name="set_name"><button type="submit" role="menuitem">Make a record set…</button></form>{{end}}{{end}}
+<form method="post" action="/config/domains/{{$.Domain.Name}}/records/delete" onsubmit="return confirm('Delete this record?')"><input type="hidden" name="line" value="{{.Line}}"><button type="submit" role="menuitem" class="danger">Delete…</button></form>{{end}}
 </div></details>{{end}}{{end}}</td></tr>
 {{else}}<tr><td colspan="6" class="dim">{{if or .Q .Show}}No record matches.{{else}}No records yet. Add one above.{{end}}</td></tr>
 {{end}}
@@ -698,7 +720,7 @@ var domEditorTmpl = template.Must(newTemplate("domains").Parse(pagerBarDefineHTM
 <h3 style="margin-top:0">Edit record</h3>
 <p class="dim">TYPE|NAME|VALUE… as in the text editor; add |ttl=N for a TTL.</p>
 <input type="hidden" name="old" id="rec-old"><input name="line" id="rec-line" style="width:100%" aria-label="Record line">
-<p class="form-actions"><button type="button" id="rec-cancel" class="btn-cancel">Cancel</button><button type="submit" class="btn-primary">Stage change</button></p>
+<p class="form-actions"><button type="button" id="rec-cancel" class="btn-cancel">Cancel</button><button type="submit" class="btn-primary">Save</button></p>
 </form></dialog>
 {{else}}<p class="dim">No domain yet. Add one on the left.</p>{{end}}
 </section>
@@ -735,8 +757,10 @@ if(bf){
   tt=document.getElementById('bulk-ttl'),vv=document.getElementById('bulk-value'),tg=document.getElementById('bulk-target-wrap'),
   al=document.getElementById('bulk-all'),am=document.getElementById('bulk-allmatch'),sa=document.getElementById('sel-all'),
   total=parseInt(bf.getAttribute('data-total'),10)||0;
+ var db=document.getElementById('draft-bar');
  var upd=function(){
   var n=boxes().filter(function(b){return b.checked}).length,all=al.value==='1';
+  if(db){db.style.display=(n||all)?'none':'';cnt.style.display=(n||all)?'':'none';}
   ctl.style.display=(n||all)?'inline':'none';
   cnt.textContent=all?('All '+total+' matching records selected'):(n?(n+' selected'):'Select records to change several at once.');
   cnt.className=n||all?'':'dim';
@@ -754,6 +778,20 @@ if(bf){
  upd();
 }
 var c=document.getElementById('rec-cancel');if(c&&dlg)c.addEventListener('click',function(){dlg.close()});
+var nm=document.getElementById('qa-name'),pop=document.getElementById('qa-pop'),timer=0;
+if(nm&&pop){
+ if(/[?&]added=1/.test(location.search))nm.focus();
+ var say=function(t){pop.textContent=t;pop.hidden=!t};
+ nm.addEventListener('input',function(){
+  clearTimeout(timer);say('');
+  var h=nm.value.trim();if(!h)return;
+  timer=setTimeout(function(){
+   fetch('/config/domains/'+encodeURIComponent(nm.getAttribute('data-domain'))+'/drafts/check?host='+encodeURIComponent(h))
+    .then(function(r){return r.ok?r.json():{note:''}}).then(function(j){if(nm.value.trim()===h)say(j.note)}).catch(function(){});
+  },300);
+ });
+ nm.addEventListener('blur',function(){say('')});
+}
 })();
 </script>
 ` + nameTestHTML + rowMenuScriptHTML + comboboxScriptHTML + `

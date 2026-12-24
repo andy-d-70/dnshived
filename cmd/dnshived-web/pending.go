@@ -615,6 +615,7 @@ type pendingPageData struct {
 	HasChanges           bool
 	SourceNode           string
 	ClusterDiffs         []clusterDiffEntry
+	Drafts               int
 	RestartWarningFields []string
 	ScopeDiffs           []scopeDiffEntry
 	Authors              pendingAuthors
@@ -682,6 +683,7 @@ function submitNodeOpCommit(form, title, steps){
 </script>
 ` + navHTML + `
 <div class="pagehead"><h1>Pending changes{{if .Count}} <span class="count-badge">{{.Count}}</span>{{end}}</h1></div>
+{{if .Drafts}}<p class="warn">{{.Drafts}} DNS edit{{if ne .Drafts 1}}s are{{else}} is{{end}} saved but not staged, so not part of this commit. <a href="/config/domains">Open DNS</a></p>{{end}}
 
 {{if .Error}}<p class="crit">{{.Error}}</p>{{else}}
 <p class="dim" title="Every save on the config, scope, DNS and DHCP editors stages a change here first (a candidate config); nothing reaches the running cluster until you commit. Onboard, replace and offboard actions on Cluster settings stage here as a separate Node action: a one-shot action with side effects on a whole other node, not a field diff, so it has its own Commit and Discard.">Every change you save is staged here first; nothing reaches the running cluster until you commit.</p>
@@ -794,7 +796,7 @@ func handlePending(ref *configRef) http.HandlerFunc {
 			return
 		}
 		candidate, exists := cr.Candidate, cr.Exists
-		data := pendingPageData{HasCandidate: exists, SourceNode: node.Name, NodeOp: currentNodeOp()}
+		data := pendingPageData{HasCandidate: exists, SourceNode: node.Name, NodeOp: currentNodeOp(), Drafts: len(dnsDrafts.open())}
 		if exists {
 			if v, verr := newPendingView(live, cr); verr == nil {
 				user, _ := userFromContext(r)

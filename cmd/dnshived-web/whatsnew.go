@@ -8,11 +8,11 @@ import (
 	"html/template"
 	"io"
 	"net/http"
-	"os"
 	"regexp"
 	"sort"
 	"strings"
 
+	"dnshived"
 	"dnshived/internal/activation"
 )
 
@@ -25,9 +25,8 @@ const (
 )
 
 var (
-	changelogPath = "/usr/share/doc/dnshived/CHANGELOG.md"
-	branchNameRe  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$`)
-	changelogVer  = regexp.MustCompile(`^##\s+v?(\d+(?:\.\d+)+\S*)`)
+	branchNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$`)
+	changelogVer = regexp.MustCompile(`^##\s+v?(\d+(?:\.\d+)+\S*)`)
 )
 
 // relInfo is one published release.
@@ -131,6 +130,54 @@ var (
 	mdCode = regexp.MustCompile("`([^`]+)`")
 )
 
+type clKind int
+
+const (
+	clPara clKind = iota
+	clHead
+	clItem
+)
+
+type clBlock struct {
+	Kind clKind
+	Mark string
+	Text string
+}
+
+// parseChangelog splits one changelog section into headings, list items and paragraphs. Items are "- x" or
+// "+ x", "- x", "~ x" lines whose sign may be escaped and which may end in a hard line break backslash.
+func parseChangelog(src string) []clBlock {
+	var out []clBlock
+	open := false
+	for _, line := range strings.Split(src, "\n") {
+		t := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(line), `\`))
+		var b clBlock
+		switch {
+		case t == "":
+			open = false
+			continue
+		case strings.HasPrefix(t, "### "):
+			b = clBlock{Kind: clHead, Text: t[4:]}
+		case len(t) > 4 && strings.HasPrefix(t, "**") && strings.HasSuffix(t, "**") && !strings.Contains(t[2:len(t)-2], "**"):
+			b = clBlock{Kind: clHead, Text: t[2 : len(t)-2]}
+		case strings.HasPrefix(t, `\+ `), strings.HasPrefix(t, `\- `):
+			b = clBlock{Kind: clItem, Mark: t[1:2], Text: t[3:]}
+		case strings.HasPrefix(t, "+ "), strings.HasPrefix(t, "~ "):
+			b = clBlock{Kind: clItem, Mark: t[:1], Text: t[2:]}
+		case strings.HasPrefix(t, "- "):
+			b = clBlock{Kind: clItem, Text: t[2:]}
+		case open && (strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t")):
+			out[len(out)-1].Text += " " + t
+			continue
+		default:
+			b = clBlock{Kind: clPara, Text: t}
+		}
+		open = b.Kind == clItem
+		out = append(out, b)
+	}
+	return out
+}
+
 // renderMarkdown turns the small subset the changelog uses into HTML. Everything is escaped first, so the input
 // cannot bring markup of its own, and no link is ever made from it.
 func renderMarkdown(src string) template.HTML {
@@ -147,31 +194,59 @@ func renderMarkdown(src string) template.HTML {
 		s = mdCode.ReplaceAllString(s, "<code>$1</code>")
 		return mdBold.ReplaceAllString(s, "<b>$1</b>")
 	}
-	for _, line := range strings.Split(src, "\n") {
-		t := strings.TrimSpace(line)
-		switch {
-		case t == "":
-			closeList()
-		case strings.HasPrefix(t, "- "):
+	for _, c := range parseChangelog(src) {
+		switch c.Kind {
+		case clItem:
 			if !inList {
 				b.WriteString("<ul>")
 				inList = true
 			}
-			b.WriteString("<li>" + inline(t[2:]) + "</li>")
-		case strings.HasPrefix(t, "**") && strings.HasSuffix(t, "**") && len(t) > 4 && !strings.Contains(t[2:len(t)-2], "**"):
+			mark := ""
+			if c.Mark != "" {
+				mark = c.Mark + " "
+			}
+			b.WriteString("<li>" + mark + inline(c.Text) + "</li>")
+		case clHead:
 			closeList()
-			b.WriteString("<h4>" + html.EscapeString(t[2:len(t)-2]) + "</h4>")
-		case inList && (strings.HasPrefix(line, "  ") || strings.HasPrefix(line, "\t")):
-			s := b.String()
-			b.Reset()
-			b.WriteString(strings.TrimSuffix(s, "</li>") + " " + inline(t) + "</li>")
+			b.WriteString("<h4>" + html.EscapeString(c.Text) + "</h4>")
 		default:
 			closeList()
-			b.WriteString("<p>" + inline(t) + "</p>")
+			b.WriteString("<p>" + inline(c.Text) + "</p>")
 		}
 	}
 	closeList()
 	return template.HTML(b.String())
+}
+
+type versionLine struct {
+	Head bool   `json:"head,omitempty"`
+	Mark string `json:"mark,omitempty"`
+	Text string `json:"text"`
+}
+
+type versionNotes struct {
+	Version    string        `json:"version"`
+	Unreleased bool          `json:"unreleased"`
+	Lines      []versionLine `json:"lines"`
+}
+
+// notesFor picks the changelog section of the running build. A build whose version carries a "-N" or "-dev"
+// part is not a release.
+func notesFor(md, running string) versionNotes {
+	build, _, _ := strings.Cut(running, "+")
+	base, _, dev := strings.Cut(build, "-")
+	n := versionNotes{Version: running, Unreleased: dev, Lines: []versionLine{}}
+	for _, s := range splitChangelog(md) {
+		if m := changelogVer.FindStringSubmatch(s.Title); m == nil || m[1] != base {
+			continue
+		}
+		for _, c := range parseChangelog(s.Body) {
+			text := mdCode.ReplaceAllString(mdBold.ReplaceAllString(c.Text, "$1"), "$1")
+			n.Lines = append(n.Lines, versionLine{Head: c.Kind == clHead, Mark: c.Mark, Text: text})
+		}
+		break
+	}
+	return n
 }
 
 func (u *updateChecker) get(ctx context.Context, rawURL, accept string, max int64) ([]byte, error) {
@@ -303,18 +378,18 @@ var whatsNewTmpl = template.Must(newTemplate("whatsnew").Parse(`<!doctype html>
 {{end}}
 <h2>Changes shipped with this version</h2>
 {{range .Shipped}}<details{{if .Open}} open{{end}}><summary><b>{{.Title}}</b></summary>{{.Body}}</details>
-{{else}}<p class="dim">This installation carries no changelog file.</p>{{end}}
+{{else}}<p class="dim">This build carries no changelog.</p>{{end}}
 </section>
 `))
 
 func handleWhatsNew(ref *configRef) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		md := ""
-		if f, err := os.Open(changelogPath); err == nil {
-			b, _ := io.ReadAll(io.LimitReader(f, changelogMax))
-			_ = f.Close()
-			md = string(b)
-		}
-		renderTemplate(w, whatsNewTmpl, updates.whatsNew(ref.Load().UpdateCheck, version, md), "whatsnew")
+		renderTemplate(w, whatsNewTmpl, updates.whatsNew(ref.Load().UpdateCheck, version, dnshived.Changelog), "whatsnew")
 	}
+}
+
+func handleVersionNotes(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(notesFor(dnshived.Changelog, version))
 }

@@ -4,8 +4,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+
+	"dnshived"
 )
 
 const testChangelog = "# Changelog\n\n## 0.9.8.14 — in development\n\n**Added**\n- A `thing` with <b>markup</b> and **bold**\n  continued line\n\n## 0.9.8.13 — released\n\n- Old\n"
@@ -87,5 +90,27 @@ func TestWhatsNewListsOnlyNewerAndUnreleased(t *testing.T) {
 	off := u.whatsNew(false, "0.9.8.13", testChangelog)
 	if len(off.Releases)+len(off.Builds) != 0 || len(off.Shipped) != 2 {
 		t.Fatalf("%+v", off)
+	}
+}
+
+func TestNotesForRunningVersion(t *testing.T) {
+	md := "## 0.9.8.14 — in development\n\n### Head\n\\+ new `x`\\\n\\- fixed\\\n~ changed\n\n## 0.9.8.13\n\n- Old\n"
+	n := notesFor(md, "0.9.8.14-3+abc")
+	want := []versionLine{{Head: true, Text: "Head"}, {Mark: "+", Text: "new x"}, {Mark: "-", Text: "fixed"}, {Mark: "~", Text: "changed"}}
+	if !n.Unreleased || !slices.Equal(n.Lines, want) {
+		t.Fatalf("%+v", n)
+	}
+	if r := notesFor(md, "0.9.8.13+abc"); r.Unreleased || len(r.Lines) != 1 || r.Lines[0].Text != "Old" {
+		t.Fatalf("%+v", r)
+	}
+	if r := notesFor(md, "1.0"); len(r.Lines) != 0 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestBuiltInChangelogHasNotes(t *testing.T) {
+	v, _ := changelogTop(dnshived.Changelog)
+	if n := notesFor(dnshived.Changelog, v+"-1+abc"); v == "" || len(n.Lines) == 0 {
+		t.Fatalf("version %q, %d lines", v, len(n.Lines))
 	}
 }

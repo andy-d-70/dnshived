@@ -157,36 +157,52 @@ func recordPost(t *testing.T, h http.HandlerFunc, name, path, body string) *http
 	return w
 }
 
-func TestDomainRecordHandlers_AddEditDelete(t *testing.T) {
+func TestDomainRecordHandlers_DraftThenStage(t *testing.T) {
+	useDrafts(t)
 	live := testClusterWithScopes()
 	live.LocalDomains = []config.LocalDomain{{Name: "office.lan", Records: []config.LocalDomainHost{{Host: "nas", Type: "A", Value: "10.0.0.5"}}}}
 	srv, pushed := fakeCandidateNode(t, live)
 	defer srv.Close()
 	ref := newConfigRef(&WebConfig{Nodes: []NodeConfig{nodeConfigFor(t, srv)}})
 
-	w := recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=CNAME&name=files&value=nas.office.lan.")
-	if w.Code >= 400 || len(pushed.LocalDomains) != 1 || len(pushed.LocalDomains[0].Records) != 2 || pushed.LocalDomains[0].Records[1].Host != "files" {
-		t.Fatalf("add: %d %s %+v", w.Code, w.Body.String(), pushed.LocalDomains)
+	accepted := func(w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusSeeOther || strings.Contains(w.Header().Get("Location"), "err=") {
+			t.Fatalf("not saved as a draft: %d %q %s", w.Code, w.Header().Get("Location"), w.Body.String())
+		}
 	}
-	w = recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=A&name=nas&value=10.0.0.5")
-	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Location"), "err=") {
-		t.Errorf("a duplicate goes back to the editor with a message: %d %q", w.Code, w.Header().Get("Location"))
+	refused := func(w *httptest.ResponseRecorder, why string) {
+		t.Helper()
+		if loc, _ := url.QueryUnescape(w.Header().Get("Location")); !strings.Contains(loc, why) {
+			t.Errorf("want a refusal naming %q, got %q", why, loc)
+		}
 	}
-	w = recordPost(t, handleDomainRecordEdit(ref), "office.lan", "/x", "old="+url.QueryEscape("A|nas|10.0.0.5")+"&line="+url.QueryEscape("A|nas|10.0.0.6|ttl=120"))
-	if w.Code >= 400 || pushed.LocalDomains[0].Records[0].Value != "10.0.0.6" || pushed.LocalDomains[0].Records[0].TTL != 120 {
-		t.Fatalf("edit: %d %s %+v", w.Code, w.Body.String(), pushed.LocalDomains[0].Records)
+	accepted(recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=CNAME&name=files&value=nas.office.lan."))
+	refused(recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=A&name=nas&value=10.0.0.5"), "already has")
+	refused(recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=A&name=files&value=10.0.0.9"), "CNAME")
+	accepted(recordPost(t, handleDomainRecordEdit(ref), "office.lan", "/x", "old="+url.QueryEscape("A|nas|10.0.0.5")+"&line="+url.QueryEscape("A|nas|10.0.0.6|ttl=120")))
+	refused(recordPost(t, handleDomainRecordEdit(ref), "office.lan", "/x", "old="+url.QueryEscape("A|nas|10.0.0.5")+"&line="+url.QueryEscape("A|nas|10.0.0.7")), "changed")
+	accepted(recordPost(t, handleDomainRecordAdd(ref), "office.lan", "/x", "type=A&name=tmp&value=10.0.0.8"))
+	accepted(recordPost(t, handleDomainRecordDelete(ref), "office.lan", "/x", "line="+url.QueryEscape("A|tmp|10.0.0.8")))
+	if len(pushed.LocalDomains) != 0 {
+		t.Fatalf("a draft must not be staged: %+v", pushed.LocalDomains)
 	}
-	w = recordPost(t, handleDomainRecordEdit(ref), "office.lan", "/x", "old="+url.QueryEscape("A|gone|1.1.1.1")+"&line="+url.QueryEscape("A|gone|1.1.1.2"))
-	if w.Code != http.StatusSeeOther || !strings.Contains(w.Header().Get("Location"), "changed") {
-		t.Errorf("an edit of a row that changed meanwhile is refused: %d %q", w.Code, w.Header().Get("Location"))
+
+	w := recordPost(t, handleDraftsStage(ref), "", "/x", "d=office.lan")
+	if w.Code >= 400 || len(pushed.LocalDomains) != 1 {
+		t.Fatalf("stage: %d %s %+v", w.Code, w.Body.String(), pushed.LocalDomains)
 	}
-	w = recordPost(t, handleDomainRecordDelete(ref), "office.lan", "/x", "line="+url.QueryEscape("A|nas|10.0.0.5"))
-	if w.Code >= 400 || len(pushed.LocalDomains[0].Records) != 1 {
-		t.Fatalf("delete: %d %s %+v", w.Code, w.Body.String(), pushed.LocalDomains[0].Records)
+	got := pushed.LocalDomains[0].Records
+	if len(got) != 2 || got[0].Value != "10.0.0.6" || got[0].TTL != 120 || got[1].Host != "files" {
+		t.Errorf("staged records = %+v", got)
+	}
+	if open := dnsDrafts.open(); len(open) != 0 {
+		t.Errorf("staged drafts must be closed: %+v", open)
 	}
 }
 
 func TestDomainRecordAdd_RefusesALinkedDomainAndUnknownOnes(t *testing.T) {
+	useDrafts(t)
 	live := testClusterWithScopes()
 	live.LocalDomains = []config.LocalDomain{{Name: "a.lan"}, {Name: "b.lan", ForkedFrom: "a.lan"}}
 	srv, _ := fakeCandidateNode(t, live)

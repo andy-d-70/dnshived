@@ -223,7 +223,7 @@ func handleFooter(ref *configRef) http.HandlerFunc {
 
 const footerHTML = `
 <footer class="appfoot" id="appfoot" role="contentinfo" aria-label="Cluster status" data-cs="stale">
-  <span class="ft-title" id="ft-title" data-f="title" title="dnshived web interface. Right click the footer to choose, move and resize its fields.">dnshived</span>
+  <span class="ft-title" id="ft-title" data-f="title" role="button" tabindex="0" title="Click for what's new in this version. Right click the footer to choose, move and resize its fields.">dnshived</span>
   <span class="ft-upd" id="ft-upd" data-f="upd" role="button" tabindex="0" title="update check"></span>
   <span class="ft-state" id="ft-state" data-f="state" title="waiting for the first cluster reading"><span class="ft-hb" aria-hidden="true"><i class="hb"></i></span><span class="ft-st" id="ft-st">…</span></span>
   <span class="ft-nodes" id="ft-nodes" data-f="nodes"></span>
@@ -234,6 +234,11 @@ const footerHTML = `
   <p id="upd-text"></p>
   <p class="upd-actions"><a id="upd-link" target="_blank" rel="noopener noreferrer" hidden>Release notes</a><a id="upd-more" href="/whatsnew">What's new</a><button type="button" id="upd-act"></button><button type="button" id="upd-close">Close</button></p>
   <p class="dim" id="upd-msg"></p>
+</dialog>
+<dialog id="wn-dialog" class="wn-dialog" aria-labelledby="wn-title">
+  <div class="wn-head"><b id="wn-title">What's new</b><span id="wn-state"></span><button type="button" id="wn-close" aria-label="Close" title="Close">✕</button></div>
+  <div class="wn-body" id="wn-body"></div>
+  <p class="wn-more"><a href="/whatsnew">Older versions and updates</a></p>
 </dialog>
 <script>
 (function(){
@@ -279,6 +284,25 @@ const footerHTML = `
   el('ft-upd').addEventListener('click',openUpdate);
   el('ft-upd').addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();openUpdate()}});
   el('upd-close').addEventListener('click',function(){el('upd-dialog').close()});
+  function line(box,cls,text){var p=document.createElement('p');p.className=cls;p.textContent=text;box.appendChild(p)}
+  function openNotes(){
+    var d=el('wn-dialog'),box=el('wn-body');
+    if(d.open)return;
+    box.textContent='';el('wn-state').textContent='';el('wn-title').textContent="What's new";
+    line(box,'dim','loading…');
+    var sm=d['show'+'Modal'];if(sm)sm.call(d);
+    fetch('/api/whatsnew',{credentials:'same-origin',cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(n){
+      box.textContent='';
+      el('wn-title').textContent="What's new in "+n.version;
+      el('wn-state').textContent=n.unreleased?'not released':'';el('wn-state').className=n.unreleased?'warn':'';
+      el('wn-state').title=n.unreleased?'A development build: these changes are not in a release yet.':'';
+      (n.lines||[]).forEach(function(l){line(box,l.head?'wn-h':(l.mark?'wn-item':'wn-p'),(l.mark?l.mark+' ':'')+l.text)});
+      if(!(n.lines||[]).length)line(box,'dim','There are no notes for this version.');
+    }).catch(function(){box.textContent='';line(box,'warn','The notes could not be read. Reload the page and try again.')});
+  }
+  el('ft-title').addEventListener('click',openNotes);
+  el('ft-title').addEventListener('keydown',function(e){if(e.key==='Enter'||e.key===' '){e.preventDefault();openNotes()}});
+  el('wn-close').addEventListener('click',function(){el('wn-dialog').close()});
   function render(d){
     renderUpdate(d.update);
     el('ft-title').textContent='dnshived '+(d.version||'');
@@ -349,7 +373,16 @@ height:2.5em;padding:0 1.1em;background:var(--panel);border-top:1px solid var(--
 font-size:clamp(11px,.42vw + 7.2px,15px);line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums}
 .appfoot::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:.9rem;background:var(--bg);pointer-events:none}
 .appfoot>[data-f]{flex:0 0 auto;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.appfoot .ft-title{color:var(--text);font-weight:650}
+.appfoot .ft-title{color:var(--text);font-weight:650;cursor:pointer}
+.wn-dialog{width:36rem;max-width:calc(100vw - 2rem);margin:auto auto 3.6rem 1rem;box-sizing:border-box}
+.wn-dialog[open]{display:flex;flex-direction:column;height:min(32rem,70vh)}
+.wn-head{display:flex;align-items:baseline;gap:.8rem}
+.wn-head button{margin-left:auto}
+.wn-body{flex:1;overflow:auto;margin-top:.6rem;scrollbar-color:var(--muted) transparent}
+.wn-body p{margin:.15rem 0}
+.wn-body .wn-h{font-weight:650;margin-top:.7rem}
+.wn-body .wn-item{padding-left:1.1em;text-indent:-1.1em}
+.wn-more{margin:.6rem 0 0}
 .appfoot .ft-upd{display:inline-block;width:10.5em;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:var(--muted)}
 .appfoot .ft-upd[data-st="new"]{color:var(--accent);font-weight:600}
 .upd-dialog{max-width:28rem;border:1px solid var(--border);border-radius:10px;background:var(--panel);color:var(--text)}

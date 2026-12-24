@@ -99,6 +99,12 @@ var nameView struct {
 	domain string
 }
 
+func forgetUsedNames() {
+	nameView.Lock()
+	defer nameView.Unlock()
+	nameView.at = time.Time{}
+}
+
 func usedNamesNow(ref *configRef, nodes []NodeConfig) (map[string]string, string, error) {
 	nameView.Lock()
 	defer nameView.Unlock()
@@ -113,7 +119,13 @@ func usedNamesNow(ref *configRef, nodes []NodeConfig) (map[string]string, string
 	if view, _, err = shelfView(nodes, c); err != nil {
 		return nil, "", err
 	}
-	nameView.ref, nameView.at, nameView.used, nameView.domain = ref, time.Now(), usedNames(view, ""), localDomain(view)
+	used := usedNames(view, "")
+	for name, who := range draftNames(localDomain(view)) {
+		if used[name] == "" {
+			used[name] = who
+		}
+	}
+	nameView.ref, nameView.at, nameView.used, nameView.domain = ref, time.Now(), used, localDomain(view)
 	return nameView.used, nameView.domain, nil
 }
 

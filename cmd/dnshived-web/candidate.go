@@ -281,7 +281,7 @@ func discardCandidateScope(node NodeConfig, scope string) error {
 // pageNotice is a line about another part of the same action, shown above the node table; Class is ok or crit.
 type pageNotice struct{ Class, Text string }
 
-func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, notices ...pageNotice) {
+func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload configPushPayload, user webauth.User, backLink, backText string, notices ...pageNotice) (staged bool) {
 	// The link can carry a name from the request path; backText is our own markup.
 	backLink = template.HTMLEscapeString(backLink)
 	nodes := nodesIncludingSelf(cfg)
@@ -382,6 +382,7 @@ func pushCandidateAndRenderResult(w http.ResponseWriter, cfg *WebConfig, payload
 		fmt.Fprintf(w, "<tr><td>%s</td><td>%s</td></tr>\n", template.HTMLEscapeString(res.Node.Name), cell)
 	}
 	fmt.Fprintf(w, "</table>\n<p><a href=\"%s\">%s</a> &nbsp;|&nbsp; <a href=\"/pending\">go to pending changes &rarr;</a></p>\n", backLink, backText)
+	return allOK
 }
 
 const pendingBannerHTML = `{{if .Pending}}<p class="warn">Editing a PENDING change, not what's currently live — see <a href="/pending">pending changes</a> to review, discard, or commit it.</p>{{end}}`

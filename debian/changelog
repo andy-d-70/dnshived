@@ -1,3 +1,23 @@
+dnshived (0.9.8.13~dev-53) unstable; urgency=medium
+
+  * - The What's new panel has its notes: the changelog is built into the program.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 06:10:00 +0100
+
+dnshived (0.9.8.13~dev-52) unstable; urgency=medium
+
+  * + DNS records are edited as drafts and staged together.
+  * + The version number in the footer opens What's new.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 05:13:00 +0100
+
+dnshived (0.9.8.13~dev-51) unstable; urgency=medium
+
+  * - The Pending changes button stays readable on its own page.
+  * ~ Client lists show the given name directly when a client sends none.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Wed, 23 Dec 2026 13:30:58 +0100
+
 dnshived (0.9.8.13~dev-50) unstable; urgency=medium
 
   * - A changed DNS record shows on Pending changes.

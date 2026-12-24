@@ -178,6 +178,13 @@ func refuseTakenNames(w http.ResponseWriter, nodes []NodeConfig, view config.Clu
 	if len(fresh) == 0 {
 		return false
 	}
+	drafted := draftNames(localDomain(view))
+	for _, n := range fresh {
+		if who := drafted[n]; who != "" {
+			http.Error(w, fmt.Sprintf("not saved: the name %s is already used by %s", n, who), http.StatusConflict)
+			return true
+		}
+	}
 	if name, by := configNameUse(view, mac, fresh); name != "" {
 		http.Error(w, fmt.Sprintf("not saved: the name %s is already used by %s", name, by), http.StatusConflict)
 		return true

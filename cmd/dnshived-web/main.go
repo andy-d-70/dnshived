@@ -130,6 +130,11 @@ func main() {
 	nodesShared = nodesDoc
 	runNodesSync(context.Background(), nodesSync)
 	nodesDocHandlers := nodesDoc.handlers(nodesSync.PushAll)
+	dnsDrafts = openDraftStore(filepath.Join(filepath.Dir(*cfgPath), "web-drafts.json"))
+	if dnsDrafts.broken != nil {
+		log.Printf("[DRAFTS] unstaged DNS edits are unavailable until the file is repaired: %v", dnsDrafts.broken)
+	}
+	runDraftsSync(context.Background(), ref)
 	selfNameFn = repl.selfName
 	newCatchUp(ref).run(context.Background())
 	followLogLevel(context.Background(), ref)
@@ -262,6 +267,9 @@ func main() {
 	mux.HandleFunc("POST /config/dns", requirePermission(store, webauth.PermEditScopes, handleDNSConfigPost(ref)))
 	mux.HandleFunc("POST /config/dhcp", requirePermission(store, webauth.PermEditScopes, handleDHCPConfigPost(ref)))
 	mux.HandleFunc("GET /config/domains", requirePermission(store, webauth.PermViewStatus, handleDomainEditor(ref, templates)))
+	mux.HandleFunc("POST /config/domains/drafts/stage", requirePermission(store, webauth.PermEditScopes, handleDraftsStage(ref)))
+	mux.HandleFunc("POST /config/domains/drafts/discard", requirePermission(store, webauth.PermEditScopes, handleDraftsDiscard(ref)))
+	mux.HandleFunc("GET /config/domains/{name}/drafts/check", requirePermission(store, webauth.PermEditScopes, handleDraftsCheck(ref)))
 	mux.HandleFunc("POST /config/domains/{name}/template", requirePermission(store, webauth.PermEditScopes, handleDomainMakeTemplate(ref, templates)))
 	mux.HandleFunc("POST /config/domains/{name}/mail", requirePermission(store, webauth.PermEditScopes, handleDomainMailPreview(ref)))
 	mux.HandleFunc("POST /config/domains/{name}/apply", requirePermission(store, webauth.PermEditScopes, handleDomainApplyPreview(ref, templates)))
@@ -331,6 +339,7 @@ func main() {
 	mux.HandleFunc("GET /api/pending-summary", requirePermissionQuiet(store, webauth.PermViewStatus, handlePendingSummary()))
 	mux.HandleFunc("GET /api/footer", requirePermissionQuiet(store, webauth.PermViewStatus, handleFooter(ref)))
 	mux.HandleFunc("GET /whatsnew", requirePermission(store, webauth.PermViewStatus, handleWhatsNew(ref)))
+	mux.HandleFunc("GET /api/whatsnew", requirePermission(store, webauth.PermViewStatus, handleVersionNotes))
 	mux.HandleFunc("POST /api/update-check", requirePermission(store, webauth.PermEditConfig, handleUpdateCheckToggle(*cfgPath, ref)))
 	mux.HandleFunc("GET /node-colors.css", requirePermissionQuiet(store, webauth.PermViewStatus, handleNodeColorsCSS(ref)))
 	mux.HandleFunc("GET /pending/confirm", requirePermission(store, webauth.PermEditScopes, handlePendingConfirm(ref)))
@@ -370,6 +379,8 @@ func main() {
 	mux.HandleFunc("POST /internal/docs/nodes", nodesDocHandlers.post)
 	mux.HandleFunc("GET /internal/docs/nodes/meta", nodesDocHandlers.meta)
 	mux.HandleFunc("GET /internal/docs/nodes", nodesDocHandlers.get)
+	mux.HandleFunc("POST "+draftsPath, handleDraftsSync(ref))
+	mux.HandleFunc("GET "+draftsPath+"/meta", handleDraftsMeta(ref))
 
 	mux.HandleFunc("POST /nodes/probe/add", requirePermission(store, webauth.PermEditConfig, addProbeFormHandler(*cfgPath, ref)))
 	mux.HandleFunc("POST /nodes/probe/remove", requirePermission(store, webauth.PermEditConfig, removeProbeFormHandler(*cfgPath, ref)))
