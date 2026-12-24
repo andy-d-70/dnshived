@@ -25,9 +25,10 @@ DNS relay (`cmd/dnshived-dnsrelay`) is a separate module.
 /var/lib/dnshived/      persistent state: incarnation, fencing watermark,
                         known-scopes.json, arbiter tokens, audit log,
                         reliability history, and every config the daemon
-                        renders (keepalived.conf, keepalived-mgmt.conf,
+                        renders (keepalived.conf, keepalived-mgmt.conf).
+                        While a cluster serves with dnsmasq, also
                         dnsmasq-core-dhcp.conf, dnsmasq-core-dns.conf, the
-                        central hosts files, leases).
+                        central hosts files and its leases.
 /var/log/dnshived/      reserved for file logs (the journal is primary)
 /run/dnshived/          sockets/pids, tmpfs
 /run/dnshived-bootstrap/  join code shared by dnshived and dnshived-probe

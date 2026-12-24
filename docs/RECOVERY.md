@@ -30,13 +30,21 @@ returns holds until a rebalance is approved
 
 ## Two nodes down, one up
 
-**Symptom:** one node STABLE but serving nothing (no quorum: 1/3).
+**Symptom:** one node is left of three.
 
-**What happens:** correct behavior. Nobody can prove exclusive
-ownership, so nothing is served.
+**What happens:** DNS keeps answering. For DHCP, the last node serves
+every scope alone once both others have been unreachable for one minute,
+as long as it reaches a majority of the cluster's `reach_targets` (or the
+default gateway when none are set) and hears no other core on the scope's
+network. A node that fails these checks may be the one that is cut off,
+so it serves no DHCP; its log says why (`AGENT:STANDALONE_REFUSED`).
 
-**To restore:** bring at least one more node back. Scopes are served
-again after the settling window.
+Configuration changes are refused while the others are gone
+(`no_quorum`).
+
+**To restore:** bring the other nodes back, or replace them as above. If
+they are gone for good, see "Two of three cores are gone" in
+[COOKBOOK.md](COOKBOOK.md).
 
 ## Network partition
 
