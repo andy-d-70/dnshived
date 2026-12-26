@@ -1507,3 +1507,24 @@ func TestRecordProbeFailure_PeerNeverSeen(t *testing.T) {
 		t.Error("never excluded")
 	}
 }
+
+// Heartbeats of a removed core must not make it a candidate owner again.
+func TestRoleReachable_OnlyMembersByBroadcast(t *testing.T) {
+	t.Parallel()
+
+	heard := map[string]map[string]FallbackStatus{"core-3": {mgmtParentKey: {Reachable: true}}}
+	member := &PeerState{Addr: "b", Identity: &identity.Identity{Role: "core-2"}}
+
+	removed := &Observer{pathReliability: reliability.NewStore(""), peers: map[string]*PeerState{"b": member}, fallbackStatus: heard, departedRoles: map[string]bool{"core-3": true}}
+	if ok, _ := removed.RoleReachable("core-3"); ok {
+		t.Error("a core that is no member counts as alive")
+	}
+	removed.ObserveMgmtBeacon("core-3", true)
+	if ok, _ := removed.RoleReachable("core-3"); ok {
+		t.Error("its own broadcast brought a removed core back")
+	}
+	unknown := &Observer{peers: map[string]*PeerState{"b": member, "c": {Addr: "c"}}, fallbackStatus: heard}
+	if ok, _ := unknown.RoleReachable("core-3"); !ok {
+		t.Error("a member not heard from directly yet must count")
+	}
+}

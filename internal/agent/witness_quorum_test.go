@@ -280,12 +280,20 @@ func TestAcquireWitness_DeniedWithOnlyOneOfThreeAccepting(t *testing.T) {
 func TestAcquireWitness_SecondRoundRenewsInstancesThatAlreadyGranted(t *testing.T) {
 	a, arbiterFake, selfFake, peerFake := witnessTestSetup(t, true, true, false)
 
+	// A majority ends a round: the request to the denying peer may still be on its way.
+	awaitPeer := func(want int) {
+		for deadline := time.Now().Add(2 * time.Second); int(peerFake.requestCalls.Load()) < want && time.Now().Before(deadline); {
+			time.Sleep(time.Millisecond)
+		}
+	}
+
 	if !a.acquireWitness("office") {
 		t.Fatal("first acquireWitness() = false, want true")
 	}
 	if got := arbiterFake.requestCalls.Load(); got != 1 {
 		t.Errorf("arbiter requestCalls after round 1 = %d, want 1", got)
 	}
+	awaitPeer(1)
 	if got := peerFake.requestCalls.Load(); got != 1 {
 		t.Errorf("peer requestCalls after round 1 = %d, want 1 (it denied, but was still asked)", got)
 	}
@@ -302,6 +310,7 @@ func TestAcquireWitness_SecondRoundRenewsInstancesThatAlreadyGranted(t *testing.
 	if got := arbiterFake.requestCalls.Load(); got != 1 {
 		t.Errorf("arbiter requestCalls after round 2 = %d, want still 1 (must not re-request an already-held token)", got)
 	}
+	awaitPeer(2)
 	if got := peerFake.requestCalls.Load(); got != 2 {
 		t.Errorf("peer requestCalls after round 2 = %d, want 2 (no prior grant to renew, must request fresh every round)", got)
 	}

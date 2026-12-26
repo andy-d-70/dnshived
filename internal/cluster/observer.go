@@ -162,9 +162,8 @@ type Observer struct {
 
 	fallbackStatus map[string]map[string]FallbackStatus
 
-	// departedRoles are roles RemovePeer cleared; ObserveMgmtBeacon stops
-	// recreating their mgmt entry until the role is heard or claimed by a peer
-	// again.
+	// departedRoles are roles RemovePeer cleared. Until a peer claims one
+	// again, it is not alive by broadcasts alone.
 	departedRoles map[string]bool
 
 	// pathReliability persists this node's own view of reaching each (role,
@@ -818,7 +817,9 @@ func (o *Observer) ObserveMgmtBeacon(role string, heard bool) int {
 		o.mu.Unlock()
 		return 0
 	}
-	delete(o.departedRoles, role)
+	if o.peerClaimsRoleLocked(role) {
+		delete(o.departedRoles, role)
+	}
 	o.mu.Unlock()
 	score := o.pathReliability.Observe(pathReliabilityKey(role, mgmtParentKey), heard)
 
@@ -873,6 +874,10 @@ func (o *Observer) RoleReachable(role string) (reachable bool, primaryAddr strin
 	}
 	if reachable {
 		return true, primaryAddr
+	}
+	// A removed core keeps broadcasting while it takes itself apart; that must not make it alive again.
+	if o.departedRoles[role] && !o.peerClaimsRoleLocked(role) {
+		return false, primaryAddr
 	}
 	for _, fs := range o.fallbackStatus[role] {
 		if fs.Reachable {

@@ -1,3 +1,14 @@
+# Upgrading to 0.9.8.13
+
+From 0.9.8.12 there is nothing to do by hand: upgrade one node at a time and
+wait until the cluster is stable before the next one.
+
+While the cores run different versions, a change of API tokens or of the
+backup password is recorded for absent cores only after the last one is
+updated; the health report says so.
+
+Coming from an older release, also read the notes for 0.9.8.12 below.
+
 # Upgrading to 0.9.8.12
 
 Upgrade one node at a time and wait until the cluster is stable before the

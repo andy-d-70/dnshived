@@ -5,12 +5,14 @@
 ### A core cut off from the others
 \+ A commit says which cores were not reached and may keep the old settings\
 \+ A returning core refuses removed API tokens and accepts new ones, and warns when its own file differs\
+\- A removed core no longer holds back its networks while it takes itself apart\
 \- A core that starts while the others are down serves its networks again\
 \- --force-standalone no longer leaves the split configuration unreadable for the daemon\
 \- A changed or removed API token takes effect at the commit, not only after a restart\
 \- Changing the token the web interface uses no longer locks it out\
 \- A VLAN interface request with an impossible parent number is refused (code scanning)\
-\~ A core that lost all others serves only what it was already serving (three or more cores)
+\~ A core that lost all others serves only what it was already serving (three or more cores)\
+\~ The web log says why it refused a change from a logged-in browser
 
 ### DNS names follow the device
 \+ Extra DNS names for dynamic and shelved clients\
@@ -37,7 +39,8 @@
 \+ Self-check of the replicated databases across all cores, shown on the dashboard\
 \+ Dashboard warnings are written to the log when they appear and clear\
 \+ Store elections and how each core is judged alive are logged\
-~ Warning and error mails use plain words and always the same five lines
+~ Warning and error mails use plain words and always the same five lines\
+\~ Vendor list updated from the current IEEE data
 
 ### Failover
 \- After a cut between the cores healed, they could disagree for good about who serves which scope\

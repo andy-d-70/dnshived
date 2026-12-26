@@ -90,6 +90,22 @@ func sessionUser(store *webauth.Store, value string, now time.Time) (webauth.Use
 	return u, c, true
 }
 
+// sessionRefusal says why sessionUser turned a cookie down.
+func sessionRefusal(store *webauth.Store, value string, now time.Time) string {
+	c, ok := parseSession(store.SessionKeyBytes(), value, now, store.IdleTimeout())
+	if !ok {
+		return "the session cookie does not verify, has expired or is dated in the future"
+	}
+	u, found := store.Lookup(c.User)
+	switch {
+	case !found:
+		return "the user no longer exists"
+	case u.Disabled:
+		return "the user is disabled"
+	}
+	return "the user's sessions were ended (password or role change)"
+}
+
 func setSessionCookie(w http.ResponseWriter, r *http.Request, value string) {
 	http.SetCookie(w, &http.Cookie{
 		Name: sessionCookieName, Value: value, Path: "/",
@@ -127,6 +143,10 @@ func authenticateAs(store *webauth.Store, activity bool, next http.HandlerFunc) 
 		if _, _, ok := r.BasicAuth(); ok {
 			basicAuth(store, next)(w, r)
 			return
+		}
+		// A refused change by a logged-in browser is worth a line: the operator only sees "login required".
+		if ck, err := r.Cookie(sessionCookieName); err == nil && r.Method == http.MethodPost {
+			log.Printf("[WEB:SESSION] %s refused: %s", r.URL.Path, sessionRefusal(store, ck.Value, now))
 		}
 		loginRequired(w, r)
 	}

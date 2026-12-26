@@ -155,7 +155,7 @@ Known differences:
 
 ## Documentation
 
-- [UPGRADE.md](docs/UPGRADE.md) — upgrading to 0.9.8.12
+- [UPGRADE.md](docs/UPGRADE.md) — upgrading to 0.9.8.13
 - [ARCHITECTURE.md](docs/ARCHITECTURE.md) — design constraints, authority model, "why"
 - [DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md) — "why not Raft?", "why our own servers?", etc.
 
