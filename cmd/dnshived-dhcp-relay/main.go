@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"dnshived/internal/memlock"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -37,6 +38,7 @@ func main() {
 	runtimeDir := flag.String("runtime-dir", "/run/dnshived-relay", "directory for the per-scope track files")
 	showStatus := flag.Bool("status", false, "print the running relay's status (gate socket) and exit")
 	cliguard.Parse("dnshived-dhcp-relay", false)
+	memlock.Service()
 
 	if *showVersion {
 		fmt.Println("dnshived-dhcp-relay", version)

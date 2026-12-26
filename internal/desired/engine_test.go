@@ -428,3 +428,36 @@ func TestEngine_SeedIgnoresUnknownRoles(t *testing.T) {
 		t.Fatal("a seed must name core roles only")
 	}
 }
+
+// Two cores, one of which saw the preferred one die and return: an old rebalance approval must not keep their
+// answers apart once it has lapsed.
+func TestEngine_RebalanceApprovalLapses(t *testing.T) {
+	scopes := []ScopeDefinition{{Name: "office", PreferredWorker: config.RoleCore1, RebalanceApprovedAt: time.Now()}}
+	e := New(0, scopes, 0, 0)
+	now := time.Now()
+	if got := e.currentApprovals(now)[0].RebalanceApprovedAt; got.IsZero() {
+		t.Fatal("a fresh approval must apply")
+	}
+	if got := e.currentApprovals(now.Add(approvalWindow - time.Second))[0].RebalanceApprovedAt; got.IsZero() {
+		t.Fatal("the approval lapsed early")
+	}
+	if got := e.currentApprovals(now.Add(approvalWindow))[0].RebalanceApprovedAt; !got.IsZero() {
+		t.Fatal("the approval must lapse")
+	}
+	scopes[0].RebalanceApprovedAt = scopes[0].RebalanceApprovedAt.Add(time.Hour)
+	e.SetScopes(scopes)
+	if got := e.currentApprovals(now.Add(time.Hour))[0].RebalanceApprovedAt; got.IsZero() {
+		t.Fatal("a new approval must apply again")
+	}
+
+	live := WorkerLiveness{Core1Alive: true, Core2Alive: true, Observed: CurrentServing{"office": config.RoleCore2}}
+	e = New(0, scopes, 0, 0)
+	e.Reconcile(fsm.StateStable, live, 0)
+	owner := func() string { return e.Reconcile(fsm.StateStable, live, 0).Assignments[0].Owner }
+	seen := e.approvals["office"]
+	seen.first = time.Now().Add(-approvalWindow)
+	e.approvals["office"] = seen
+	if got := owner(); got != config.RoleCore2 {
+		t.Fatalf("owner = %q, want the serving core once the approval lapsed", got)
+	}
+}

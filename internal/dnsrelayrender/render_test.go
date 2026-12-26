@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"syscall"
 	"testing"
@@ -359,5 +360,51 @@ func TestWriteRelayConfig_TableFileIsNamedAndRetired(t *testing.T) {
 	SetTableFiles("", "/d/other.bin", "/d/files.bin")
 	if got := named(); got != nil {
 		t.Fatalf("retired table still named: %v", got)
+	}
+}
+
+// The file is written field by field, so a setting added to RelayConfig can be left out of it.
+func TestWriteRelayConfig_WritesEveryRenderedSetting(t *testing.T) {
+	SetDirectUpstreams([]string{"192.0.2.53"})
+	t.Cleanup(func() { SetDirectUpstreams(nil) })
+	c := testCluster()
+	office := c.Scopes["office"]
+	office.NodeIP = "192.0.2.10/24"
+	c.Scopes["office"] = office
+	c.DNSRelayCacheSize, c.DNSRelayCacheMaxBytes = 100, 1<<20
+	c.CoreDNSQueryLogging, c.LogLevel = true, "debug"
+	c.DNSRebindProtection, c.DNSRebindAllow = true, []string{"example.lan"}
+	c.Access, c.AccessListActive = &access.Config{Mode: "enforce"}, true
+	c.AccessAlwaysFrom = []string{"192.0.2.1"}
+
+	want, err := RenderRelayConfig(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, v := 0, reflect.ValueOf(want); i < v.NumField(); i++ {
+		if v.Field(i).IsZero() {
+			t.Fatalf("%s is empty: give this test a value for it", v.Type().Field(i).Name)
+		}
+	}
+	path := filepath.Join(t.TempDir(), "dnsrelay.json")
+	read := func() (got RelayConfig) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// The group of the file needs the daemon's user, which a test machine need not have.
+	_ = WriteRelayConfig(path, c)
+	if got := read(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("written %+v\nrendered %+v", got, want)
+	}
+	c.DNSRebindProtection = false
+	_ = WriteRelayConfig(path, c)
+	if got := read(); got.RebindProtection || got.RebindAllow != nil {
+		t.Fatalf("switched off, still written: %+v", got)
 	}
 }

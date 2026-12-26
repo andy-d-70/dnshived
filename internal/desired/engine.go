@@ -14,7 +14,17 @@ import (
 
 // Engine holds the current desired-state map and advances generation only
 // while the node is STABLE.
+// approvalWindow is how long a rebalance approval moves ownership. Whether it applies depends on what each core has
+// itself seen of the preferred one, so an approval that never lapsed could keep the cores' maps apart for good.
+const approvalWindow = 5 * time.Minute
+
+type approvalSighting struct {
+	approvedAt time.Time
+	first      time.Time
+}
+
 type Engine struct {
+	approvals  map[string]approvalSighting
 	mu         sync.RWMutex
 	scopes     []ScopeDefinition
 	current    Map
@@ -243,7 +253,7 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 		currentServing[scope] = owner
 	}
 
-	assignments := Compute(e.scopes, live, currentServing)
+	assignments := Compute(e.currentApprovals(now), live, currentServing)
 	stable := state == fsm.StateStable
 
 	if !stable {
@@ -294,6 +304,30 @@ func (e *Engine) Reconcile(state fsm.State, live WorkerLiveness, genFloor uint64
 	}
 
 	return e.current
+}
+
+// currentApprovals returns the scopes with lapsed rebalance approvals removed. The window starts when this engine
+// first sees an approval, so it does not depend on the cores' clocks agreeing. The caller holds mu.
+func (e *Engine) currentApprovals(now time.Time) []ScopeDefinition {
+	out := slices.Clone(e.scopes)
+	for i := range out {
+		at := out[i].RebalanceApprovedAt
+		if at.IsZero() {
+			continue
+		}
+		seen, ok := e.approvals[out[i].Name]
+		if !ok || !seen.approvedAt.Equal(at) {
+			if e.approvals == nil {
+				e.approvals = make(map[string]approvalSighting)
+			}
+			seen = approvalSighting{approvedAt: at, first: now}
+			e.approvals[out[i].Name] = seen
+		}
+		if now.Sub(seen.first) >= approvalWindow {
+			out[i].RebalanceApprovedAt = time.Time{}
+		}
+	}
+	return out
 }
 
 // Seed gives an engine that has never been authoritative the cluster's current owners, so a restarted core keeps

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,5 +143,32 @@ func TestOutageStateEvaluate(t *testing.T) {
 	start, member = s.evaluate(cur, "h3", "", agree, time.Now())
 	if start != "" || member != "" || s.membershipHeld() {
 		t.Errorf("holds not released: %q %q", start, member)
+	}
+}
+
+// In the split layout there is no cluster.json: the directory and every part must be handed back.
+func TestChownStored_SplitLayout(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cluster.json")
+	if err := os.MkdirAll(filepath.Join(path+".d", "scopes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(path+".d", "scopes", "lan.json")
+	if err := os.WriteFile(part, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var chowned []string
+	withRootAndChown(t, func(p string) error { chowned = append(chowned, p); return nil })
+
+	if err := chownStored(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{path + ".d", part} {
+		if !slices.Contains(chowned, want) {
+			t.Errorf("%s not handed back: %q", want, chowned)
+		}
+	}
+	if err := chownStored(filepath.Join(dir, "absent.json")); err == nil {
+		t.Error("nothing stored must be an error")
 	}
 }

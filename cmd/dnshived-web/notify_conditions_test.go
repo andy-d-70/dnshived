@@ -43,7 +43,7 @@ func TestNotifyConditions_RogueSentOnceAndCleared(t *testing.T) {
 	r.rows[2].FetchError = "down"
 	r.sent = nil
 	r.advance()
-	if r.count("b", "cleared") != 0 {
+	if r.count("b", "Solved: An unknown device") != 0 {
 		t.Fatalf("cleared while a core is silent: %+v", r.sent)
 	}
 	r.rows[2].FetchError = ""
@@ -53,7 +53,7 @@ func TestNotifyConditions_RogueSentOnceAndCleared(t *testing.T) {
 		return s
 	}
 	r.advance()
-	if r.count("b", "cleared") != 1 {
+	if r.count("b", "Solved: An unknown device") != 1 {
 		t.Fatalf("want one cleared message: %+v", r.sent)
 	}
 }
@@ -80,13 +80,13 @@ func TestNotifyProbeEventsAndMutedCategory(t *testing.T) {
 	r.advance()
 	r.evs["fast"] = []event{{Timestamp: r.now.Add(time.Hour), Level: "WARNING", Prefix: "PROBE:DHCP_FAIL", Message: "lan: ROGUE DHCP: unrecognized server"}}
 	r.advance()
-	if r.count("b", "foreign DHCP server") != 1 || r.count("a", "foreign DHCP server") != 0 {
+	if r.count("b", "unknown device") != 1 || r.count("a", "unknown device") != 0 {
 		t.Fatalf("rogue must reach only the destination that wants security: %+v", r.sent)
 	}
 	r.evs["slow"] = []event{{Timestamp: r.now.Add(30 * time.Second), Level: "WARNING", Prefix: "PROBE:DNS_FAIL", Message: "lan: no answer"}}
 	r.sent = nil
 	r.advance()
-	if r.count("a", "DNS check failed") != 1 || r.count("b", "foreign") != 0 {
+	if r.count("a", "Names are not found") != 1 || r.count("b", "unknown device") != 0 {
 		t.Fatalf("a fast probe clock hid another probe, or an event was repeated: %+v", r.sent)
 	}
 }

@@ -114,12 +114,12 @@ func TestNotifyTick_NodeLossIsOneMessageAndRecoveryToo(t *testing.T) {
 	r.rows[1].FetchError = "down"
 	r.deps.tick()
 	r.deps.tick()
-	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Error: core-2 not reachable") {
+	if len(r.sent) != 2 || !strings.Contains(r.sent[0].subject, "Error: A server does not answer: core-2") {
 		t.Fatalf("one loss goes to both destinations of impact 2, once: %+v", r.sent)
 	}
 	r.rows[2].FetchError = "down"
 	r.deps.tick()
-	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "cluster at risk") {
+	if got := r.sent[len(r.sent)-1].subject; !strings.Contains(got, "service at risk") {
 		t.Fatalf("two lost is impact 1: %q", got)
 	}
 	r.sent = nil
@@ -139,7 +139,7 @@ func TestNotifyTick_EventsAreGroupedByImpactAndSentOnce(t *testing.T) {
 	r.evs["core-1"] = []event{{Timestamp: r.now.Add(time.Second), Level: "INFO", Prefix: "AGENT:START", Message: "started"}}
 	r.now = r.now.Add(time.Minute)
 	r.deps.tick()
-	if len(r.sent) != 1 || r.sent[0].dest != "b" || !strings.Contains(r.sent[0].body, "30x ") {
+	if len(r.sent) != 1 || r.sent[0].dest != "b" || !strings.Contains(r.sent[0].body, "30 times") {
 		t.Fatalf("30 equal events are one message to the one destination routed for impact 3: %+v", r.sent)
 	}
 	r.sent = nil
@@ -444,17 +444,38 @@ func TestNotifyTick_SummaryCountsTheRoutineBackups(t *testing.T) {
 	}
 }
 
-func TestLossHeadline(t *testing.T) {
-	got := lossHeadline(notify.ClusterAtRisk, "core-3", 1, 2)
-	if !strings.Contains(got, "core-3 not reachable") || !strings.Contains(got, "Only 1 of 2 cores answer, no majority") || strings.Contains(got, "DHCP") {
-		t.Errorf("at-risk headline = %q", got)
+// Every warning and error mail, and the one saying it is over, has the same number of lines and no internal names.
+func TestAlertMails_HaveTheSameLines(t *testing.T) {
+	now := time.Now()
+	loc := time.UTC
+	event := func(prefix, msg string) notify.Message {
+		return notify.Alert(notify.Warning, "c1", []notify.Event{{Time: now, Prefix: prefix, Message: msg, Node: "core-3"}}, loc, "https://x")
 	}
-	if strings.Contains(got, "Two or more") {
-		t.Errorf("headline still uses the generic sentence: %q", got)
+	many := []string{"a", "b", "c", "d", "e"}
+	messages := []notify.Message{
+		unservedMessage([]string{"office"}, "c1", "https://x", now, now, loc),
+		unservedMessage(many, "c1", "https://x", now, now, loc),
+		servedAgainMessage(many, "c1", "https://x", now, loc),
+		lossMessage(notify.NodeLost, true, "c1", "https://x", []string{"core-3"}, 3, now, loc),
+		lossMessage(notify.ClusterAtRisk, true, "c1", "https://x", []string{"core-2", "core-3"}, 3, now, loc),
+		lossMessage(notify.Info, false, "c1", "https://x", nil, 3, now, loc),
+		event("AGENT:DRIFT", "scope office: gate_vrrp_coherence DHCP gate is open but VRRP state is BACKUP, not MASTER"),
+		event("AGENT:UNKNOWN_KIND", "something\nwith two lines"),
+		clearedMessage("DHCP:ROGUE|office|192.0.2.9", "c1", "https://x", now, loc),
+		clearedMessage("STORE:PROBLEM|core-2|DNS store", "c1", "https://x", now, loc),
+		clearedMessage("PROBEHOST:UNREACHABLE|probe", "c1", "https://x", now, loc),
 	}
-	got = lossHeadline(notify.NodeLost, "core-2", 2, 3)
-	if !strings.Contains(got, "2 of 3 cores answer") {
-		t.Errorf("node-lost headline = %q", got)
+	want := strings.Count(messages[0].Text(loc), "\n")
+	for _, m := range messages {
+		text := m.Text(loc)
+		if got := strings.Count(text, "\n"); got != want {
+			t.Errorf("%d lines, want %d:\n%s", got, want, text)
+		}
+		for _, nerd := range []string{"AGENT:", "VRRP", "gate", "scope", "PROBE:"} {
+			if strings.Contains(text, nerd) {
+				t.Errorf("%q in a mail:\n%s", nerd, text)
+			}
+		}
 	}
 }
 
@@ -527,7 +548,7 @@ func TestNotifyTick_UnservedScopeAfterTwoTicksAndBackGreen(t *testing.T) {
 	}
 	r.now = r.now.Add(time.Minute)
 	r.deps.tick()
-	if len(r.sent) != 1 || r.sent[0].subject != "[c1] Error: lab has no DHCP server" || !strings.Contains(r.sent[0].body, "No core serves lab") {
+	if len(r.sent) != 1 || r.sent[0].subject != "[c1] Error: A network gets no automatic addresses: lab" || !strings.Contains(r.sent[0].body, "network lab") {
 		t.Fatalf("still unserved on the next tick is an alarm (impact 3 goes to b): %+v", r.sent)
 	}
 	r.now = r.now.Add(time.Minute)
@@ -538,7 +559,7 @@ func TestNotifyTick_UnservedScopeAfterTwoTicksAndBackGreen(t *testing.T) {
 	r.rows[2].Status.Serving = []string{"lab"}
 	r.now = r.now.Add(time.Minute)
 	r.deps.tick()
-	if len(r.sent) != 2 || !strings.Contains(r.sent[1].subject, "Notify: every scope is served again") || !strings.Contains(r.sent[1].body, "lab") {
+	if len(r.sent) != 2 || !strings.Contains(r.sent[1].subject, "Notify: Solved: networks got no automatic addresses") || !strings.Contains(r.sent[1].body, "lab") {
 		t.Fatalf("recovery is one green message: %+v", r.sent)
 	}
 }

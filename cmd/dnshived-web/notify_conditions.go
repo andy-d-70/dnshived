@@ -82,7 +82,7 @@ func (d notifyDeps) checkConditions(s notify.Settings, rows []statusRow, deadPro
 		d.sendAlerts(s, fresh)
 	}
 	for _, k := range gone {
-		m := clearedMessage(k, d.cluster, d.link(), now)
+		m := clearedMessage(k, d.cluster, d.link(), now, d.loc)
 		d.deliverAlarm(s, "recover", s.Wanting(s.Route(notify.Info), notify.CategoryOf(conditionKind(k))), m)
 	}
 	changed := !slices.Equal(keys, st.Seen) || !slices.Equal(active, st.Active)
@@ -90,13 +90,21 @@ func (d notifyDeps) checkConditions(s notify.Settings, rows []statusRow, deadPro
 	return changed
 }
 
-func clearedMessage(key, cluster, link string, now time.Time) notify.Message {
-	title, _, _ := notify.Plain(conditionKind(key), "")
-	_, subject, _ := strings.Cut(key, "|")
-	subject = strings.ReplaceAll(subject, "|", ", ")
-	return notify.Message{Class: notify.ClassNotify, Level: notify.LevelOK, Cluster: cluster, At: now, Link: link,
-		Title:    "cleared: " + title + " (" + subject + ")",
-		Headline: "No longer seen: " + title + " (" + subject + ")."}
+func clearedMessage(key, cluster, link string, now time.Time, loc *time.Location) notify.Message {
+	parts := strings.Split(key, "|")
+	where := "the whole cluster"
+	switch {
+	case len(parts) < 2:
+	case parts[0] == "STORE:PROBLEM":
+		where = "server " + parts[1]
+	case parts[0] == "PROBEHOST:UNREACHABLE":
+		where = "test station " + parts[1]
+	case parts[0] == "DHCP:ROGUE" && len(parts) > 2:
+		where = "network " + parts[1] + ", device " + parts[2]
+	default:
+		where = "network " + parts[1]
+	}
+	return notify.Solved(cluster, link, notify.What(parts[0]), where, now, loc)
 }
 
 // probeEvents reads each probe host's events after its mark, or after since; dead holds the hosts that could

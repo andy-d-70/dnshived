@@ -1091,6 +1091,12 @@ func planeHealthWhatInfo(what string) (soft bool, title string) {
 	switch what {
 	case "gate_vrrp_coherence":
 		return true, "This node's own DHCP gate is open while VRRP elected a different node as MASTER. Confirmed safe by design, not a dual-active risk: dual-active is prevented by the arbiter's own witness-token quorum and the nftables gate itself, never by VRRP state — VRRP only decides who holds the VIP. preferred_worker is only ever consulted when a scope is first contested (nobody currently holds a valid token, or the holder just went unhealthy); it never reclaims a scope from an already-serving, healthy incumbent. This can persist indefinitely on a perfectly healthy cluster — restart the node currently serving (or wait for it to naturally lose its token) if you want the preferred worker to actually take over."
+	case "tokens_differ":
+		return false, "API tokens or the backup password differ. This core was away when they changed. Removed tokens are already refused and new ones accepted; save them again so its own file matches."
+	case "tokens_unshared":
+		return false, "A change of API tokens or the backup password is not recorded for cores that are away: they would still accept a removed token. It is tried again every minute; check that every core is updated and most are reachable. A restart of this core before then loses it."
+	case "vip_held_twice":
+		return false, "Two cores hold this network's service address: the address heartbeat (VRRP) does not pass between them there. Check for port isolation, a private VLAN, a filter for IP protocol 112 or multicast, or a split network. Only the named serving core hands out leases."
 	case "relay_socket_stale":
 		return false, "The DHCP/DNS relay's own client socket was left bound to a since-replaced interface (e.g. after a scope rename or an interface rebuild) — genuinely stale, but this project's own self-heal already reloads the affected relay automatically; this line should clear on its own within one tick."
 	case "interface":
@@ -1382,6 +1388,7 @@ setting once every node is reachable.</strong></p>
 <li class="{{.TrunksClass}}" title="{{if .TrunksTitle}}{{.TrunksTitle}}{{else}}every configured trunk on every stable core: verified once that node has heard a topology beacon from another core on it, assumed while nothing has been heard{{end}}"><b>Trunks</b> {{.TrunksText}}</li>
 <li class="{{.ArbiterQuorumClass}}" title="every core hands out witness tokens; a scope is served only with grants from 2 of the 3 cores, shown here are the cores that answer"><b>Witness quorum</b> {{.ArbiterQuorumText}}</li>
 <li class="{{if eq .Witness "healthy"}}ok{{else}}warn{{end}}" title="the time-limited token that authorizes a node to keep a scope's DHCP gate open — renewed continuously while healthy; a node that stops renewing (crash, network loss) has its gate close automatically once its current token expires, which is what actually prevents two nodes serving the same scope at once. Shown: witness state, then how many tokens are active"><b>Witness</b> {{.Witness}} · {{.ActiveTokens}} active</li>
+<li class="{{.StoreCheckClass}}" title="every core reads its replicated databases again and compares them with the other cores' copies&#10;{{.StoreCheckTitle}}"><b>Database check</b> {{.StoreCheckText}}</li>
 <li class="{{.DaemonSummaryClass}}" title="systemd unit health (dnshived itself, keepalived, relays, ...) on every node; independent of State: a unit can be unhealthy while the cluster's own quorum logic stays fine, and vice versa"><b>Daemons</b> {{.DaemonSummary}} <a href="/daemons">details →</a></li>
 </ul>
 </section>
@@ -1570,32 +1577,33 @@ func (d overviewData) ProbeMore() int {
 }
 
 type overviewData struct {
-	Telemetry            []telemetryRow
-	Rows                 []statusRow
-	Mismatch             bool
-	ConfigMismatch       bool
-	BannerText           string
-	BannerDetail         string
-	BannerClass          string
-	Import               *importNotice
-	ImportError          string
-	Findings             findingsNotice
-	ClusterState         string
-	ClusterClass         string
-	Witness              string
-	ArbiterQuorumText    string
-	ArbiterQuorumClass   string
-	ConfigSaneText       string
-	ConfigSaneClass      string
-	ConfigSaneTitle      string
-	InterfaceHealthText  string
-	InterfaceHealthClass string
-	TrunksText           string
-	TrunksClass          string
-	TrunksTitle          string
-	ServingText          string
-	ServingClass         string
-	Unreachable          int
+	Telemetry                                        []telemetryRow
+	Rows                                             []statusRow
+	Mismatch                                         bool
+	ConfigMismatch                                   bool
+	BannerText                                       string
+	BannerDetail                                     string
+	BannerClass                                      string
+	Import                                           *importNotice
+	ImportError                                      string
+	Findings                                         findingsNotice
+	ClusterState                                     string
+	ClusterClass                                     string
+	Witness                                          string
+	ArbiterQuorumText                                string
+	ArbiterQuorumClass                               string
+	ConfigSaneText                                   string
+	ConfigSaneClass                                  string
+	ConfigSaneTitle                                  string
+	InterfaceHealthText                              string
+	InterfaceHealthClass                             string
+	TrunksText                                       string
+	TrunksClass                                      string
+	TrunksTitle                                      string
+	StoreCheckText, StoreCheckClass, StoreCheckTitle string
+	ServingText                                      string
+	ServingClass                                     string
+	Unreachable                                      int
 	// UnreachableNames names the nodes counted in Unreachable, e.g. "core-2"
 	// or "core-1, core-2".
 	UnreachableNames   string
@@ -1943,6 +1951,7 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 		configSaneText, configSaneClass, configSaneTitle := configSaneStatus(rows)
 		interfaceHealthText, interfaceHealthClass := interfaceHealthStatus(rows)
 		trunksText, trunksClass, trunksTitle := trunkVerificationStatus(rows)
+		storeCheckText, storeCheckClass, storeCheckTitle := storeCheckStatus(rows)
 
 		daemonIssues := checkDaemonHealth(cfg, nodesIncludingSelf(cfg))
 		daemonSummary, daemonSummaryClass := "all healthy", "ok"
@@ -2022,6 +2031,9 @@ func handleStatus(ref *configRef) http.HandlerFunc {
 			TrunksText:           trunksText,
 			TrunksClass:          trunksClass,
 			TrunksTitle:          trunksTitle,
+			StoreCheckText:       storeCheckText,
+			StoreCheckClass:      storeCheckClass,
+			StoreCheckTitle:      storeCheckTitle,
 			ServingText:          servingText(totalServing, len(configuredScopes), len(disabledScopes), mgmtOnlyCount),
 			ServingClass:         servingClass,
 			Unreachable:          unreachable,

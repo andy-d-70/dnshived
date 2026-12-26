@@ -869,7 +869,7 @@ func handlePendingCommit(cfgPath string, ref *configRef) http.HandlerFunc {
 			if refuseOutsideRights(w, cfg, user, candidate, "commit") {
 				return
 			}
-			commitThroughJournal(w, r, cfg, user, mine, func() {
+			commitThroughJournal(w, r, cfgPath, ref, cfg, user, mine, func() {
 				if authors.Supported {
 					auditPending(cfg, user.Name, "pending.commit", "committed pending changes through the configuration journal: "+authors.describe())
 				}
@@ -1110,9 +1110,10 @@ func journalOn(state json.RawMessage) bool { return len(state) > 0 && string(sta
 // commitThroughJournal commits the staged items (all, or the user's own) on the cores: the first core commits them
 // through the journal, each core saves its own staged secret and identity fields. A refused item (someone changed it
 // since it was staged) stops the commit and is shown on the Pending page.
-func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfg *WebConfig, user webauth.User, mine bool, afterOK func()) {
+func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfgPath string, ref *configRef, cfg *WebConfig, user webauth.User, mine bool, afterOK func()) {
 	body, _ := json.Marshal(map[string]any{"author": user.Name, "mine": mine})
 	nodes := nodesIncludingSelf(cfg)
+	oldToken, newToken := stagedWebToken(cfg, nodes)
 	done := webJobs.begin("applying", len(nodes))
 	out := commitOnCores(nodes, func(n NodeConfig) (int, []byte, error) {
 		start := time.Now()
@@ -1121,6 +1122,16 @@ func commitThroughJournal(w http.ResponseWriter, r *http.Request, cfg *WebConfig
 		return status, resp, err
 	})
 	done(out.Problem)
+	// First of all: everything below talks to the cores with this token.
+	adoptWebToken(ref, cfgPath, oldToken, newToken, out.Done)
+	if newToken != "" {
+		cfg = ref.Load()
+	}
+	if out.Problem == "" {
+		out.Problem = awayWarning(out.Away)
+	} else if len(out.Done) > 0 && len(out.Away) > 0 {
+		out.Problem += " " + strings.TrimPrefix(awayWarning(out.Away), "Committed. ")
+	}
 	for _, n := range out.Done {
 		pushAudit(n, user.Name, "pending.commit", "committed staged changes through the configuration journal")
 	}

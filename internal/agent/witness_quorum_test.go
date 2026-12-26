@@ -5,6 +5,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -364,6 +365,13 @@ func TestRequiredArbiterQuorum_ScalesWithConfiguredTopology(t *testing.T) {
 			}
 			a.reach = c.reach
 			a.peerOnVLANFn = func(string) bool { return c.peerOnVLAN }
+			wantSettle := settlingDuration
+			if c.peers > 0 && c.excludedPeers == c.peers {
+				wantSettle = loneSettlingDuration
+			}
+			if got := a.settleWait(); got != wantSettle {
+				t.Errorf("settleWait() = %s, want %s", got, wantSettle)
+			}
 			needed, standalone, viaFailure := a.requiredArbiterQuorum("office")
 			if needed != c.wantNeeded || standalone != c.wantStandalone || viaFailure != c.wantViaFailure {
 				t.Errorf("requiredArbiterQuorum() = (%d, %v, %v), want (%d, %v, %v)",
@@ -582,6 +590,7 @@ func TestAcquireWitness_AnUnreachableInstanceDoesNotEndAnUnexpiredPermission(t *
 		t.Fatalf("tokens = %d, want the unreachable instance's token kept for its renewal", len(a.tokensFor("office")))
 	}
 	arbiterFake.down.Store(false)
+	a.silent.until = nil // the wait for a silent arbiter is over
 	if !a.acquireWitness("office") {
 		t.Fatal("after the instance is back the renewal must succeed")
 	}
@@ -620,3 +629,36 @@ func TestAcquireWitness_AnUnreachableInstanceNeverOpensAScope(t *testing.T) {
 		t.Fatal("without an earlier grant there is nothing to keep")
 	}
 }
+
+// One arbiter that accepts the connection and never answers must not hold up the round.
+func TestAcquireWitness_SlowArbiterDoesNotDelayAMajority(t *testing.T) {
+	a, _, _, _ := witnessTestSetup(t, true, true, true)
+	stalled := a.arbiterAddrs()[2].addr
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	base := a.witnessHTTPClient().Transport
+	a.witnessClient = &http.Client{Timeout: 3 * time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == stalled {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return nil, errors.New("stalled")
+		}
+		return base.RoundTrip(r)
+	})}
+
+	for round := range 3 {
+		start := time.Now()
+		if !a.acquireWitness("office") {
+			t.Fatalf("round %d: no majority", round)
+		}
+		if took := time.Since(start); took > 500*time.Millisecond {
+			t.Fatalf("round %d took %s, waited for the slow arbiter", round, took)
+		}
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

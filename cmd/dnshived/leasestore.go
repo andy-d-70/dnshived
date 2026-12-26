@@ -216,8 +216,7 @@ func openLeaseStore(ctx context.Context, loops *sync.WaitGroup, mux *http.ServeM
 		if role == cfg.Role {
 			return cfg.ListenAddr(), true
 		}
-		ok, addr := observer.RoleReachable(role)
-		return addr, ok && addr != ""
+		return observer.RoleDialAddr(role)
 	}
 	l.drv = dnsrepl.NewDriver(node, &dnsrepl.HTTPTransport{Client: client, Scheme: scheme, Token: token, Addr: l.addrOf, Prefix: leaseReplPrefix}, dnsrepl.DriverConfig{
 		Permit:   func() bool { return true },

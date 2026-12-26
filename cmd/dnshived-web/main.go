@@ -118,6 +118,7 @@ func main() {
 	loginWaitsForSync = repl.waitingForFirstSync
 	repl.run()
 	runNotifier(context.Background(), store, ref, repl.selfName)
+	runDashboardLog(context.Background(), ref)
 	probeDoc := newProbeHostsDoc(ref, *cfgPath, repl.selfName)
 	probeSync := newProbeHostsSyncer(ref, probeDoc, repl.selfName)
 	probeDoc.strict, probeDoc.push, probeDoc.sync = repl.strict, probeSync.PushAll, probeSync.SyncOnce
@@ -129,6 +130,7 @@ func main() {
 	nodesDoc.strict, nodesDoc.push, nodesDoc.sync = repl.strict, nodesSync.PushAll, nodesSync.SyncOnce
 	nodesShared = nodesDoc
 	runNodesSync(context.Background(), nodesSync)
+	go runTokenHandover(context.Background(), ref, *cfgPath)
 	nodesDocHandlers := nodesDoc.handlers(nodesSync.PushAll)
 	dnsDrafts = openDraftStore(filepath.Join(filepath.Dir(*cfgPath), "web-drafts.json"))
 	if dnsDrafts.broken != nil {
@@ -391,6 +393,7 @@ func main() {
 	mux.HandleFunc("POST /internal/nodes/probe/add", applyProbeAddHandler(*cfgPath, ref))
 	mux.HandleFunc("POST /internal/nodes/probe/remove", applyProbeRemoveHandler(*cfgPath, ref))
 	mux.HandleFunc("POST /internal/nodes/rename", applyRenameHandler(*cfgPath, ref))
+	mux.HandleFunc("POST "+tokenHandoverPath, applyTokenHandoverHandler(*cfgPath, ref))
 	mux.HandleFunc("POST /internal/web/vip-host", applyVIPHostHandler(*cfgPath, ref))
 	mux.HandleFunc("POST /internal/nodes/remove", applyNodeRemoveHandler(*cfgPath, ref))
 	mux.HandleFunc("POST /internal/nodes/replace", applyNodeReplaceHandler(*cfgPath, ref))

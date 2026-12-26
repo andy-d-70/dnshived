@@ -5,10 +5,12 @@ package dnsstore
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 )
 
 const (
@@ -127,7 +129,7 @@ func (s *Store) AdvanceCommit(rev uint64) error {
 		}
 	}
 	s.commit = rev
-	s.cur.Store(v)
+	s.publishLocked(v)
 	s.releaseViewsLocked()
 	s.maybeSnapshotLocked()
 	return nil
@@ -430,6 +432,8 @@ func (s *Store) ExportSnapshot() (rev uint64, data []byte, err error) {
 // is dropped is uncommitted tail that disagrees with the leader.
 func (s *Store) InstallSnapshot(data []byte) error {
 	s.snapWG.Wait()
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -468,6 +472,19 @@ func (s *Store) InstallSnapshot(data []byte) error {
 			return fmt.Errorf("%w: the log already holds the snapshot's record %d", ErrNotNewer, v.rev)
 		}
 	}
+	// The marker is durable before the snapshot has its name: from then on a cut leaves Open able to tell that the
+	// log it finds beside the snapshot is obsolete.
+	marker := filepath.Join(s.dir, installName(v.rev))
+	mf, err := s.fs.OpenFile(marker, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return s.fail(err)
+	}
+	if err := mf.Close(); err != nil {
+		return s.fail(err)
+	}
+	if err := s.fs.SyncDir(s.dir); err != nil {
+		return s.fail(err)
+	}
 	if err := s.fs.Rename(tmp, filepath.Join(s.dir, snapName(v.rev))); err != nil {
 		return s.fail(err)
 	}
@@ -490,7 +507,11 @@ func (s *Store) InstallSnapshot(data []byte) error {
 		}
 	}
 	s.snaps = []snapInfo{{v.rev, snapName(v.rev)}}
+	// The log is gone for good before the marker goes.
 	if err := s.fs.SyncDir(s.dir); err != nil {
+		return s.fail(err)
+	}
+	if err := s.removeMarker(marker); err != nil {
 		return s.fail(err)
 	}
 	key, ok := s.keys.Key(v.keyEpoch)
@@ -500,7 +521,51 @@ func (s *Store) InstallSnapshot(data []byte) error {
 	s.hasher = newRowHasher(key)
 	s.head, s.base, s.ring = v, v, nil
 	s.commit = v.rev
-	s.cur.Store(v)
+	s.marks = nil
+	s.publishLocked(v)
 	s.logBytes, s.snapMark = 0, 0
+	return nil
+}
+
+func installName(rev uint64) string { return fmt.Sprintf("install-%016x.mark", rev) }
+
+func (s *Store) removeMarker(path string) error {
+	if err := s.fs.Remove(path); err != nil {
+		return err
+	}
+	return s.fs.SyncDir(s.dir)
+}
+
+// finishInstall completes a snapshot install that was cut: with the snapshot in place and readable the log beside it
+// is set aside, not deleted; without it the install never happened.
+func (s *Store) finishInstall(names []string) error {
+	for _, n := range names {
+		rev, ok := parseName(n, "install-", ".mark")
+		if !ok {
+			continue
+		}
+		i := slices.IndexFunc(s.snaps, func(sn snapInfo) bool { return sn.rev == rev })
+		if i >= 0 {
+			_, err := loadSnapshot(s.fs, filepath.Join(s.dir, s.snaps[i].name), s.id, s.keys)
+			if err != nil && !errors.Is(err, ErrCorrupt) {
+				return err
+			}
+			if err == nil {
+				for _, si := range s.segs {
+					path := filepath.Join(s.dir, si.name)
+					if err := s.fs.Rename(path, path+".replaced"); err != nil {
+						return err
+					}
+				}
+				s.segs = nil
+				if err := s.fs.SyncDir(s.dir); err != nil {
+					return err
+				}
+			}
+		}
+		if err := s.removeMarker(filepath.Join(s.dir, n)); err != nil {
+			return err
+		}
+	}
 	return nil
 }

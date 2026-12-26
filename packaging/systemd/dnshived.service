@@ -8,6 +8,12 @@ Requires=dnshived-helper.service
 StartLimitIntervalSec=0
 
 [Service]
+# Serving must not wait for the disk or for other programs.
+MemorySwapMax=0
+LimitMEMLOCK=infinity
+Nice=-10
+CPUWeight=900
+IOWeight=900
 Type=simple
 ExecStart=/usr/local/bin/dnshived --config /etc/dnshived/cluster.json
 # No gate close on stop: each relay gate closes by itself when its witness

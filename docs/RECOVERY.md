@@ -33,7 +33,7 @@ returns holds until a rebalance is approved
 **Symptom:** one node is left of three.
 
 **What happens:** DNS keeps answering. For DHCP, the last node serves
-every scope alone once both others have been unreachable for one minute,
+every scope alone once both others have been unreachable for 30 seconds,
 as long as it reaches a majority of the cluster's `reach_targets` (or the
 default gateway when none are set) and hears no other core on the scope's
 network. A node that fails these checks may be the one that is cut off,

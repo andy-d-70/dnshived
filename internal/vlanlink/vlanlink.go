@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net/netip"
 	"syscall"
 )
@@ -53,7 +54,7 @@ func Create(specs []Spec) []error {
 	errs := make([]error, len(specs))
 	var c *conn
 	for i, s := range specs {
-		if len(s.Name) == 0 || len(s.Name) > maxName || s.Parent <= 0 || s.VLANID < 1 || s.VLANID > 4094 {
+		if len(s.Name) == 0 || len(s.Name) > maxName || s.Parent <= 0 || s.Parent > math.MaxInt32 || s.VLANID < 1 || s.VLANID > 4094 {
 			errs[i] = fmt.Errorf("vlanlink: invalid interface %q (parent index %d, VLAN %d)", s.Name, s.Parent, s.VLANID)
 			continue
 		}

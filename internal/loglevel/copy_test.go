@@ -9,7 +9,7 @@ import (
 
 // The DNS relay is its own module and carries a copy of this package.
 func TestRelayCopyIsIdentical(t *testing.T) {
-	for _, f := range []string{"loglevel.go", "capture.go"} {
+	for _, f := range []string{"loglevel.go", "capture.go", "nonblock.go"} {
 		want, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)

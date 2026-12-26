@@ -30,6 +30,9 @@ func (j *cfgJournalRuntime) readDocLocked(name string, d *cfgjournal.Document) (
 	if err != nil {
 		return nil, 0, err
 	}
+	if _, ok := docRowTypes[name]; !ok {
+		return tree, rev, nil // kept in the journal only
+	}
 	v := j.store.View()
 	s, serr := datadb.Read(v)
 	if serr != nil || s.State != datadb.Database {

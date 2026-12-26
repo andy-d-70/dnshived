@@ -34,6 +34,10 @@ type Identity struct {
 	// right now, as of its last Reconcile tick.
 	Serving []string `json:"serving,omitempty"`
 
+	// Sees lists the roles that answer this node directly. Not omitempty: an empty list says "none", while older
+	// versions send no list at all.
+	Sees []string `json:"sees"`
+
 	TrunkHealth map[string]bool `json:"trunk_health,omitempty"`
 
 	TrunkScore map[string]int `json:"trunk_score,omitempty"`

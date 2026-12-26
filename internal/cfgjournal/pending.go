@@ -93,7 +93,15 @@ func (pd Pending) baseView(live any) (any, error) {
 // document's entries that record them. A change whose item no longer holds the value it was based on is refused with
 // a ConflictError. An item set back to its base leaves Pending.
 func (pd Pending) Stage(live any, changes []Entry, author string, now int64) ([]Entry, error) {
-	mat, err := pd.Materialize(live)
+	// An item whose value is already running is no longer staged, even if nothing removed it after its commit:
+	// its old base would refuse every later change of it.
+	done, open := pd.Committed(live), Pending{}
+	for p, s := range pd {
+		if !done(p, s) {
+			open[p] = s
+		}
+	}
+	mat, err := open.Materialize(live)
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +113,7 @@ func (pd Pending) Stage(live any, changes []Entry, author string, now int64) ([]
 	if err != nil {
 		return nil, err
 	}
-	base, err := pd.baseView(live)
+	base, err := open.baseView(live)
 	if err != nil {
 		return nil, err
 	}
@@ -120,7 +128,7 @@ func (pd Pending) Stage(live any, changes []Entry, author string, now int64) ([]
 			return
 		}
 		s := Staged{Author: author, TimeMs: now}
-		if old, ok := pd[p]; ok && !touchedWithin(touched, p) {
+		if old, ok := open[p]; ok && !touchedWithin(touched, p) {
 			s.Author, s.TimeMs = old.Author, old.TimeMs
 		}
 		if b != nil {

@@ -32,6 +32,7 @@ type Request struct {
 	Iface  string `json:"iface,omitempty"`
 	// Items: create-interfaces and delete-interfaces only.
 	Items []InterfaceItem `json:"items,omitempty"`
+	MAC   string          `json:"mac,omitempty"` // dhcp-heard only
 }
 
 // Response matches the helper's output.

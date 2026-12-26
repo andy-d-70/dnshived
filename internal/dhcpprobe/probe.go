@@ -129,6 +129,9 @@ type Options struct {
 	// Request is the parameter request list (option 55), sent together with option 57; nil asks for mask, router, DNS
 	// and lease time.
 	Request []byte
+
+	// NoPromisc keeps ProbeRaw from switching the interface to promiscuous mode; only broadcast replies are seen.
+	NoPromisc bool
 }
 
 func DefaultOptions() Options {

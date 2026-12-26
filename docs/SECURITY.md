@@ -107,6 +107,21 @@ tokens, because they carry their own authentication:
 Ping, the witness endpoints and lease sync also only accept callers
 listed in `trusted_hosts` (the peers' addresses).
 
+From a trusted host, a login derived from the cluster PSK also reads the
+API with the `readonly` role, so that a core whose tokens were all
+replaced while it was away can still ask the others.
+
+API tokens are not copied between cores. The configuration journal keeps
+a keyed hash of each added and revoked token, never a value, and every
+core accepts and refuses accordingly. A revoked token stays revoked. A
+core that still has a staged change of its own to commit accepts the old
+token for up to five minutes more.
+
+When a commit replaces the admin token the web interface itself uses, it
+takes the new value and hands it to the other web instances over TLS
+(`POST /internal/token/adopt`), authenticated with the value they still
+have. Until one has taken it, that older value stays in `web.json`.
+
 Client tools read a token from `-token-file <path>` or the
 `DNSHIVED_TOKEN` environment variable, never from a command-line
 argument. `dnshived-top` and `dnshived-status` also read defaults from
@@ -271,6 +286,7 @@ every operation and rejects unknown commands.
 | `ensure-`, `reload-`, `restart-`, `stop-mgmt-keepalived`, `get-mgmt-vrrp-state` | mgmt VIP only |
 | `restart-daemon`, `restart-helper`, `restart-web` | operator actions from the web UI |
 | `journal-tail` | fixed unit allowlist |
+| `dhcp-heard` | up to 64 scopes from the allowlist; sends one DHCPDISCOVER per network from a locally administered MAC and reports only whether a server with the scope's virtual address answered |
 | `link-up` | interface name format, interface must exist; only ever brings a link up |
 | `remove-legacy-nft` | removes the firewall table an old release left; no parameters |
 | `remove-gate-rule-unscoped` | orphan gate rule with no scope; interface name format only |

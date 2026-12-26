@@ -5,6 +5,8 @@
 package main
 
 import (
+	"dnshived/internal/loglevel"
+	"dnshived/internal/memlock"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -56,6 +58,7 @@ type Request struct {
 	Verbose bool     `json:"verbose,omitempty"` // log successful state reads too
 	// Items: create-interfaces and delete-interfaces only; each is checked against the allowlist on its own.
 	Items []InterfaceItem `json:"items,omitempty"`
+	MAC   string          `json:"mac,omitempty"` // dhcp-heard only
 }
 
 // Response is the result sent back to the daemon.
@@ -248,6 +251,8 @@ func main() {
 	stateDirFlag := flag.String("state-dir", "/var/lib/dnshived-helper", "directory for this helper's own persisted state (currently: dynamically add-scopes'd names — see addScopes)")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	cliguard.Parse("dnshived-helper", false)
+	log.SetOutput(loglevel.NonBlocking(os.Stderr))
+	memlock.Service()
 
 	if *showVersion {
 		fmt.Println("dnshived-helper", version)
@@ -392,6 +397,8 @@ func handleConn(conn net.Conn) {
 		err = deleteInterface(req)
 	case "create-interfaces", "delete-interfaces":
 		results, err = batchCommand(req)
+	case "dhcp-heard":
+		results, err = dhcpHeard(req)
 	case "stop-dnsmasq":
 		err = stopDnsmasq(req)
 	case "stop-dnsmasq-unscoped":
@@ -1370,7 +1377,7 @@ func run(name string, args ...string) error {
 // stateRead reports the commands the daemon repeats every few seconds and that change nothing.
 func stateRead(command string) bool {
 	switch command {
-	case "get-vrrp-state", "vrrp-dump", "get-mgmt-vrrp-state":
+	case "get-vrrp-state", "vrrp-dump", "get-mgmt-vrrp-state", "dhcp-heard":
 		return true
 	}
 	return false

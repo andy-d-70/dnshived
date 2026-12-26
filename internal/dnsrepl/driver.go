@@ -72,15 +72,21 @@ type Driver struct {
 
 	mu       sync.Mutex
 	deadline time.Time
-	nextBeat time.Time
-	busy     map[string]bool
-	last     uint64
-	rng      *rand.Rand
-	role     Role
-	failing  map[string]failure
+	// leaderHeard is when a leader last reached this core.
+	leaderHeard time.Time
+	nextBeat    time.Time
+	busy        map[string]bool
+	last        uint64
+	rng         *rand.Rand
+	role        Role
+	failing     map[string]failure
 	// termSeen and elections: when the term last rose, for Problems.
 	termSeen  uint64
 	elections []time.Time
+	// termLogged and termSkipped keep a core that campaigns on and on from flooding the log.
+	termLogged  time.Time
+	termSkipped int
+	check       CheckStatus
 
 	stop chan struct{}
 	once sync.Once
@@ -196,7 +202,7 @@ func (d *Driver) tick() {
 	}
 	d.mu.Unlock()
 	if due {
-		d.campaign()
+		d.election()
 	}
 }
 
@@ -287,6 +293,8 @@ const (
 // ElectingProblem is what Problems reports for a store that cannot keep a leader.
 const ElectingProblem = "keeps electing a new leader"
 
+const termLogEvery = 10 * time.Second
+
 // report logs when something starts failing and when it works again, not every attempt.
 func (d *Driver) report(what string, err error, now time.Time) {
 	d.mu.Lock()
@@ -310,15 +318,25 @@ func (d *Driver) report(what string, err error, now time.Time) {
 
 func (d *Driver) noteTerm(term uint64, now time.Time) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if term <= d.termSeen {
+		d.mu.Unlock()
 		return
 	}
+	was := d.termSeen
 	d.termSeen = term
 	if len(d.elections) >= electionProblem {
 		d.elections = d.elections[1:]
 	}
 	d.elections = append(d.elections, now)
+	if now.Sub(d.termLogged) < termLogEvery {
+		d.termSkipped++
+		d.mu.Unlock()
+		return
+	}
+	skipped := d.termSkipped
+	d.termLogged, d.termSkipped = now, 0
+	d.mu.Unlock()
+	d.cfg.Log("[DNSREPL] election round: term %d, was %d (%d earlier change(s) not logged)", term, was, skipped)
 }
 
 // Problems is what an operator should hear about this replica: records it has refused for a while, and a leader that
@@ -336,7 +354,7 @@ func (d *Driver) Problems(now time.Time) []string {
 	if len(d.elections) >= electionProblem && now.Sub(d.elections[0]) <= electionWindow {
 		out = append(out, ElectingProblem)
 	}
-	return out
+	return append(out, d.checkProblemsLocked()...)
 }
 
 // replicateOnce sends one message to a peer and reports whether another one should follow at once.
@@ -389,7 +407,7 @@ func (d *Driver) HandleAppend(req AppendReq) (AppendResp, error) {
 	resp, err := d.node.HandleAppend(req)
 	d.report(taking+req.Leader, err, time.Now())
 	if err == nil && resp.Term == req.Term {
-		d.heard()
+		d.leaderSpoke()
 	}
 	d.commitMaybeChanged()
 	return resp, err
@@ -399,7 +417,7 @@ func (d *Driver) HandleSnapshot(req SnapReq) (SnapResp, error) {
 	resp, err := d.node.HandleSnapshot(req)
 	d.report(taking+req.Leader, err, time.Now())
 	if err == nil && resp.Term == req.Term {
-		d.heard()
+		d.leaderSpoke()
 	}
 	d.commitMaybeChanged()
 	return resp, err

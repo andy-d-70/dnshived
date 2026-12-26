@@ -167,6 +167,56 @@ When a node loses quorum, its fencing watermark advances. Even after
 regaining quorum it cannot serve until its epoch catches up, so a node
 returning from a partition never serves with stale state.
 
+## Database self-check
+
+The DNS store, the lease store and the configuration journal check themselves.
+Every 5 minutes each core asks every other core for the fingerprint of its copy
+at the same revision; a difference counts when it is seen again 30 seconds
+later. Every hour each core compares its rows with their hashes and reads its
+snapshot and log files again. A failure shows on the dashboard (**Database
+check** and the warnings), in the log and in notifications. Nothing is repaired
+or removed automatically. The audit log is not part of this check.
+
+## A core cut off from the others
+
+- A core keeps its scopes while it answers the others, directly or over a scope network. If it is only heard
+  broadcasting on the management network for the fail grace, and no core that does answer reaches it either, it
+  no longer counts and the majority takes its scopes.
+- A core that reaches no peer but reaches its external targets may serve alone. Before it opens a scope, and every
+  few seconds while it does, it asks on that scope's network whether another cluster server answers DHCP. The
+  question is sent and read on a packet socket by the helper, so a packet filter between the cores does not hide
+  the answer. Heard: it leaves the scope to the other server. It serves again after 10, 20 or 30 seconds of
+  silence (core-1, core-2, core-3), so cores that all yielded do not return together. Scopes without a dynamic
+  pool do not answer such a question. A host on that network could forge an answer and so keep a lone core
+  from serving it; such a host can equally run a DHCP server of its own.
+- In a cluster of three or more cores a lone core serves only what it was already serving: the others may be a
+  majority that changed the configuration without it, and a network they disabled would look abandoned. The list is
+  kept on disk (`lone-kept.json`), so a core restarting alone takes its own networks back. A network another server
+  is heard on leaves the list. `dnshived --force-standalone` takes everything over when the others are gone for good.
+- API tokens do not travel with the configuration. The configuration journal keeps their names, roles, expiry and a
+  keyed hash of each added and revoked one, never a value: a core that was away refuses the removed ones, accepts the
+  new ones and reports that its own file differs. A revoked token stays revoked, until the cluster key changes: the hashes are made with it. A change that cannot be written is retried and reported. Cores read from each other with a
+  login derived from the cluster key when none of their own tokens is left. The backup password is only compared.
+- A lone core waits 10 seconds before it takes a network back, so that a majority taking it over is heard first. It
+  opens a scope only on an answer at most 7 seconds old.
+- The replicated stores (DNS, leases, configuration journal) reach a core over its scope network address while its
+  management address does not answer.
+- A core that is refused a scope takes the lowest VRRP priority for it, so the address stays with the core that
+  answers.
+- A rebalance approval moves ownership for five minutes after a core first sees it.
+
+Limits that remain:
+
+- If only the address heartbeat (VRRP) is blocked between cores, both ends hold the address until it returns.
+  One core still hands out leases; names are answered by either. The health report says so.
+- If every core loses the management network and all broadcast and multicast to every other core at once, while
+  each still reaches its clients, no core can know whether the others are alive. A network can then be served
+  twice for a short time. Stopping instead would turn that failure into a full outage.
+- A second machine started with a core's identity and address (a cloned virtual machine) is not reported. It
+  does not serve networks while the original holds them, but the duplicate address disturbs the original.
+- After two of three cores were away, the survivor can release networks a few seconds before the returning cores
+  serve them.
+
 ## Witness protocol
 
 Two nodes can each have quorum (2/3) without seeing each other. Each
@@ -176,8 +226,8 @@ The grants need no leader election and no replicated log.
 
 In a two-core cluster both cores are needed for that agreement. When one of
 them dies, the survivor closes its own scopes after a few seconds and opens
-all of them again, alone, once the other has been unreachable for one minute.
-Expect about 80 seconds without DHCP on those networks. The wait is
+all of them again, alone, once the other has been unreachable for 30 seconds.
+Expect about a minute without DHCP on those networks. The wait is
 deliberate: it keeps a short network interruption between the two cores from
 turning into both of them serving the same scope. Three cores do not have
 this gap. A daemon restart is not affected: a permission already held lasts

@@ -38,6 +38,7 @@ type peerStatusEntry struct {
 // anyAPIToken picks one usable token from the cluster's own replicated
 // list.
 func anyAPIToken(tokens []config.APIToken) string {
+	tokens = usableTokens(tokens)
 	for _, t := range tokens {
 		if t.Role == "admin" {
 			return t.Token

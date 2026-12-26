@@ -76,6 +76,8 @@ type WebConfig struct {
 	CoordinatorNode *NodeConfig `json:"coordinator,omitempty"`
 
 	SelfAdminToken string `json:"self_admin_token,omitempty"`
+	// TokenHandover lists the other web instances still to be told a changed admin token.
+	TokenHandover []tokenHandover `json:"token_handover,omitempty"`
 
 	// WebHelperSocket is dnshived-web-helper's Unix socket
 	// (internal/webhelper).

@@ -4,6 +4,12 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
+# Serving must not wait for the disk or for other programs.
+MemorySwapMax=0
+LimitMEMLOCK=infinity
+Nice=-10
+CPUWeight=900
+IOWeight=900
 # The out-of-memory killer takes the daemon, which restarts, before this.
 OOMScoreAdjust=-900
 Type=simple

@@ -265,3 +265,24 @@ func TestPending_RandomStagingKeepsMaterialisedAndBaseExact(t *testing.T) {
 		}
 	}
 }
+
+// A commit whose answer was lost leaves its items listed; they must not hold back the next change of the same item.
+func TestPending_ACommittedItemLeftBehindDoesNotBlockTheNextChange(t *testing.T) {
+	before := repl(t, config.Cluster{LogLevel: "info"})
+	pd, err := applyPending(t, Pending{}, stage(t, Pending{}, before, "ann", func(c *config.Cluster) { c.LogLevel = "debug" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := repl(t, config.Cluster{LogLevel: "debug"})
+	pd, err = applyPending(t, pd, stage(t, pd, live, "ann", func(c *config.Cluster) { c.LogLevel = "warning" }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := Apply(live, []Record{{Entry: pd.Commit("cluster", func(string, Staged) bool { return true })[0]}})
+	if err != nil {
+		t.Fatalf("commit after a left-behind item: %v", err)
+	}
+	if v, _ := changeset.Get(after, "log_level"); v != "warning" {
+		t.Fatalf("log_level = %v", v)
+	}
+}

@@ -19,7 +19,7 @@ func ProbeRaw(iface string, wait time.Duration, opts Options) (Result, error) {
 	if len(opts.MAC) != 6 {
 		return Result{}, fmt.Errorf("MAC must be 6 bytes, got %d", len(opts.MAC))
 	}
-	pc, err := listenRaw(iface, 68)
+	pc, err := listenRaw(iface, 68, !opts.NoPromisc)
 	if err != nil {
 		return Result{}, fmt.Errorf("packet socket on %s: %w", iface, err)
 	}
@@ -51,7 +51,7 @@ type rawConn struct {
 
 func htons(v uint16) uint16 { return v<<8 | v>>8 }
 
-func listenRaw(iface string, port uint16) (*rawConn, error) {
+func listenRaw(iface string, port uint16, promisc bool) (*rawConn, error) {
 	ifi, err := net.InterfaceByName(iface)
 	if err != nil {
 		return nil, err
@@ -72,9 +72,11 @@ func listenRaw(iface string, port uint16) (*rawConn, error) {
 	var mreq [16]byte
 	binary.NativeEndian.PutUint32(mreq[0:], uint32(ifi.Index))
 	binary.NativeEndian.PutUint16(mreq[4:], mrPromisc)
-	if err := syscall.SetsockoptString(fd, solPacket, syscall.PACKET_ADD_MEMBERSHIP, string(mreq[:])); err != nil {
-		f.Close()
-		return nil, err
+	if promisc {
+		if err := syscall.SetsockoptString(fd, solPacket, syscall.PACKET_ADD_MEMBERSHIP, string(mreq[:])); err != nil {
+			f.Close()
+			return nil, err
+		}
 	}
 	return &rawConn{f: f, ifindex: ifi.Index, port: port}, nil
 }

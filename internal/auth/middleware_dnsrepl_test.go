@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"dnshived/internal/config"
+	"dnshived/internal/dnsrepl"
 )
 
 func TestWrap_DNSReplicationPathsAreExemptButNothingElseUnderInternal(t *testing.T) {
@@ -26,6 +27,17 @@ func TestWrap_DNSReplicationPathsAreExemptButNothingElseUnderInternal(t *testing
 		h.ServeHTTP(w, httptest.NewRequest("POST", p, nil))
 		if w.Code != 401 {
 			t.Errorf("%s: %d, want 401 without a token", p, w.Code)
+		}
+	}
+}
+
+// A replication route the login layer blocks stops elections or checks between the cores without any other sign.
+func TestEveryReplicationRouteIsLetThrough(t *testing.T) {
+	for _, prefix := range []string{dnsrepl.DefaultPrefix, "/internal/cfgrepl", "/internal/leaserepl"} {
+		for _, p := range dnsrepl.RoutePaths() {
+			if !exemptPaths[prefix+p] {
+				t.Errorf("%s%s is blocked", prefix, p)
+			}
 		}
 	}
 }

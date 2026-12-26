@@ -49,7 +49,7 @@ func TestProbeRawNoAddress(t *testing.T) {
 	if err := os.WriteFile("/proc/sys/net/ipv4/conf/c0.15/rp_filter", []byte("2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	srv, err := listenRaw("s0.15", 67)
+	srv, err := listenRaw("s0.15", 67, true)
 	if err != nil {
 		t.Fatal(err)
 	}

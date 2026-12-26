@@ -60,3 +60,29 @@ func (c *Client) batch(command string, items []InterfaceItem) ([]error, error) {
 	}
 	return errs, nil
 }
+
+// DHCPHeard reports for up to MaxBatchItems scopes whether another cluster server answers DHCP on their network.
+func (c *Client) DHCPHeard(mac string, items []InterfaceItem) ([]bool, error) {
+	resp, err := c.roundTripWithin(Request{Command: "dhcp-heard", MAC: mac, Items: items}, batchTimeout)
+	if err != nil {
+		return nil, err
+	}
+	if !resp.OK {
+		if strings.HasPrefix(resp.Error, "unknown command") {
+			return nil, ErrUnsupported
+		}
+		return nil, fmt.Errorf("helper: %s", resp.Error)
+	}
+	if len(resp.Results) != len(items) {
+		return nil, fmt.Errorf("helper: %d results for %d interfaces", len(resp.Results), len(items))
+	}
+	heard := make([]bool, len(items))
+	var errs []error
+	for i, msg := range resp.Results {
+		heard[i] = msg == "heard"
+		if msg != "" && !heard[i] {
+			errs = append(errs, fmt.Errorf("%s: %s", items[i].Scope, msg))
+		}
+	}
+	return heard, errors.Join(errs...)
+}

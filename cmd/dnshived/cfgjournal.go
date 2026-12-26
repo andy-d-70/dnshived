@@ -66,11 +66,13 @@ type cfgJournalRuntime struct {
 	// dataVerified is when the files were last read again and compared with the rows.
 	dataVerified time.Time
 	path         string
-	store        *dnsstore.Store
-	node         *dnsrepl.Node
-	writer       *cfgjournal.Writer
-	doc          *cfgjournal.ConfigDoc
-	dataDir      string
+	// away names the cores this one cannot reach; nil reports none.
+	away    func() []string
+	store   *dnsstore.Store
+	node    *dnsrepl.Node
+	writer  *cfgjournal.Writer
+	doc     *cfgjournal.ConfigDoc
+	dataDir string
 
 	pendingWriter *cfgjournal.Writer
 	pendingDoc    *cfgjournal.Document
@@ -82,13 +84,25 @@ type cfgJournalRuntime struct {
 	platformRolesDoc    *cfgjournal.Document
 	secretIdxWriter     *cfgjournal.Writer
 	secretIdxDoc        *cfgjournal.Document
-	token               string
-	scheme              string
-	client              *http.Client
-	addrOf              func(role string) (string, bool)
-	kick                chan struct{}
-	errMu               sync.Mutex
-	lastErr             string
+	// tokenList* is what the cores agreed about API tokens, see tokenlist.go.
+	tokenListWriter *cfgjournal.Writer
+	tokenListDoc    *cfgjournal.Document
+	// tokenListGate reports whether every reachable core knows the token list document.
+	tokenListGate func() bool
+	// revokedSeen is when this core first learned of each revoked token.
+	revokedSeen map[string]time.Time
+	// unshared are changes of tokens not written to the list yet; sharedTried is when they were last tried.
+	unshared    []tokenChange
+	sharedTried time.Time
+	// differsSince is since when this core's own file differs from the token list; zero while it does not.
+	differsSince time.Time
+	token        string
+	scheme       string
+	client       *http.Client
+	addrOf       func(role string) (string, bool)
+	kick         chan struct{}
+	errMu        sync.Mutex
+	lastErr      string
 
 	ag      *agent.Agent
 	engine  *desired.Engine
@@ -225,12 +239,17 @@ func startConfigJournal(mux *http.ServeMux, cfgPath string, ag *agent.Agent, eng
 		if role == cfg.Role {
 			return cfg.ListenAddr(), true
 		}
-		ok, addr := observer.RoleReachable(role)
-		return addr, ok && addr != ""
+		return observer.RoleDialAddr(role)
 	}
 	j := &cfgJournalRuntime{path: cfgPath, dataDir: dataDir(cfg), store: st, node: node, token: token, scheme: scheme, client: client, addrOf: addrOf, kick: make(chan struct{}, 1), ag: ag, engine: engine, authMw: authMw}
+	j.away = func() []string { return unreachableCores(observer.Snapshot()) }
 	drv := j.build()
 	allow := peerAllow(observer, trusted)
+	j.tokenListGate = func() bool { return allReachableRun(evaluateActivation(observer, activation.TokenListVersion)) }
+	authMw.SetPeer(clusterReadToken(cfg.PSK), allow)
+	cfgWriteMu.Lock()
+	j.applyTokenListLocked()
+	cfgWriteMu.Unlock()
 	drv.RoutesAt(mux, cfgJournalReplPrefix, token, allow)
 	mux.HandleFunc("POST "+cfgJournalProposePath, j.handlePropose(allow))
 	mux.HandleFunc("GET "+cfgJournalSnapshotPath, j.handleSnapshot(allow))
@@ -275,6 +294,8 @@ func (j *cfgJournalRuntime) build() *dnsrepl.Driver {
 	j.secretIdxWriter = cfgjournal.NewWriter(journal, j.secretIdxDoc, j.store.View)
 	j.platformRolesDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: platformRolesDoc, Path: filepath.Join(j.dataDir, "platform-roles.json"), Mode: 0o600, Empty: emptyPlatformRoles}
 	j.platformRolesWriter = cfgjournal.NewWriter(journal, j.platformRolesDoc, j.store.View)
+	j.tokenListDoc = &cfgjournal.Document{FS: vfs.OS{}, Name: tokenListDoc, Path: filepath.Join(j.dataDir, "token-list.json"), Mode: 0o600, Empty: emptyTokenList}
+	j.tokenListWriter = cfgjournal.NewWriter(journal, j.tokenListDoc, j.store.View)
 	for name, w := range map[string]*cfgjournal.Writer{
 		cfgjournal.PendingDoc: j.pendingWriter, templatesDoc: j.templatesWriter,
 		platformRolesDoc: j.platformRolesWriter, secretIndexDoc: j.secretIdxWriter,
@@ -389,6 +410,7 @@ func (j *cfgJournalRuntime) applyLoop() {
 		if _, err := j.syncLocked(); err == nil {
 			j.fixOwnAddressingLocked(time.Now())
 			j.syncPlatformRolesLocked(time.Now())
+			j.applyTokenListLocked()
 			if err := j.fillDocRowsLocked(); err != nil {
 				loglevel.Warnf("[DATADB] copy the shared documents into the database: %v", err)
 			}
@@ -431,6 +453,8 @@ func (j *cfgJournalRuntime) writerFor(entries []cfgjournal.Entry) (*cfgjournal.W
 		return w, d, err
 	case platformRolesDoc:
 		return j.platformRolesWriter, j.platformRolesDoc, nil
+	case tokenListDoc:
+		return j.tokenListWriter, j.tokenListDoc, nil
 	}
 	return nil, nil, fmt.Errorf("%w: unknown document %q", cfgjournal.ErrEntry, entries[0].Doc)
 }

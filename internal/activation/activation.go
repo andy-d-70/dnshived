@@ -63,6 +63,10 @@ const DatabaseSourceVersion = "0.9.8.12~dev-1"
 
 const DatabaseKeyVersion = "0.9.8.11~dev-77"
 
+// TokenListVersion is the version every reachable core must run before the token list is written to the journal
+// (an older leading core refuses the unknown document).
+const TokenListVersion = "0.9.8.13~dev-71"
+
 // Member is one configured core member as seen by the node asking.
 type Member struct {
 	Name      string `json:"name"`

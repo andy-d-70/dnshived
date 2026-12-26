@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,28 @@ var (
 	geteuid     = os.Geteuid
 	chownConfig = ownership.Dnshived
 )
+
+// chownStored hands every file of the stored configuration back to the daemon's account: a single file, or the split
+// directory with its parts, and the journal beside it.
+func chownStored(cfgPath string) error {
+	found := false
+	for _, root := range []string{cfgPath, cfgPath + ".journal", cfgPath + ".d"} {
+		err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			found = true
+			return chownConfig(path)
+		})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	if !found {
+		return fmt.Errorf("no configuration found at %s", cfgPath)
+	}
+	return nil
+}
 
 // standaloneConfig returns cfg with this node as the only member and a
 // higher membership epoch. The rest of the configuration is kept.
@@ -72,7 +95,7 @@ func runForceStandalone(cfgPath string, in io.Reader, out io.Writer) error {
 	if err := datastore.Save(cfgPath, next); err != nil {
 		return fmt.Errorf("save %s: %w", cfgPath, err)
 	}
-	if err := chownConfig(cfgPath); err != nil {
+	if err := chownStored(cfgPath); err != nil {
 		return fmt.Errorf("hand %s back to the dnshived account (the daemon cannot read it otherwise): %w", cfgPath, err)
 	}
 	logger := auditlog.New(filepath.Join(dataDir(next), "audit.log"))

@@ -180,7 +180,7 @@ func (d notifyDeps) tick() {
 				unservedMessage(confirmed, d.cluster, d.link(), st.UnservedSince, now, d.loc))
 			st.Unserved, changed = confirmed, true
 		case len(cur) == 0 && len(st.Unserved) > 0:
-			d.deliverAlarm(s, "recover", s.Wanting(s.Route(notify.Info), notify.CategoryService), servedAgainMessage(st.Unserved, d.cluster, d.link(), now))
+			d.deliverAlarm(s, "recover", s.Wanting(s.Route(notify.Info), notify.CategoryService), servedAgainMessage(st.Unserved, d.cluster, d.link(), now, d.loc))
 			st.Unserved, st.UnservedSince, changed = nil, time.Time{}, true
 		case len(confirmed) < len(st.Unserved) && len(confirmed) > 0:
 			st.Unserved, changed = confirmed, true
@@ -298,25 +298,20 @@ func scopeList(names []string) string {
 }
 
 func unservedMessage(names []string, cluster, link string, since, now time.Time, loc *time.Location) notify.Message {
-	m := notify.Message{Class: notify.ClassError, Level: notify.LevelAlarm, Cluster: cluster, At: now, Link: link}
-	if len(names) == 1 {
-		m.Title = names[0] + " has no DHCP server"
-		m.Headline = "No core serves " + names[0] + ". Clients in this network get no address until a core serves it again."
-	} else {
-		m.Title = fmt.Sprintf("%d scopes have no DHCP server", len(names))
-		m.Headline = fmt.Sprintf("No core serves %d scopes. Clients in these networks get no address until a core serves them again.", len(names))
+	what := "A network gets no automatic addresses"
+	title := what + ": " + strings.Join(names, ", ")
+	if len(names) > 1 {
+		what = fmt.Sprintf("%d networks get no automatic addresses", len(names))
+		title = what
 	}
-	m.Details = []notify.Detail{{Rows: []notify.Fact{
-		{Label: "Scopes", Value: scopeList(names)},
-		{Label: "Since", Value: since.In(loc).Format("2006-01-02 15:04:05 MST")},
-	}}}
-	return m
+	return notify.Say(notify.ClassError, notify.LevelAlarm, cluster, link, title, now, notify.Report{
+		What: what, Where: notify.Named("network", "networks", names), Time: "since " + notify.Stamp(since, loc),
+		Effect: "New devices there cannot connect.", Todo: "Check the servers and their network connection.",
+	})
 }
 
-func servedAgainMessage(names []string, cluster, link string, now time.Time) notify.Message {
-	return notify.Message{Class: notify.ClassNotify, Level: notify.LevelOK, Cluster: cluster, At: now, Link: link,
-		Title:    "every scope is served again",
-		Headline: "Every scope has a DHCP server again: " + scopeList(names) + "."}
+func servedAgainMessage(names []string, cluster, link string, now time.Time, loc *time.Location) notify.Message {
+	return notify.Solved(cluster, link, "networks got no automatic addresses", notify.Named("network", "networks", names), now, loc)
 }
 
 func equalStrings(a, b []string) bool {
@@ -439,50 +434,44 @@ func (d notifyDeps) sendAlerts(s notify.Settings, events []notify.Event) {
 		}
 		for _, key := range order {
 			dests := groups[key]
-			var wanted []notify.Event
+			var kinds []string
+			wanted := map[string][]notify.Event{}
 			for _, e := range list {
-				if !s.IsMuted(dests[0].ID, notify.CategoryOf(e.Prefix)) {
-					wanted = append(wanted, e)
+				if s.IsMuted(dests[0].ID, notify.CategoryOf(e.Prefix)) {
+					continue
 				}
+				if _, seen := wanted[e.Prefix]; !seen {
+					kinds = append(kinds, e.Prefix)
+				}
+				wanted[e.Prefix] = append(wanted[e.Prefix], e)
 			}
-			if len(wanted) > 0 {
-				d.deliverAlarm(s, "alert: "+i.String(), dests, notify.Alert(i, d.cluster, wanted, d.loc, d.link()))
+			// One message per kind of problem: every message has the same lines and says one thing.
+			for _, kind := range kinds {
+				d.deliverAlarm(s, "alert: "+i.String(), dests, notify.Alert(i, d.cluster, wanted[kind], d.loc, d.link()))
 			}
 		}
 	}
 }
 
 func lossMessage(i notify.Impact, isLoss bool, cluster, link string, lost []string, total int, now time.Time, loc *time.Location) notify.Message {
-	at := now.In(loc).Format("2006-01-02 15:04:05 MST")
-	m := notify.Message{Cluster: cluster, At: now, Link: link}
 	if !isLoss {
-		m.Class, m.Level = notify.ClassNotify, notify.LevelOK
-		m.Title = "all cores answer again"
-		m.Headline = fmt.Sprintf("All %d cores answer again.", total)
-		m.Details = []notify.Detail{{Rows: []notify.Fact{{Label: "Since", Value: at}}}}
-		return m
+		return notify.Solved(cluster, link, "a server did not answer", fmt.Sprintf("all %d servers answer", total), now, loc)
 	}
-	names := strings.Join(lost, ", ")
-	m.Class, m.Level = notify.ClassOf(i), notify.LevelOf(i)
-	m.Title = fmt.Sprintf("%s not reachable", names)
+	what := "A server does not answer"
+	if len(lost) > 1 {
+		what = fmt.Sprintf("%d servers do not answer", len(lost))
+	}
+	reachable := total - len(lost)
+	effect := fmt.Sprintf("None for devices, %d of %d servers keep everything running.", reachable, total)
+	todo := "Check that the server is switched on and connected."
 	if i == notify.ClusterAtRisk {
-		m.Title += ", cluster at risk"
+		what += ", service at risk"
+		effect = fmt.Sprintf("Only %d of %d answer. Changes may fail and service may stop.", reachable, total)
 	}
-	m.Headline = lossHeadline(i, names, total-len(lost), total)
-	m.Details = []notify.Detail{{Rows: []notify.Fact{
-		{Label: "Not reachable", Value: names},
-		{Label: "Since", Value: at},
-		{Label: "Cores", Value: fmt.Sprintf("%d of %d reachable", total-len(lost), total)},
-	}}}
-	return m
-}
-
-// lossHeadline says which cores are gone and how many of the cluster's cores still answer.
-func lossHeadline(i notify.Impact, names string, reachable, total int) string {
-	if i == notify.ClusterAtRisk {
-		return fmt.Sprintf("%s not reachable. Only %d of %d cores answer, no majority: the cluster cannot make changes and may stop serving.", names, reachable, total)
-	}
-	return fmt.Sprintf("%s not reachable. %d of %d cores answer and carry DHCP and DNS.", names, reachable, total)
+	title := what + ": " + strings.Join(lost, ", ")
+	return notify.Say(notify.ClassOf(i), notify.LevelOf(i), cluster, link, title, now, notify.Report{
+		What: what, Where: notify.Named("server", "servers", lost), Time: "since " + notify.Stamp(now, loc), Effect: effect, Todo: todo,
+	})
 }
 
 // clusterCoreCount is the number of cores in the cluster as the answering cores see it (their peers plus
@@ -588,7 +577,9 @@ func sampleMessage(kind, cluster, link, by string, now time.Time, loc *time.Loca
 	default:
 		return m, false
 	}
-	m.Details = append(m.Details, notify.Detail{Title: "Test", Rows: []notify.Fact{{Label: "Note", Value: note}}})
+	// A test looks exactly like the real one; only the last line says that it is one.
+	rows := m.Details[0].Rows
+	rows[len(rows)-1].Value = "Nothing, this is a test sent by " + by + "."
 	return m, true
 }
 

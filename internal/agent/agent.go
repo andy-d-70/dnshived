@@ -74,6 +74,17 @@ const helperScopeBatch = 200
 // starting new scopes.
 const settlingDuration = 15 * time.Second
 
+// loneSettlingDuration replaces it once every peer is out of the quorum: they have been gone for the whole fail
+// grace, and there is nothing left to converge with.
+const loneSettlingDuration = 5 * time.Second
+
+func (a *Agent) settleWait() time.Duration {
+	if a.observer != nil && a.observer.Quorum().TotalVoters > 1 && a.observer.EffectiveQuorum().TotalVoters <= 1 {
+		return loneSettlingDuration
+	}
+	return settlingDuration
+}
+
 // settlingBlocks reports whether the settling window keeps a scope closed that would otherwise open. A scope this
 // core owned in the cluster's map before it restarted (reclaim) and that no peer serves opens at once; the witness
 // grant still decides.
@@ -463,6 +474,9 @@ type Agent struct {
 	// vrrpConfigSig is the last successfully-applied vrrpConfigSignature
 	// (VIP/VRRPID/AdvertIntMS/VRRPVersion across every scope).
 	vrrpConfigSig string
+	vipWithheld   map[string]bool        // scopes without a heartbeat instance on purpose, see withheldScopes
+	dualSince     map[string]time.Time   // scopes whose address another serving core holds too, see dualAddress
+	external      map[string]PlaneHealth // findings the daemon adds, see SetFinding
 
 	coreDNSConfigHash string
 	// dnsRenderVer counts changes of everything the central DNS config is rendered
@@ -528,6 +542,9 @@ type Agent struct {
 	scopeMonitor      *topobeacon.ScopeMonitor
 	reach             reachVerdict
 	peerOnVLANFn      func(scope string) bool // tests only; nil uses scopeMonitor
+	lone              loneCheck
+	kept              keptScopes
+	silent            silentArbiters
 	scopeBeaconRunner *topobeacon.ScopeBeaconRunner
 	// scopeProbeFn asks the beacon scheduler to probe scopes at once; tests replace it.
 	scopeProbeFn        func(names ...string)
@@ -560,9 +577,11 @@ type Agent struct {
 
 	// Witness token state — maintained by the renewal goroutine, consumed by
 	// the predicate.
-	tokenMu  sync.RWMutex
-	tokenRaw map[string]map[string]json.RawMessage // scope → arbiter addr → raw JSON
-	witness  map[string]WitnessState               // scope → aggregated state (for predicate)
+	tokenMu    sync.RWMutex
+	tokenRaw   map[string]map[string]json.RawMessage // scope → arbiter addr → raw JSON
+	tokenRound map[string]uint64                     // permission rounds per scope, under tokenMu
+	noBatch    map[string]time.Time                  // arbiters asked singly until then; guarded by tokenMu
+	witness    map[string]WitnessState               // scope → aggregated state (for predicate)
 
 	// Renewal loop.
 	renewTicker *time.Ticker
@@ -3084,6 +3103,12 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 			}
 		}
 
+		if vStates != nil {
+			if f, ok := a.dualAddress(rs.name, vStates["DNSHIVED_"+rs.name], time.Now()); ok {
+				findings = append(findings, f)
+			}
+		}
+
 		results[i] = checkResult{scope: rs.name, findings: findings, ifIndex: ifIndex}
 	})
 
@@ -3116,11 +3141,13 @@ func (a *Agent) CheckPlaneHealth() []PlaneHealth {
 		}
 	}
 
-	if checkKeepalived && !driftedKeepalived && dumpErr != nil && strings.Contains(dumpErr.Error(), vrrpstate.NoInstances) {
+	if checkKeepalived && !driftedKeepalived && dumpErr != nil && strings.Contains(dumpErr.Error(), vrrpstate.NoInstances) && !a.anyAddressWithheld() {
 		found = append(found, PlaneHealth{What: "keepalived",
 			Detail: fmt.Sprintf("dnshived-keepalived runs without its scope instances, so this core holds no scope VIP (%v)", dumpErr), Healable: true})
 		a.reloadEmptyKeepalived(dumpErr)
 	}
+
+	found = append(found, a.externalFindings()...)
 
 	if len(driftedScopes) > 0 || driftedKeepalived {
 		a.mu.Lock()
@@ -3467,6 +3494,7 @@ func splitCloseOpenDecisions(decisions []gateDecision) (closes, opens []gateDeci
 // the DHCP gate accordingly.
 func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	decisionStart := time.Now()
+	settleWait := a.settleWait()
 
 	a.mu.Lock()
 
@@ -3478,7 +3506,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 		a.stableSince = nowForSettling
 		a.lastState = in.State
 	}
-	settling := in.State == fsm.StateStable && nowForSettling.Sub(a.stableSince) < settlingDuration
+	settling := in.State == fsm.StateStable && nowForSettling.Sub(a.stableSince) < settleWait
 
 	currentScopes := a.allScopes()
 	scopes := make([]string, 0, len(currentScopes))
@@ -3553,7 +3581,7 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 
 		if forceSettlingClose {
 			elapsed := now.Sub(a.stableSince).Round(time.Second)
-			remaining := (settlingDuration - now.Sub(a.stableSince)).Round(time.Second)
+			remaining := (settleWait - now.Sub(a.stableSince)).Round(time.Second)
 			loglevel.Debugf("[AGENT:SETTLING] suppressing gate-open for scope %s (stable for %s, eligible in %s)",
 				scope, elapsed, remaining)
 			desired.Reason = fmt.Sprintf("settling (stable for %s, eligible in %s)", elapsed, remaining)
@@ -3676,7 +3704,15 @@ func (a *Agent) Reconcile(in ReconcileInputs) Decision {
 	collect := func(d gateDecision) { apply(d) }
 	gatesStart := time.Now()
 	runConcurrent(closeDecisions, maxConcurrentGateOps, collect)
-	deferred := openWithinBudget(openDecisions, openBudget, func(d gateDecision) { a.recordOpened(apply(d)) })
+	var refused sync.Map
+	deferred := openWithinBudget(openDecisions, openBudget, func(d gateDecision) {
+		r := apply(d)
+		a.recordOpened(r)
+		if r.kind == gateOpen && !r.opened {
+			refused.Store(d.scope, true)
+		}
+	})
+	yieldAddress(decisions, &refused)
 	if len(deferred) > 0 {
 		loglevel.Infof("[AGENT:OPEN] %d scope(s) wait for the next pass", len(deferred))
 		// A scope whose open was put off keeps its VRRP priority: it must not take the address yet.
@@ -3957,16 +3993,30 @@ func (a *Agent) ApplyDesiredAuthority(scope string, wasServing bool, desired Des
 	return gateResult{scope, gateOpen, desired.Reason, wasServing, opened}
 }
 
+// yieldAddress lowers the priority of every scope that was refused: a core that does not answer DHCP must not take
+// the address from the one that does.
+func yieldAddress(decisions []gateDecision, refused *sync.Map) {
+	for i := range decisions {
+		if _, ok := refused.Load(decisions[i].scope); ok {
+			decisions[i].priority = vrrpPriorityPenalized
+		}
+	}
+}
+
 // reconcileVRRPPriorities is the sole place VRRP priority is written and
 // keepalived reloaded.
 func (a *Agent) reconcileVRRPPriorities(decisions []gateDecision, last map[string]int, constructedScopes map[string]bool, decisionStart time.Time) (map[string]int, bool) {
 	ready := a.readyScopeSet(constructedScopes)
 	allCurrentScopes := a.allScopes()
 	currentScopes := make(map[string]config.ScopeConfig, len(allCurrentScopes))
+	a.trackKept(allCurrentScopes)
 	for scope, sc := range allCurrentScopes {
 		if ready[scope] && !sc.DNSMasqDisabled {
 			currentScopes[scope] = sc
 		}
+	}
+	for scope := range a.withheldScopes(currentScopes, time.Now()) {
+		delete(currentScopes, scope)
 	}
 	full := make(map[string]int, len(currentScopes))
 	for _, d := range decisions {
@@ -4092,13 +4142,14 @@ func (a *Agent) requiredArbiterQuorum(scope string) (needed int, standalone bool
 	}
 	total := a.observer.EffectiveQuorum().TotalVoters
 	if total > 1 {
+		a.notLone(scope, time.Now())
 		return total/2 + 1, false, false
 	}
 	rawTotal := a.observer.Quorum().TotalVoters
 	if rawTotal <= 1 {
 		return 1, true, false
 	}
-	if why := a.loneServeRefusal(scope); why != "" {
+	if why := a.loneServeRefusal(scope, rawTotal); why != "" {
 		loglevel.InfoOnChange("lone:"+scope, "refused", "[AGENT:STANDALONE_REFUSED] scope %s: every peer is unreachable, but this core does not serve alone: %s", scope, why)
 		return rawTotal/2 + 1, false, false
 	}
@@ -4106,7 +4157,7 @@ func (a *Agent) requiredArbiterQuorum(scope string) (needed int, standalone bool
 	return 1, true, true
 }
 
-func (a *Agent) loneServeRefusal(scope string) string {
+func (a *Agent) loneServeRefusal(scope string, cores int) string {
 	if a.reach == nil {
 		return "no reachability check is running"
 	}
@@ -4114,9 +4165,14 @@ func (a *Agent) loneServeRefusal(scope string) string {
 		return why
 	}
 	if a.peerHeardOnVLAN(scope) {
+		// The rotation can need a minute to notice that the peer is gone; ask again now.
+		a.probeScopeBeacons(scope)
 		return "a peer still answers on this scope's VLAN"
 	}
-	return ""
+	if why := a.notKeptRefusal(scope, cores); why != "" {
+		return why
+	}
+	return a.otherServerRefusal(scope, time.Now())
 }
 
 func (a *Agent) peerHeardOnVLAN(scope string) bool {
@@ -4202,12 +4258,64 @@ func selfLoopbackAddr(selfAddr string) string {
 // per-instance raw token as well as the aggregated predicate state.
 func (a *Agent) clearWitness(scope string) {
 	a.tokenMu.Lock()
+	a.bumpTokenRoundLocked(scope)
 	delete(a.tokenRaw, scope)
 	delete(a.witness, scope)
 	a.tokenMu.Unlock()
 }
 
-func (a *Agent) acquireWitness(scope string) bool {
+type instanceResult struct {
+	addr        string
+	ok          bool
+	unreachable bool
+	raw         json.RawMessage
+	expiresAt   int64
+}
+
+// nextTokenRound numbers the permission rounds of a scope, so that a late answer cannot undo a newer one.
+func (a *Agent) nextTokenRound(scope string) uint64 {
+	a.tokenMu.Lock()
+	defer a.tokenMu.Unlock()
+	return a.bumpTokenRoundLocked(scope)
+}
+
+func (a *Agent) bumpTokenRoundLocked(scope string) uint64 {
+	if a.tokenRound == nil {
+		a.tokenRound = map[string]uint64{}
+	}
+	a.tokenRound[scope]++
+	return a.tokenRound[scope]
+}
+
+// takeLateAnswers records what the slower arbiters said after a majority had already decided.
+func (a *Agent) takeLateAnswers(scope string, round uint64, answers <-chan instanceResult, count int) {
+	for range count {
+		r := <-answers
+		a.tokenMu.Lock()
+		current := a.tokenRound[scope] == round
+		held, have := a.tokenRaw[scope][r.addr]
+		switch {
+		case r.ok && a.tokenRaw[scope] != nil && (current || !have || tokenExpiry(held) < r.expiresAt):
+			a.tokenRaw[scope][r.addr] = r.raw
+		case !r.ok && !r.unreachable && current:
+			delete(a.tokenRaw[scope], r.addr)
+		}
+		a.tokenMu.Unlock()
+	}
+}
+
+func tokenExpiry(raw json.RawMessage) int64 {
+	var tok arbiter.Token
+	if err := json.Unmarshal(raw, &tok); err != nil {
+		return 0
+	}
+	return tok.ExpiresAt.Unix()
+}
+
+func (a *Agent) acquireWitness(scope string) bool { return a.acquireWitnessWith(scope, nil) }
+
+// acquireWitnessWith is acquireWitness for a scope whose renewal is already on its way in batch.
+func (a *Agent) acquireWitnessWith(scope string, batch renewBatch) bool {
 	candidates := a.arbiterAddrs()
 	if len(candidates) == 0 {
 		loglevel.Warnf("[AGENT:TOKEN_DENY] no arbiter instance reachable for scope %s", scope)
@@ -4215,23 +4323,27 @@ func (a *Agent) acquireWitness(scope string) bool {
 		return false
 	}
 
-	type instanceResult struct {
-		addr        string
-		ok          bool
-		unreachable bool
-		raw         json.RawMessage
-		expiresAt   int64
+	required, standalone, viaFailure := a.requiredArbiterQuorum(scope)
+	round := a.nextTokenRound(scope)
+	answers := make(chan instanceResult, len(candidates))
+	for _, c := range candidates {
+		go func() {
+			raw, expiresAt, ok, unreachable := a.askBatched(scope, c, batch)
+			answers <- instanceResult{addr: c.addr, ok: ok, unreachable: unreachable, raw: raw, expiresAt: expiresAt}
+		}()
 	}
-	results := make([]instanceResult, len(candidates))
-	indices := make([]int, len(candidates))
-	for i := range candidates {
-		indices[i] = i
+	// A majority decides: waiting for the rest would let one slow core delay every core's renewals.
+	results := make([]instanceResult, 0, len(candidates))
+	for granted := 0; len(results) < len(candidates) && granted < required; {
+		r := <-answers
+		results = append(results, r)
+		if r.ok {
+			granted++
+		}
 	}
-	runConcurrent(indices, maxConcurrentGateOps, func(i int) {
-		c := candidates[i]
-		raw, expiresAt, ok, unreachable := a.askInstance(scope, c)
-		results[i] = instanceResult{addr: c.addr, ok: ok, unreachable: unreachable, raw: raw, expiresAt: expiresAt}
-	})
+	if late := len(candidates) - len(results); late > 0 {
+		go a.takeLateAnswers(scope, round, answers, late)
+	}
 
 	a.tokenMu.Lock()
 	if a.tokenRaw[scope] == nil {
@@ -4258,7 +4370,6 @@ func (a *Agent) acquireWitness(scope string) bool {
 		}
 		delete(a.tokenRaw[scope], r.addr)
 	}
-	required, standalone, viaFailure := a.requiredArbiterQuorum(scope)
 	quorumOK := agreed >= required
 	// A permission already held lives until its own expiry; nothing is opened or extended on kept grants.
 	holding := false
@@ -4372,12 +4483,16 @@ func (a *Agent) acquireFromInstance(scope string, c arbiterCandidate) (json.RawM
 
 // askInstance is acquireFromInstance, telling apart an instance that refused from one that could not be reached.
 func (a *Agent) askInstance(scope string, c arbiterCandidate) (json.RawMessage, int64, bool, bool) {
+	if a.silent.skip(c.addr, time.Now()) {
+		return nil, 0, false, true
+	}
 	a.tokenMu.RLock()
 	existing, hasExisting := a.tokenRaw[scope][c.addr]
 	a.tokenMu.RUnlock()
 
 	if hasExisting {
 		if raw, expiresAt, ok := a.renewFromInstance(scope, c, existing); ok {
+			a.silent.answered(c.addr)
 			return raw, expiresAt, true, false
 		}
 	}
@@ -4406,7 +4521,10 @@ func (a *Agent) askInstance(scope string, c arbiterCandidate) (json.RawMessage, 
 		raw, expiresAt, accepted, dialFailed = a.postWitnessRequest(c.fallback, "/api/v1/token/request", scope, body)
 	}
 	if dialFailed {
+		a.silent.failed(c.addr, time.Now())
 		loglevel.Warnf("[AGENT:TOKEN_DENY] request to %s failed for scope %s: no reachable path", c.addr, scope)
+	} else {
+		a.silent.answered(c.addr)
 	}
 	if !accepted {
 		return nil, 0, false, dialFailed
@@ -4442,7 +4560,7 @@ func (a *Agent) renewFromInstance(scope string, c arbiterCandidate, tokenJSON js
 // --- token renewal loop ---
 
 // renewScope extends one scope's permission and its relay gate.
-func (a *Agent) renewScope(scope string, closePending bool) {
+func (a *Agent) renewScope(scope string, closePending bool, batch renewBatch) {
 	if closePending {
 		a.renewPendingClose(scope)
 		a.retryClosePending(scope)
@@ -4457,7 +4575,7 @@ func (a *Agent) renewScope(scope string, closePending bool) {
 	if !served {
 		return
 	}
-	if !a.acquireWitness(scope) {
+	if !a.acquireWitnessWith(scope, batch) {
 		loglevel.Warnf("[AGENT:TOKEN_EXPIRE] renewal failed for scope %s", scope)
 		return
 	}
@@ -4496,7 +4614,8 @@ func (a *Agent) renewalLoop(ticker *time.Ticker, quit chan struct{}) {
 			a.mu.Unlock()
 
 			started := time.Now()
-			runConcurrent(scopes, maxConcurrentGateOps, func(scope string) { a.renewScope(scope, pending[scope]) })
+			batch := a.startRenewBatch(a.stillServed(scopes))
+			runConcurrent(scopes, maxConcurrentGateOps, func(scope string) { a.renewScope(scope, pending[scope], batch) })
 			if took := time.Since(started); took >= slowRenewal {
 				loglevel.Warnf("[AGENT:RENEW_SLOW] renewing %d scope(s) took %s; a permission lasts about 12s, scopes may stop", len(scopes), took.Round(time.Millisecond))
 			}
@@ -4856,6 +4975,7 @@ vrrp_instance DNSHIVED_{{.Scope}} {
     version {{.VRRPVersion}}
 {{- end}}
     advert_int {{.AdvertInt}}
+    garp_master_refresh 10
 {{- if .UnicastSrc}}
     unicast_src_ip {{.UnicastSrc}}
     unicast_peer {
@@ -4915,7 +5035,7 @@ func (a *Agent) renderKeepalivedConfigAll(priorities map[string]int, extraReady 
 	ready := a.readyScopeSet(extraReady)
 	names := make([]string, 0, len(currentScopes))
 	for name, sc := range currentScopes {
-		if !ready[name] || sc.DNSMasqDisabled {
+		if !ready[name] || sc.DNSMasqDisabled || a.addressWithheld(name) {
 			continue
 		}
 		names = append(names, name)

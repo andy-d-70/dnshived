@@ -211,7 +211,7 @@ func TestAlert_OneMessageForManyEvents(t *testing.T) {
 	}
 	am := Alert(ServiceDegraded, "c1", ev, time.UTC, "https://x")
 	subject, body := am.Subject(), am.Text(time.UTC)
-	if !strings.HasPrefix(subject, "[c1] Error: ") || !strings.Contains(body, "https://x") || strings.Count(body, "AGENT:UNSERVED") != 1 || !strings.Contains(body, "25x A scope has no DHCP server") {
+	if !strings.HasPrefix(subject, "[c1] Error: ") || !strings.Contains(body, "https://x") || strings.Contains(body, "AGENT:UNSERVED") || !strings.Contains(body, "A network gets no automatic addresses") || !strings.Contains(body, "25 times") {
 		t.Errorf("%q\n%s", subject, body)
 	}
 }
@@ -288,15 +288,17 @@ func TestSettings_ValidateScheduleAndMinute(t *testing.T) {
 
 func TestAlert_SaysItInPlainWords(t *testing.T) {
 	ev := []Event{{Time: time.Unix(1000, 0), Level: "WARNING", Prefix: "AGENT:DRIFT", Node: "core-2",
-		Message: "scope dante-099: gate_vrrp_coherence DHCP gate is open but VRRP state is BACKUP, not MASTER"}}
+		Message: "scope office-99: gate_vrrp_coherence DHCP gate is open but VRRP state is BACKUP, not MASTER"}}
 	body := Alert(Warning, "c1", ev, time.UTC, "").Text(time.UTC)
-	for _, want := range []string{"A core repaired a difference from the configuration", "does not hold the scope's address (VRRP state BACKUP, expected MASTER)", "on core-2", "Event      AGENT:DRIFT"} {
+	for _, want := range []string{"A server corrected one of its own settings", "network office-99 (server core-2)", "since 1970-01-01 00:16"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %q in\n%s", want, body)
 		}
 	}
-	if strings.Contains(body, "gate_vrrp_coherence") {
-		t.Errorf("internal check name leaked:\n%s", body)
+	for _, nerd := range []string{"gate", "VRRP", "AGENT:"} {
+		if strings.Contains(body, nerd) {
+			t.Errorf("%q leaked:\n%s", nerd, body)
+		}
 	}
 }
 
@@ -336,10 +338,10 @@ func TestAlert_BackupIsOneStraightLine(t *testing.T) {
 	ev := []Event{{Time: time.Unix(1000, 0), Level: "INFO", Prefix: "AGENT:BACKUP", Node: "core-3",
 		Message: "automated backup written: backup-1.enc, 48.2 KB, on 3 of 3 cores, checked"}}
 	m := Alert(Info, "c1", ev, time.UTC, "")
-	if m.Headline != "Backup written on core-3. For your information. Nothing to do." || m.Subject() != "[c1] Notify: Backup written" {
+	if m.Headline != "A backup was written." || m.Subject() != "[c1] Notify: A backup was written" {
 		t.Errorf("%q %q", m.Headline, m.Subject())
 	}
-	if len(m.Details) != 1 || m.Details[0].Title != "Backup written: backup-1.enc, 48.2 KB, on 3 of 3 cores, checked" || len(m.Details[0].Rows) != 0 {
+	if len(m.Details) != 1 || len(m.Details[0].Rows) != 5 {
 		t.Errorf("%+v", m.Details)
 	}
 }
@@ -406,7 +408,7 @@ func TestSummary_QuietEventsAreNotCounted(t *testing.T) {
 func TestAlert_FailedBackupSaysSo(t *testing.T) {
 	ev := []Event{{Time: time.Unix(1000, 0), Level: "WARNING", Prefix: "AGENT:BACKUP", Node: "core-1", Message: "automated backup failed: disk full"}}
 	m := Alert(Warning, "c1", ev, time.UTC, "")
-	if m.Title != "A backup failed" || !strings.Contains(m.Text(time.UTC), "automated backup failed: disk full") {
+	if m.Title != "A backup could not be written" || !strings.Contains(m.Text(time.UTC), "There is no new backup.") {
 		t.Errorf("%q\n%s", m.Title, m.Text(time.UTC))
 	}
 }

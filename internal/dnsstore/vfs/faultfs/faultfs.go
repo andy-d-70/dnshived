@@ -43,6 +43,8 @@ type FS struct {
 	syncs    int
 	failSync int
 	noSpace  bool
+	badName  string
+	badOff   int64
 }
 
 func New(seed int64) *FS {
@@ -70,6 +72,13 @@ func (f *FS) InjectSyncError(n int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.syncs, f.failSync = 0, n
+}
+
+// SetReadError makes reads of the file with this base name fail from byte off on, like a bad sector; "" clears it.
+func (f *FS) SetReadError(name string, off int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.badName, f.badOff = name, off
 }
 
 // SetNoSpace makes every Preallocate fail with ENOSPC, like a full disk, until it is switched off.
@@ -326,6 +335,13 @@ func (h *file) ReadAt(p []byte, off int64) (int, error) {
 	}
 	if off >= int64(len(h.n.vol)) {
 		return 0, io.EOF
+	}
+	if h.fs.badName != "" && filepath.Base(h.name) == h.fs.badName && off+int64(len(p)) > h.fs.badOff {
+		n := 0
+		if off < h.fs.badOff {
+			n = copy(p[:h.fs.badOff-off], h.n.vol[off:])
+		}
+		return n, ErrInjected
 	}
 	n := copy(p, h.n.vol[off:])
 	if n < len(p) {

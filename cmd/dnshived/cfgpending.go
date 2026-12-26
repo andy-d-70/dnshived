@@ -10,10 +10,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"dnshived/internal/cfgjournal"
+	"dnshived/internal/cluster"
 	"dnshived/internal/config"
 	"dnshived/internal/datastore"
 	"dnshived/internal/jobprogress"
@@ -498,6 +500,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 			writeJSON(w, http.StatusBadRequest, proposeAnswer{Error: "bad request: " + err.Error()})
 			return
 		}
+		start, committed := time.Now(), 0
 		pick := func(_ string, s cfgjournal.Staged) bool { return !req.Mine || s.Author == req.Author }
 		defer jobprogress.Default.Begin("applying")()
 		jobprogress.Default.Stepf(false, "commit received")
@@ -506,6 +509,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 		pd, err := j.pendingLocked()
 		if err == nil {
 			if entries := pd.Commit(cfgJournalDoc, pick); len(entries) > 0 {
+				committed = len(entries)
 				jobprogress.Default.Stepf(false, "checking %d change(s)", len(entries))
 				var cand any
 				live, lerr := datastore.Load(j.path)
@@ -539,6 +543,7 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 			}
 		}
 		if err != nil {
+			loglevel.Warnf("[PENDING:COMMIT] refused after %s, by %q: %v", time.Since(start).Round(time.Millisecond), req.Author, err)
 			jobprogress.Default.Stepf(true, "commit refused: %v", err)
 			writeJSON(w, proposeStatus(err), proposeError(err))
 			return
@@ -552,9 +557,37 @@ func (j *cfgJournalRuntime) handlePendingCommit(dataDir func() string) http.Hand
 			loglevel.Warnf("[CFGJOURNAL:ERROR] reload after commit: %v", err)
 			jobprogress.Default.Stepf(true, "reload after commit: %v", err)
 		}
+		loglevel.Infof("[PENDING:COMMIT] %d change(s) committed in %s, by %q", committed, time.Since(start).Round(time.Millisecond), req.Author)
 		jobprogress.Default.Stepf(false, "configuration applied")
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		ans := commitAnswer{OK: true}
+		if committed > 0 && j.away != nil {
+			ans.Away = j.away()
+		}
+		writeJSON(w, http.StatusOK, ans)
 	}
+}
+
+type commitAnswer struct {
+	OK bool `json:"ok"`
+	// Away names the cores that could not be reached when the changes were committed: one that is cut off rather
+	// than down keeps serving with the old settings.
+	Away []string `json:"away,omitempty"`
+}
+
+// unreachableCores names the unreachable peers by role, by address when the role was never learned.
+func unreachableCores(peers []cluster.PeerState) []string {
+	var out []string
+	for _, p := range peers {
+		switch {
+		case p.Reachable:
+		case p.Identity != nil && p.Identity.Role != "":
+			out = append(out, p.Identity.Role)
+		default:
+			out = append(out, p.Addr)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // commitOwnLocked saves this core's staged secret and identity fields into its configuration and removes them from
@@ -586,6 +619,13 @@ func (j *cfgJournalRuntime) commitOwnLocked(dataDir string, req commitRequest) e
 		return err
 	}
 	currentConfig.Store(next)
+	// These fields are not in the journal, so no new revision would make refreshLocked load them.
+	if j.ag != nil {
+		applyLiveConfig(next, false, j.ag, j.engine, j.authMw)
+	} else if j.authMw != nil {
+		j.authMw.SetTokens(next.APITokens)
+	}
+	j.shareTokensLocked(live, next)
 	return discardCandidateConfig(dataDir)
 }
 

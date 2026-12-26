@@ -1,3 +1,130 @@
+dnshived (0.9.8.13~dev-73) unstable; urgency=medium
+
+  * A core started while the others are down serves; --force-standalone works
+    with the split configuration; token changes take effect at the commit and
+    the web interface takes over its own changed token.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 26 Dec 2026 17:30:00 +0100
+
+dnshived (0.9.8.13~dev-72) unstable; urgency=medium
+
+  * A token change that cannot be recorded is retried and reported; a list made
+    with another cluster key is not read.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 26 Dec 2026 12:00:00 +0100
+
+dnshived (0.9.8.13~dev-71) unstable; urgency=medium
+
+  * A core that was away when API tokens changed refuses the removed ones and
+    accepts the new ones.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 26 Dec 2026 11:00:00 +0100
+
+dnshived (0.9.8.13~dev-70) unstable; urgency=medium
+
+  * A core that lost all others serves only what it was already serving, and a
+    commit names the cores it did not reach.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Sat, 26 Dec 2026 12:00:00 +0100
+
+dnshived (0.9.8.13~dev-69) unstable; urgency=medium
+
+  * A core that lost every peer waits before it takes its own networks back,
+    so it does not open them beside the cores that took them over.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 19:15:00 +0100
+
+dnshived (0.9.8.13~dev-68) unstable; urgency=medium
+
+  * The replicated stores reach a core over its scope network address while
+    its management address does not answer.
+  * A health warning when two cores hold the same service address.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 17:30:00 +0100
+
+dnshived (0.9.8.13~dev-67) unstable; urgency=medium
+
+  * A core that once did not answer is asked for permissions again; a renewal
+    round used up the retry without sending anything.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 17:25:00 +0100
+
+dnshived (0.9.8.13~dev-66) unstable; urgency=medium
+
+  * Permissions are renewed in one request per core.
+  * Cores that lose each other take back their own networks first and others
+    only in turn, so a network is not opened by several of them at once.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 17:00:00 +0100
+
+dnshived (0.9.8.13~dev-65) unstable; urgency=medium
+
+  * DNS store: a power cut during a snapshot install, two snapshots at once
+    and a read error at start no longer damage the store.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 15:00:00 +0100
+
+dnshived (0.9.8.13~dev-64) unstable; urgency=medium
+
+  * Each held address is announced again every 10 seconds.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 13:35:00 +0100
+
+dnshived (0.9.8.13~dev-63) unstable; urgency=medium
+
+  * The serving services stay in memory, are scheduled first and never wait
+    for the log.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 09:45:00 +0100
+
+dnshived (0.9.8.13~dev-62) unstable; urgency=medium
+
+  * A permission round counts at a majority; a slow core delays no renewal.
+  * A cut-off core leaves an address to the server that answers for it.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Fri, 25 Dec 2026 07:30:00 +0100
+
+dnshived (0.9.8.13~dev-61) unstable; urgency=medium
+
+  * An urgent network check no longer waits behind the normal rotation.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 23:55:00 +0100
+
+dnshived (0.9.8.13~dev-60) unstable; urgency=medium
+
+  * A core left alone asks on its own interfaces, and notices sooner that
+    the others are gone.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 23:40:00 +0100
+
+dnshived (0.9.8.13~dev-59) unstable; urgency=medium
+
+  * A committed change left in the pending list no longer blocks the next
+    one; commit results are logged.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 23:00:00 +0100
+
+dnshived (0.9.8.13~dev-58) unstable; urgency=medium
+
+  * + Self-check of the replicated databases; dashboard warnings are logged.
+  * ~ Warning and error mails in plain words with the same five lines.
+  * - Failover: cut-off core, ownership disagreement, virtual address, slow renewal, forced elections.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 22:00:00 +0100
+
+dnshived (0.9.8.13~dev-57) unstable; urgency=medium
+
+  * ~ A core left alone serves again after about 45 seconds instead of 90.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 16:40:00 +0100
+
+dnshived (0.9.8.13~dev-56) unstable; urgency=medium
+
+  * - DNS rebinding protection takes effect; switching it on did nothing.
+      The cluster's log level reaches the DNS relay.
+
+ -- Andreas Dunkl <andreas@dunkl.net>  Thu, 24 Dec 2026 15:40:00 +0100
+
 dnshived (0.9.8.13~dev-55) unstable; urgency=medium
 
   * - Local names resolve also where the DNS relay could not enter the

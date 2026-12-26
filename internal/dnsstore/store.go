@@ -66,10 +66,13 @@ type Store struct {
 
 	cur atomic.Pointer[View]
 
+	snapMu     sync.Mutex // one snapshot file is written or installed at a time; taken before mu
+	released   bool       // Close has given up the directory
 	mu         sync.Mutex
 	head       *View
 	commit     uint64
 	ring       []ringEnt
+	marks      []Mark
 	base       *View
 	maxCommit  uint64
 	markCommit bool
@@ -171,6 +174,9 @@ func (s *Store) open(o Options) error {
 	}
 	sort.Slice(s.segs, func(i, j int) bool { return s.segs[i].firstRev < s.segs[j].firstRev })
 	sort.Slice(s.snaps, func(i, j int) bool { return s.snaps[i].rev < s.snaps[j].rev })
+	if err := s.finishInstall(names); err != nil {
+		return err
+	}
 	base, err := s.loadBase()
 	if err != nil {
 		return err
@@ -206,7 +212,7 @@ func (s *Store) open(o Options) error {
 	if !ok {
 		cv, s.commit = s.base, s.base.rev
 	}
-	s.cur.Store(cv)
+	s.publishLocked(cv)
 	s.releaseViewsLocked()
 	return nil
 }
@@ -380,6 +386,10 @@ func (s *Store) replay(base *View) (*View, error) {
 				}
 				s.recovered.TruncatedBytes += size - off
 				break
+			}
+			if err != nil {
+				_ = f.Close()
+				return nil, err
 			}
 			if first && rec.rev != si.firstRev {
 				_ = f.Close()
@@ -579,7 +589,7 @@ func (s *Store) appendLocked(typ byte, term uint64, payload []byte, ops []Op, ep
 	}
 	if selfCommit {
 		s.commit = rec.rev
-		s.cur.Store(nv)
+		s.publishLocked(nv)
 		s.releaseViewsLocked()
 		s.maybeSnapshotLocked()
 	}
@@ -706,10 +716,12 @@ func (s *Store) SnapshotError() error {
 }
 
 func (s *Store) snapshot() error {
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
 	s.mu.Lock()
 	v := s.cur.Load()
 	mark := s.logBytes
-	if n := len(s.snaps); n > 0 && s.snaps[n-1].rev == v.rev || v.rev == 0 {
+	if n := len(s.snaps); s.released || n > 0 && s.snaps[n-1].rev == v.rev || v.rev == 0 {
 		s.mu.Unlock()
 		return nil
 	}
@@ -719,10 +731,6 @@ func (s *Store) snapshot() error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if n := len(s.snaps); n > 0 && s.snaps[n-1].rev >= v.rev {
-		_ = s.fs.Remove(filepath.Join(s.dir, snapName(v.rev)))
-		return nil
-	}
 	s.snaps = append(s.snaps, snapInfo{v.rev, snapName(v.rev)})
 	s.snapMark = mark
 	return s.pruneLocked()
@@ -820,6 +828,10 @@ func (s *Store) Records(from uint64, fn func(Record) error) error {
 			if err == errEnd || err == errTorn {
 				break
 			}
+			if err != nil {
+				_ = f.Close()
+				return err
+			}
 			off += n
 			if rec.rev > head {
 				break
@@ -846,8 +858,11 @@ func (s *Store) Close() error {
 	s.closed = true
 	s.mu.Unlock()
 	s.snapWG.Wait()
+	s.snapMu.Lock()
+	defer s.snapMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.released = true
 	var err error
 	if s.seg != nil {
 		err = s.seg.f.Close()

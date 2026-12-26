@@ -2,6 +2,16 @@
 
 ## 0.9.8.13 — in development
 
+### A core cut off from the others
+\+ A commit says which cores were not reached and may keep the old settings\
+\+ A returning core refuses removed API tokens and accepts new ones, and warns when its own file differs\
+\- A core that starts while the others are down serves its networks again\
+\- --force-standalone no longer leaves the split configuration unreadable for the daemon\
+\- A changed or removed API token takes effect at the commit, not only after a restart\
+\- Changing the token the web interface uses no longer locks it out\
+\- A VLAN interface request with an impossible parent number is refused (code scanning)\
+\~ A core that lost all others serves only what it was already serving (three or more cores)
+
 ### DNS names follow the device
 \+ Extra DNS names for dynamic and shelved clients\
 \+ Names follow a device reserved in several scopes, TTL 0\
@@ -22,6 +32,31 @@
 ~ The web interface names dnsmasq only where it still runs\
 ~ The old reserved lease is released when a device moves
 
+### Checks and logging
+\+ A health warning when two cores hold the same service address\
+\+ Self-check of the replicated databases across all cores, shown on the dashboard\
+\+ Dashboard warnings are written to the log when they appear and clear\
+\+ Store elections and how each core is judged alive are logged\
+~ Warning and error mails use plain words and always the same five lines
+
+### Failover
+\- After a cut between the cores healed, they could disagree for good about who serves which scope\
+\- A core refused a scope could still take its virtual address from the serving core\
+\- A core cut off from the others could serve every scope beside them\
+\- A core only heard broadcasting kept its scopes although nobody could reach it\
+\- Cores that lost each other could open the same networks at the same moment\
+\- With the management network cut, DNS data, leases and settings were not replicated to a core that only the backup path reached\
+\- With one core dead the others renewed so slowly that scopes could stop\
+\- A returning core forced a new election in the replicated stores\
+\- One slow core delayed every core's renewals, so scopes could stop\
+\- A core cut off from the others could hold addresses another core held\
+- A power cut while a core received a database copy could leave its DNS store unable to open\
+- Two database snapshots at the same time could spoil one of them\
+- A passing read error at start could erase records from the DNS store\
+~ The serving services stay in memory, are scheduled first and never wait for the log\
+~ Held addresses are announced again every 10 seconds\
+~ Permissions are renewed with one request to each core instead of one per scope
+
 ### Mail, notifications and rebinding protection
 \+ A webhook address over plain `http://` is marked as unencrypted\
 \- Mail subjects with umlauts or other non-ASCII characters are encoded\
@@ -29,9 +64,12 @@
 \- DNS rebinding protection also checks the addresses in HTTPS and SVCB records\
 \- Local names resolve also on a node whose data directory the DNS relay could not enter\
 \- The DNS relay logs when it cannot reach its table of local names\
+\- DNS rebinding protection takes effect; switching it on did nothing\
 ~ Documentation describes the own DHCP and DNS servers, the data store and the current web interface\
+~ A core left alone serves every network again after about a minute instead of 90 seconds\
 
 ### Quieter logs
+- A commit answered late left its changes listed, and every later change of the same items was refused
 - The log level `auto` now writes one line per event while the cluster is healthy: when many scopes do the same thing, the first is logged and the rest are summed up in one line, warnings included (as when another core restarts). When something fails, the lines held back for that scope are written first, then full detail for it for 5 minutes. In `auto`, refusals, logins, configuration commits and changes made by the helper are always written.
 - The log level now also applies to the DHCP relay, the DNS relay, the web interface and the probe host, not only to the core daemon.
 - Warnings carry the syslog warning severity, so a log host can filter on it.

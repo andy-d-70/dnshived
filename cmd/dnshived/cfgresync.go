@@ -45,6 +45,7 @@ func (j *cfgJournalRuntime) docs() []journalDoc {
 		{templatesDoc, j.templatesWriter, j.templatesDoc},
 		{secretIndexDoc, j.secretIdxWriter, j.secretIdxDoc},
 		{platformRolesDoc, j.platformRolesWriter, j.platformRolesDoc},
+		{tokenListDoc, j.tokenListWriter, j.tokenListDoc},
 	}
 }
 

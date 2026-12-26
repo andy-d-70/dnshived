@@ -296,8 +296,7 @@ func startDNSStore(mux *http.ServeMux, authMw *auth.Middleware, ag *agent.Agent,
 			if role == cfg.Role {
 				return cfg.ListenAddr(), true
 			}
-			ok, addr := observer.RoleReachable(role)
-			return addr, ok && addr != ""
+			return observer.RoleDialAddr(role)
 		}
 		tr := &dnsrepl.HTTPTransport{Client: client, Scheme: scheme, Token: token, Addr: addrOf}
 		drv = dnsrepl.NewDriver(node, tr, dnsrepl.DriverConfig{

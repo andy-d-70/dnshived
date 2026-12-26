@@ -129,6 +129,8 @@ type nodeStatus struct {
 	TopologyTrunkFilters map[string]string `json:"trunk_filters,omitempty"`
 	// StoreProblems: what is wrong with this node's replicated stores, per store.
 	StoreProblems map[string][]string `json:"store_problems,omitempty"`
+	// StoreCheck: the self-check of each replicated store; absent on an older daemon.
+	StoreCheck map[string]nodeStoreCheck `json:"store_check,omitempty"`
 	// ScopePaths: this node's own live
 	// per-scope beacon state.
 	ScopePaths []nodeScopeBeaconStatus `json:"scope_paths,omitempty"`

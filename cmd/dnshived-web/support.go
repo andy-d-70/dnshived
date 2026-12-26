@@ -31,7 +31,7 @@ var supportUnits = []string{
 var supportStatusKeys = []string{
 	"role", "version", "os", "state", "healthy", "state_since", "server_time", "epoch", "generation", "ready",
 	"peers_visible", "peers_unreachable", "config_revision", "membership_epoch", "outage_rules", "config_journal",
-	"lease_store", "store_problems", "plane_warnings", "features", "decommissioning", "mgmt_vip_state",
+	"lease_store", "store_problems", "store_check", "plane_warnings", "features", "decommissioning", "mgmt_vip_state",
 }
 
 const supportReadme = `dnshived support file

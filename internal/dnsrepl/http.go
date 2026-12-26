@@ -36,6 +36,13 @@ type HTTPTransport struct {
 	Prefix string
 }
 
+type statusError struct {
+	code int
+	text string
+}
+
+func (e *statusError) Error() string { return e.text }
+
 func prefixOr(p string) string {
 	if p == "" {
 		return DefaultPrefix
@@ -65,7 +72,7 @@ func (t *HTTPTransport) post(ctx context.Context, peer, path string, in, out any
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("dnsrepl: %s answered %d: %s", peer, resp.StatusCode, bytes.TrimSpace(msg))
+		return &statusError{resp.StatusCode, fmt.Sprintf("dnsrepl: %s answered %d: %s", peer, resp.StatusCode, bytes.TrimSpace(msg))}
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, maxSnapBody)).Decode(out)
 }
@@ -85,7 +92,13 @@ func (t *HTTPTransport) Snapshot(ctx context.Context, peer string, req SnapReq) 
 	return out, t.post(ctx, peer, pathSnapshot, req, &out)
 }
 
-// Routes registers the three receiving endpoints under DefaultPrefix. allow gates the caller (trusted hosts); the token is
+// RoutePaths lists the receiving endpoints under a prefix. They carry their own token check, so whatever guards the
+// rest of the API must let them through.
+func RoutePaths() []string {
+	return []string{pathVote, pathPreVote, pathAppend, pathSnapshot, pathState}
+}
+
+// Routes registers the receiving endpoints under DefaultPrefix. allow gates the caller (trusted hosts); the token is
 // the shared secret.
 func (d *Driver) Routes(mux *http.ServeMux, token string, allow func(*http.Request) bool) {
 	d.RoutesAt(mux, DefaultPrefix, token, allow)
@@ -125,6 +138,13 @@ func (d *Driver) RoutesAt(mux *http.ServeMux, prefix, token string, allow func(*
 		}
 		return d.HandleVote(req)
 	}))
+	mux.HandleFunc("POST "+prefix+pathPreVote, guard(maxVoteBody, func(b []byte) (any, error) {
+		var req VoteReq
+		if err := decode(b, &req); err != nil {
+			return nil, err
+		}
+		return d.HandlePreVote(req)
+	}))
 	mux.HandleFunc("POST "+prefix+pathAppend, guard(maxAppendBody, func(b []byte) (any, error) {
 		var req AppendReq
 		if err := decode(b, &req); err != nil {
@@ -138,5 +158,12 @@ func (d *Driver) RoutesAt(mux *http.ServeMux, prefix, token string, allow func(*
 			return nil, err
 		}
 		return d.HandleSnapshot(req)
+	}))
+	mux.HandleFunc("POST "+prefix+pathState, guard(maxVoteBody, func(b []byte) (any, error) {
+		var req StateReq
+		if err := decode(b, &req); err != nil {
+			return nil, err
+		}
+		return d.node.State(req), nil
 	}))
 }

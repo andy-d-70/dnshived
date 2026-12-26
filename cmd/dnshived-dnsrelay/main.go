@@ -2678,6 +2678,7 @@ func main() {
 	configPath := flag.String("config", "dnsrelay.json", "path to config file")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	guardParse("dnshived-dnsrelay")
+	lockMemory()
 
 	if *showVersion {
 		fmt.Println("dnshived-dnsrelay", version+labVersionSuffix())
@@ -2700,9 +2701,9 @@ func main() {
 			log.Fatalf("open log: %v", err)
 		}
 		defer f.Close()
-		logger = log.New(loglevel.Writer(f), "", log.LstdFlags)
+		logger = log.New(loglevel.Writer(loglevel.NonBlocking(f)), "", log.LstdFlags)
 	} else {
-		logger = log.New(loglevel.Writer(os.Stdout), "", log.LstdFlags)
+		logger = log.New(loglevel.Writer(loglevel.NonBlocking(os.Stdout)), "", log.LstdFlags)
 	}
 	go loglevel.Summarize(context.Background())
 

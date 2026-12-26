@@ -1424,3 +1424,86 @@ func TestCoreRoleLiveness_JustRestartedPeerIsNotJudgedYet(t *testing.T) {
 		t.Error("a peer without quorum past the restart grace must not count")
 	}
 }
+
+func TestOnlyOverheard(t *testing.T) {
+	observer := func(sees []string, excluded, direct, scopePath bool) *Observer {
+		o := &Observer{peers: map[string]*PeerState{
+			"two":   {Reachable: direct, ExcludedFromQuorum: excluded, Identity: &identity.Identity{Role: "core-2"}},
+			"three": {Reachable: true, Identity: &identity.Identity{Role: "core-3", Sees: sees}},
+		}, fallbackStatus: map[string]map[string]FallbackStatus{"core-2": {mgmtParentKey: {Reachable: true}}}}
+		if scopePath {
+			o.fallbackStatus["core-2"]["eth0"] = FallbackStatus{Reachable: true}
+		}
+		return o
+	}
+	for _, tc := range []struct {
+		name                        string
+		sees                        []string
+		excluded, direct, scopePath bool
+		want                        bool
+	}{
+		{"cut off", []string{"core-1"}, true, false, false, true},
+		{"cut off, the third sees nobody", []string{}, true, false, false, true},
+		{"the third still reaches it", []string{"core-1", "core-2"}, true, false, false, false},
+		{"older third core says nothing", nil, true, false, false, false},
+		{"within the fail grace", []string{"core-1"}, false, false, false, false},
+		{"answers directly", []string{"core-1"}, true, true, false, false},
+		{"reached over a scope network", []string{"core-1"}, true, false, true, false},
+	} {
+		if got := observer(tc.sees, tc.excluded, tc.direct, tc.scopePath).onlyOverheard("core-2"); got != tc.want {
+			t.Errorf("%s: onlyOverheard = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestRoleDialAddr(t *testing.T) {
+	path := func(addr string, up bool) FallbackStatus { return FallbackStatus{Addr: addr, Reachable: up} }
+	tests := []struct {
+		name    string
+		primary bool
+		paths   map[string]FallbackStatus
+		want    string
+		ok      bool
+	}{
+		{"primary answers", true, map[string]FallbackStatus{"eth1": path("198.51.100.2:9443", true)}, "192.0.2.2:9443", true},
+		{"primary down: first path by name", false, map[string]FallbackStatus{
+			"eth2": path("203.0.113.2:9443", true), "eth1": path("198.51.100.2:9443", true), mgmtParentKey: path("", true),
+		}, "198.51.100.2:9443", true},
+		{"a dead path is skipped", false, map[string]FallbackStatus{
+			"eth1": path("198.51.100.2:9443", false), "eth2": path("203.0.113.2:9443", true),
+		}, "203.0.113.2:9443", true},
+		{"nothing answers", false, nil, "192.0.2.2:9443", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o := &Observer{
+				peers:          map[string]*PeerState{"two": {Addr: "192.0.2.2:9443", Reachable: tt.primary, Identity: &identity.Identity{Role: "core-2"}}},
+				fallbackStatus: map[string]map[string]FallbackStatus{"core-2": tt.paths},
+			}
+			if got, ok := o.RoleDialAddr("core-2"); got != tt.want || ok != tt.ok {
+				t.Fatalf("RoleDialAddr = %q, %v; want %q, %v", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+// A core started while a peer is down has never seen it; the peer must still leave the quorum.
+func TestRecordProbeFailure_PeerNeverSeen(t *testing.T) {
+	t.Parallel()
+
+	o, ps := &Observer{}, &PeerState{Addr: "peer"}
+	now := int64(1000)
+	for range unreachableThreshold {
+		o.recordProbeFailure(ps, now, false, "refused", "refused")
+		now++
+	}
+	updateQuorumExclusion(ps, now, 30*time.Second, time.Minute)
+	if ps.ExcludedFromQuorum {
+		t.Fatal("excluded before the grace period")
+	}
+	o.recordProbeFailure(ps, now+40, false, "refused", "refused")
+	updateQuorumExclusion(ps, now+40, 30*time.Second, time.Minute)
+	if !ps.ExcludedFromQuorum {
+		t.Error("never excluded")
+	}
+}

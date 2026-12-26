@@ -269,3 +269,15 @@ func TestLive_SingleNodeIsItsOwnLeader(t *testing.T) {
 	rev := l.propose(ln, 1)
 	l.waitCommit(rev, "solo")
 }
+
+// A core that reaches nobody must not raise its term: it would depose the working leader when it returns.
+func TestLive_AloneNeverRaisesTheTerm(t *testing.T) {
+	l := newLive(t, "core1", "core2", "core3")
+	l.start("core1")
+	n := l.nodes["core1"]
+	before := n.drv.Node().Term()
+	time.Sleep(8 * time.Second)
+	if got := n.drv.Node().Term(); got != before {
+		t.Fatalf("term rose from %d to %d with no majority reachable", before, got)
+	}
+}

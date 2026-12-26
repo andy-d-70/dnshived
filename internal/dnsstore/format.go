@@ -292,7 +292,7 @@ func readRecord(r *bufio.Reader, remain int64) (record, int64, error) {
 		if err == io.EOF {
 			return record{}, 0, errEnd
 		}
-		return record{}, 0, errTorn
+		return record{}, 0, shortRead(err)
 	}
 	n := int64(le.Uint32(lenb[:]))
 	if n == 0 {
@@ -303,7 +303,7 @@ func readRecord(r *bufio.Reader, remain int64) (record, int64, error) {
 	}
 	body := make([]byte, n)
 	if _, err := io.ReadFull(r, body); err != nil {
-		return record{}, 0, errTorn
+		return record{}, 0, shortRead(err)
 	}
 	if crc32.Checksum(body[4:], castagnoli) != le.Uint32(body) {
 		return record{}, 0, errTorn
@@ -318,6 +318,15 @@ func readRecord(r *bufio.Reader, remain int64) (record, int64, error) {
 	}
 	copy(rec.chain[:], body[n-chainSize:])
 	return rec, 4 + n, nil
+}
+
+// shortRead tells a file that ends inside a record, a torn tail, from a disk that could not be read, whose records
+// may be intact.
+func shortRead(err error) error {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return errTorn
+	}
+	return fmt.Errorf("dnsstore: read a record: %w", err)
 }
 
 type Keys interface {

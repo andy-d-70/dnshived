@@ -10,6 +10,7 @@ import (
 
 // Capture puts the level filter in front of the standard logger of a program that logs with package log.
 func Capture(w io.Writer) {
+	w = NonBlocking(w)
 	log.SetOutput(Writer(w))
 	mu.Lock()
 	captured = w

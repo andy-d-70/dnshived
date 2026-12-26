@@ -104,7 +104,7 @@ func TestRenewScope_DoesNotReopenAScopeClosedSinceTheRoundBegan(t *testing.T) {
 	holder, other, relay := releaseSetup(t)
 	holder.closeGate("office", "moved")
 	before := len(relay.seen())
-	holder.renewScope("office", false) // serving still says true until the pass ends
+	holder.renewScope("office", false, nil) // serving still says true until the pass ends
 	if got := relay.seen()[before:]; len(got) != 0 {
 		t.Fatalf("renewal talked to the relay after the close: %v", got)
 	}

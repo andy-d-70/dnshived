@@ -70,14 +70,14 @@ func TestRenewScope_SkipsWhatIsNoLongerServed(t *testing.T) {
 	defer srv.Close()
 	a.SetSelfAddr(srv.Listener.Addr().String())
 
-	a.renewScope("office", false)
+	a.renewScope("office", false, nil)
 	if asked.Load() != 0 || len(fake.seen()) != 0 {
 		t.Fatalf("a scope that is not served was renewed: %d requests, relay saw %v", asked.Load(), fake.seen())
 	}
 	a.mu.Lock()
 	a.serving["office"] = true
 	a.mu.Unlock()
-	a.renewScope("office", false)
+	a.renewScope("office", false, nil)
 	if asked.Load() == 0 {
 		t.Fatal("a served scope was not renewed")
 	}

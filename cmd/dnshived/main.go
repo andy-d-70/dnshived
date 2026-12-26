@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/tls"
+	"dnshived/internal/memlock"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -221,6 +222,8 @@ func main() {
 	bootstrapOTPPath := flag.String("bootstrap-otp-path", defaultBootstrapOTPPath,
 		"where bootstrap mode persists its join code — only used when no config file exists yet; same testing-only rationale as --bootstrap-data-dir")
 	cliguard.Parse("dnshived", false)
+	log.SetOutput(loglevel.NonBlocking(os.Stderr))
+	memlock.Service()
 
 	if *showVersion {
 		fmt.Println("dnshived", version+labprofile.VersionSuffix())
@@ -571,10 +574,12 @@ func main() {
 		defer ticker.Stop()
 		prevDrift := make(map[string]agent.PlaneHealth)
 		var lastSeen map[string]agent.PlaneHealth
+		var storeLog problemLog
 		for range ticker.C {
 			if decommissioning.Load() {
 				continue
 			}
+			storeLog.note(time.Now(), storeProblems(time.Now()))
 			found := ag.CheckPlaneHealth()
 			planeWarnings.set(found)
 
@@ -927,6 +932,7 @@ func main() {
 			"topology_trunks":   ag.TopoBeaconTrunks(),
 			"trunk_filters":     ag.TopoTrunkFilters(),
 			"store_problems":    storeProblems(time.Now()),
+			"store_check":       storeChecks(),
 			"scope_paths":       ag.ScopeBeaconSnapshot(),
 			"scopes_hash":       scopesHash,
 			"config_hash":       configHash,
@@ -2350,7 +2356,7 @@ func humanBackupSize(n int64) string {
 
 // adminAPIToken returns the first admin-role api_token configured, or "".
 func adminAPIToken(cfg *config.Cluster) string {
-	for _, t := range cfg.APITokens {
+	for _, t := range usableTokens(cfg.APITokens) {
 		if t.Role == "admin" {
 			return t.Token
 		}

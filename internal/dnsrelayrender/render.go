@@ -69,6 +69,7 @@ func RenderRelayConfig(cluster config.Cluster) (RelayConfig, error) {
 		Upstreams:     []string{upstream},
 		CacheSize:     cluster.DNSRelayCacheSize,
 		CacheMaxBytes: cluster.DNSRelayCacheMaxBytes,
+		LogLevel:      cluster.LogLevel,
 	}
 	if direct := directUpstreams.Load(); direct != nil {
 		cfg.Upstreams = slices.Clone(*direct)
@@ -188,6 +189,14 @@ func WriteRelayConfig(path string, cluster config.Cluster) error {
 	delete(existing, "log_level")
 	if rendered.LogLevel != "" {
 		existing["log_level"] = rendered.LogLevel
+	}
+	delete(existing, "rebind_protection")
+	delete(existing, "rebind_allow")
+	if rendered.RebindProtection {
+		existing["rebind_protection"] = true
+		if len(rendered.RebindAllow) > 0 {
+			existing["rebind_allow"] = rendered.RebindAllow
+		}
 	}
 	if rendered.Access != nil {
 		existing["access"] = rendered.Access

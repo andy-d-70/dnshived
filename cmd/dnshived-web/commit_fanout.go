@@ -23,6 +23,16 @@ type commitOutcome struct {
 	Done []NodeConfig
 	// Problem is what to tell the operator; "" when every reachable core is done.
 	Problem string
+	// Away names the cores the committing core could not reach.
+	Away []string
+}
+
+// awayWarning is what the operator is told after a commit that an unreachable core has not seen.
+func awayWarning(away []string) string {
+	if len(away) == 0 {
+		return ""
+	}
+	return "Committed. Not reached: " + strings.Join(away, ", ") + ". A core that is cut off rather than down keeps serving its networks with the old settings until it is back."
 }
 
 // commitOnCores commits the staged items through the journal. The first core that answers commits them; the others
@@ -58,6 +68,11 @@ func commitOnCores(nodes []NodeConfig, post func(NodeConfig) (int, []byte, error
 			}
 			why = ans.Error
 		default:
+			var ans struct {
+				Away []string `json:"away"`
+			}
+			_ = json.Unmarshal(resp, &ans) // older cores send no list
+			out.Away = append(out.Away, ans.Away...)
 			out.Done = append(out.Done, n)
 			continue
 		}

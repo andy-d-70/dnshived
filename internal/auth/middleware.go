@@ -28,6 +28,7 @@ var exemptPaths = map[string]bool{
 	"/api/v1/coord/config/relay": true,
 	"/api/v1/token/request":      true,
 	"/api/v1/token/renew":        true,
+	"/api/v1/token/renew-batch":  true,
 	"/api/v1/token/drop":         true,
 	// A probe host's certificate fingerprint and TLS port: public by nature,
 	// and needed to pin the probe before any token may cross the wire.
@@ -41,11 +42,15 @@ var exemptPaths = map[string]bool{
 	"/internal/dnsrepl/vote":     true,
 	"/internal/dnsrepl/append":   true,
 	"/internal/dnsrepl/snapshot": true,
+	"/internal/dnsrepl/prevote":  true,
+	"/internal/dnsrepl/state":    true,
 	// The configuration journal's replication and its change hand-over to the leading core, gated the same way
 	// (trusted_hosts and a token derived from the cluster PSK) in cmd/dnshived.
 	"/internal/cfgrepl/vote":          true,
 	"/internal/cfgrepl/append":        true,
 	"/internal/cfgrepl/snapshot":      true,
+	"/internal/cfgrepl/prevote":       true,
+	"/internal/cfgrepl/state":         true,
 	"/internal/cfgjournal/propose":    true,
 	"/internal/cfgjournal/snapshot":   true,
 	"/internal/datadb/verify":         true,
@@ -58,6 +63,8 @@ var exemptPaths = map[string]bool{
 	"/internal/leaserepl/vote":     true,
 	"/internal/leaserepl/append":   true,
 	"/internal/leaserepl/snapshot": true,
+	"/internal/leaserepl/prevote":  true,
+	"/internal/leaserepl/state":    true,
 	"/internal/leases/propose":     true,
 	// Audit log union replication between the cores, gated the same way in cmd/dnshived.
 	"/internal/audit/hashes": true,
@@ -79,6 +86,8 @@ type resolvedToken struct {
 // Middleware wraps an http.Handler with bearer token authentication.
 type Middleware struct {
 	tokens atomic.Pointer[map[string]resolvedToken]
+	list   atomic.Pointer[resolvedList]
+	peer   atomic.Pointer[peerLogin]
 }
 
 // New creates auth middleware from the configured API tokens.
@@ -92,21 +101,25 @@ func New(tokens []config.APIToken) *Middleware {
 func (m *Middleware) SetTokens(tokens []config.APIToken) {
 	resolved := make(map[string]resolvedToken, len(tokens))
 	for _, t := range tokens {
-		rt := resolvedToken{APIToken: t}
-		if t.Expires != "" {
-			exp, err := time.Parse(time.RFC3339, t.Expires)
-			switch {
-			case err != nil:
-				log.Printf("[AUTH:WARN] token %q (role %s) has an invalid expires value %q — treating as already expired, not as never-expiring", t.Name, t.Role, t.Expires)
-				rt.expiredAtParse = true
-			default:
-				rt.hasExpiry = true
-				rt.expiresAt = exp
-			}
-		}
-		resolved[t.Token] = rt
+		resolved[t.Token] = resolve(t)
 	}
 	m.tokens.Store(&resolved)
+}
+
+// resolve parses a token's expiry once.
+func resolve(t config.APIToken) resolvedToken {
+	rt := resolvedToken{APIToken: t}
+	if t.Expires == "" {
+		return rt
+	}
+	exp, err := time.Parse(time.RFC3339, t.Expires)
+	if err != nil {
+		log.Printf("[AUTH:WARN] token %q (role %s) has an invalid expires value %q — treating as already expired, not as never-expiring", t.Name, t.Role, t.Expires)
+		rt.expiredAtParse = true
+		return rt
+	}
+	rt.hasExpiry, rt.expiresAt = true, exp
+	return rt
 }
 
 // Enabled returns true if authentication is configured.
@@ -135,7 +148,7 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 			return
 		}
 
-		tok, valid := (*m.tokens.Load())[bearer]
+		tok, valid := m.lookup(r, bearer)
 		if !valid {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)

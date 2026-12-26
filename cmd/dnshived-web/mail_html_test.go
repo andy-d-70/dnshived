@@ -42,17 +42,17 @@ func TestRenderMailHTML_ColourMatchesTheMessage(t *testing.T) {
 
 func TestRenderMailHTML_HeadlineLinkSeparatorThenDetails(t *testing.T) {
 	at := time.Date(2026, 11, 21, 6, 0, 40, 0, time.UTC)
-	m := notify.Alert(notify.Warning, "lab", []notify.Event{{Time: at, Level: "WARNING", Prefix: "AGENT:WARN", Message: "disk <b>full</b>", Node: "core-3"}}, time.UTC, "https://dns.example.org:8443")
+	m := notify.Alert(notify.Warning, "lab", []notify.Event{{Time: at, Level: "WARNING", Prefix: "AGENT:WARN", Message: "disk full", Node: "core<b>3</b>"}}, time.UTC, "https://dns.example.org:8443")
 	out := renderMailHTML(m, time.UTC)
-	for _, want := range []string{"cid:" + mailLogoCID, ">dnshived<", "Warning</div>", "lab", "2026-11-21 06:00:40 UTC", "#7a5c00", "Open dnshived", "https://dns.example.org:8443", "disk &lt;b&gt;full&lt;/b&gt;", "[lab] Warning: "} {
+	for _, want := range []string{"cid:" + mailLogoCID, ">dnshived<", "Warning</div>", "lab", "2026-11-21 06:00:40 UTC", "#7a5c00", "Open dnshived", "https://dns.example.org:8443", "core&lt;b&gt;3&lt;/b&gt;", "[lab] Warning: "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	if strings.Contains(out, "<b>full</b>") {
+	if strings.Contains(out, "<b>3</b>") {
 		t.Error("event text must be escaped")
 	}
-	if strings.Index(out, "Open dnshived") > strings.Index(out, "Example") {
+	if strings.Index(out, "Open dnshived") > strings.Index(out, ">What<") {
 		t.Error("the link belongs above the technical details")
 	}
 	if p := os.Getenv("MAIL_PREVIEW_DIR"); p != "" {

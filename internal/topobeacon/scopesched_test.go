@@ -367,6 +367,24 @@ func TestSched_ProbeScopesRunsThePairsOfThoseScopesAtOnce(t *testing.T) {
 	}
 }
 
+// With every peer silent the queue is longer than the scheduler can work off; an urgent check must not wait in it.
+func TestSched_ProbeScopesJumpsABacklog(t *testing.T) {
+	cfg := defaultSchedConfig()
+	cfg.batch = 1
+	e := newSim(cfg, func(ScopeTarget, time.Time) bool { return false })
+	e.r.Update(context.Background(), simTargets(400))
+	e.run(time.Minute)
+	for range 3 {
+		before := e.s.count()
+		e.r.ProbeScopes("s0199")
+		e.run(2 * e.cfg.tick)
+		got := e.s.sends[before:]
+		if len(got) != 2 || got[0].scope != "s0199" || got[1].scope != "s0199" {
+			t.Fatalf("an urgent check waited behind the backlog: %v", got)
+		}
+	}
+}
+
 func TestSched_SlotGridIsStableAndAtLeastHalfAnIntervalAway(t *testing.T) {
 	e := newSim(defaultSchedConfig(), nil)
 	e.r.Update(context.Background(), simTargets(2))

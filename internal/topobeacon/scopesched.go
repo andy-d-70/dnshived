@@ -271,7 +271,7 @@ func (r *ScopeBeaconRunner) rescheduleLocked(p *scopePair, ok bool, now time.Tim
 	}
 	if p.again {
 		p.again = false
-		p.due = now
+		p.due = time.Time{}
 	}
 	heap.Push(&r.queue, p)
 }
@@ -307,13 +307,14 @@ func (r *ScopeBeaconRunner) ProbeScopes(names ...string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := r.now()
 	for _, p := range r.running {
 		if !want[p.target.Scope] {
 			continue
 		}
 		if p.idx >= 0 {
-			p.due = now
+			// Ahead of everything overdue: with many silent peers the queue is longer than one tick's work, and a
+			// pairing due "now" would wait behind all of it.
+			p.due = time.Time{}
 			heap.Fix(&r.queue, p.idx)
 		} else if p.inflight {
 			p.again = true

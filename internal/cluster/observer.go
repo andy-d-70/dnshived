@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -186,7 +187,7 @@ func NewObserver(self identity.Identity, selfAddr string, peerAddrs []string, ps
 		changed:              make(chan struct{}, 1),
 		psk:                  []byte(psk),
 		pathReliability:      reliability.NewStore(""),
-		failGracePeriod:      time.Minute,
+		failGracePeriod:      defaultFailGrace,
 		reconnectGracePeriod: time.Minute,
 		client: &http.Client{
 			Timeout: 2 * time.Second,
@@ -554,6 +555,10 @@ func (o *Observer) probeAll() {
 // before a peer transitions to Reachable=false.
 const unreachableThreshold = 2
 
+// defaultFailGrace must outlast the other cores taking over from a core that is cut off, so that it can hear them
+// before it may serve alone.
+const defaultFailGrace = 30 * time.Second
+
 // probe performs a /api/v1/ping handshake: we POST our identity, the peer
 // replies with theirs.
 func (o *Observer) probe(addr string) {
@@ -562,7 +567,7 @@ func (o *Observer) probe(addr string) {
 	// Copy self under the read lock — UpdateSelf() may write o.self
 	// concurrently (epoch changes from the FSM).
 	o.mu.RLock()
-	selfCopy := o.self
+	selfCopy := o.selfLocked()
 	o.mu.RUnlock()
 
 	body, _ := json.Marshal(selfCopy)
@@ -722,7 +727,7 @@ func (o *Observer) probeFallbackSweep() {
 			targets = append(targets, target{role, parent, addr})
 		}
 	}
-	selfCopy := o.self
+	selfCopy := o.selfLocked()
 	scheme := o.scheme
 	psk := o.psk
 	o.mu.RUnlock()
@@ -877,6 +882,32 @@ func (o *Observer) RoleReachable(role string) (reachable bool, primaryAddr strin
 	return false, primaryAddr
 }
 
+// RoleDialAddr is where to reach role now: its primary address while that answers, else the first scope network
+// path that does. With neither it is the primary address, so that the dial reports the failure.
+func (o *Observer) RoleDialAddr(role string) (string, bool) {
+	reachable, primary := o.RoleReachable(role)
+	if primary == "" {
+		return "", false
+	}
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	for _, ps := range o.peers {
+		if ps.Addr == primary && ps.Reachable {
+			return primary, true
+		}
+	}
+	best, addr := "", ""
+	for parent, fs := range o.fallbackStatus[role] {
+		if fs.Reachable && fs.Addr != "" && (best == "" || parent < best) {
+			best, addr = parent, fs.Addr
+		}
+	}
+	if addr != "" {
+		return addr, true
+	}
+	return primary, reachable
+}
+
 func (o *Observer) DeriveRoleAddr(role, subnetBase string) string {
 	_, primaryAddr := o.RoleReachable(role)
 	if primaryAddr == "" {
@@ -907,6 +938,11 @@ func OtherCoreRoles(self string) []string {
 func (o *Observer) recordProbeFailure(ps *PeerState, now int64, wasReachable bool, lastError, logReason string) {
 	ps.Failures++
 	ps.LastError = lastError
+	// A peer not seen since this daemon started is down too: without a time it would never leave the quorum, and a
+	// core started alone would wait for it forever.
+	if !wasReachable && ps.UnreachableSince == 0 && ps.Failures >= unreachableThreshold {
+		ps.UnreachableSince = now
+	}
 	if wasReachable && ps.Failures >= unreachableThreshold {
 		ps.Reachable = false
 		ps.UnreachableSince = now
@@ -1072,11 +1108,101 @@ func (o *Observer) CoreRoleLiveness() (core1Alive, core2Alive, core3Alive bool) 
 
 	alive := map[string]bool{self: true}
 	for _, role := range OtherCoreRoles(self) {
-		if reachable, _ := o.RoleReachable(role); reachable && !o.roleSeesNoMajority(role) {
+		reachable, _ := o.RoleReachable(role)
+		noMajority := reachable && o.roleSeesNoMajority(role)
+		cutOff := reachable && o.onlyOverheard(role)
+		if reachable && !noMajority && !cutOff {
 			alive[role] = true
 		}
+		o.logLiveness(role, reachable, noMajority, cutOff)
 	}
 	return alive[config.RoleCore1], alive[config.RoleCore2], alive[config.RoleCore3]
+}
+
+// logLiveness records on what grounds a core is judged able to own scopes, whenever that changes.
+func (o *Observer) logLiveness(role string, reachable, noMajority, cutOff bool) {
+	o.mu.RLock()
+	direct, dropped, known := false, false, false
+	for _, ps := range o.peers {
+		if ps.Identity != nil && ps.Identity.Role == role {
+			known = true
+			direct = direct || ps.Reachable
+			dropped = dropped || ps.ExcludedFromQuorum
+		}
+	}
+	var paths []string
+	for parent, fs := range o.fallbackStatus[role] {
+		if fs.Reachable {
+			paths = append(paths, parent)
+		}
+	}
+	o.mu.RUnlock()
+	if !known && !reachable {
+		return
+	}
+	slices.Sort(paths)
+	how := "not alive: no answer and nothing heard"
+	switch {
+	case noMajority:
+		how = "not alive: it reports having no majority"
+	case cutOff:
+		how = "not alive: it is only heard broadcasting; neither this core nor the other one can reach it"
+	case reachable && direct:
+		how = "alive: it answers"
+	case reachable:
+		how = "alive only through " + strings.Join(paths, ", ") + ": it does not answer directly"
+	}
+	if dropped {
+		how += "; dropped from the voters"
+	}
+	loglevel.InfoOnChange("liveness:"+role, how, "[CLUSTER:LIVENESS] %s is judged %s", role, how)
+}
+
+// selfLocked returns this node's identity as announced to peers. The caller holds mu.
+func (o *Observer) selfLocked() identity.Identity {
+	self := o.self
+	self.Sees = []string{}
+	for _, ps := range o.peers {
+		if ps.Reachable && ps.Identity != nil && ps.Identity.Role != "" && !ps.ClusterMismatch {
+			self.Sees = append(self.Sees, ps.Identity.Role)
+		}
+	}
+	slices.Sort(self.Sees)
+	return self
+}
+
+// onlyOverheard reports whether role is known to be alive by nothing but its broadcasts on the management network:
+// it has not answered for the fail grace, no other path reaches it, and no core that does answer reaches it either.
+// Such a core is cut off and must not keep its scopes. A peer that does not say whom it sees (an older version)
+// decides nothing.
+func (o *Observer) onlyOverheard(role string) bool {
+	o.mu.RLock()
+	defer o.mu.RUnlock()
+	excluded, asked := false, false
+	for _, ps := range o.peers {
+		if ps.Identity == nil {
+			continue
+		}
+		if ps.Identity.Role == role {
+			if ps.Reachable {
+				return false
+			}
+			excluded = excluded || ps.ExcludedFromQuorum
+			continue
+		}
+		if ps.Reachable && ps.Identity.Sees != nil {
+			if slices.Contains(ps.Identity.Sees, role) {
+				return false
+			}
+			asked = true
+		}
+	}
+	for parent, fs := range o.fallbackStatus[role] {
+		if parent != mgmtParentKey && fs.Reachable {
+			return false
+		}
+	}
+	return excluded && asked
 }
 
 // restartGrace is how long a peer that has just (re)started is not judged by its missing quorum claim: it needs a
@@ -1253,7 +1379,7 @@ func isCoreRole(role string) bool {
 // HandleClusterAPI serves GET /api/v1/cluster.
 func (o *Observer) HandleClusterAPI(w http.ResponseWriter, r *http.Request) {
 	o.mu.RLock()
-	self := o.self
+	self := o.selfLocked()
 	o.mu.RUnlock()
 
 	view := ClusterView{
@@ -1282,7 +1408,7 @@ func (o *Observer) HandlePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	o.mu.RLock()
-	self := o.self
+	self := o.selfLocked()
 	psk := o.psk
 	o.mu.RUnlock()
 	if len(psk) > 0 {
