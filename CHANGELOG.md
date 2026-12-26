@@ -1,6 +1,6 @@
 # dnshived Changelog
 
-## 0.9.8.13 — in development
+## 0.9.8.13 — released
 
 ### A core cut off from the others
 \+ A commit says which cores were not reached and may keep the old settings\
