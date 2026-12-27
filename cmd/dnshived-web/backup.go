@@ -798,6 +798,10 @@ func handleBackupRestorePost(ref *configRef) http.HandlerFunc {
 		payload := clusterPushPayloadChange(current, restored.Cluster)
 		payload.Scopes = restored.Cluster.Scopes
 		keepOwnTrust(&payload, current)
+		if err := stageOnlyShelfChanges(nodesIncludingSelf(cfg), &payload); err != nil {
+			renderTemplate(w, restoreTmpl, restorePageData{DecryptError: "could not compare the backup with the shelf: " + err.Error(), Node: nodeName, Name: name}, "restore")
+			return
+		}
 
 		var notices []pageNotice
 		if r.PostFormValue("restore_leases") != "" && restored.DHCPLeases != nil {

@@ -55,6 +55,36 @@ func fetchShelfRows(nodes []NodeConfig) (shelfRows, error) {
 
 const maxShelfAnswer = 16 << 20
 
+// stageOnlyShelfChanges drops from a restore the entries that are on the shelf as they are: the configuration no
+// longer lists a shelf kept as device rows, so every entry of a backup would count as added. It compares with the
+// rows alone, so entries an earlier restore staged stay staged.
+func stageOnlyShelfChanges(nodes []NodeConfig, p *configPushPayload) error {
+	if p.ReservationShelf == nil {
+		return nil
+	}
+	rows, err := fetchShelfRows(nodes)
+	if err != nil || !rows.Moved {
+		return err
+	}
+	same := func(r config.Reservation) string {
+		r.MAC = strings.ToLower(r.MAC)
+		b, _ := json.Marshal(r)
+		return string(b)
+	}
+	have := make(map[string]bool, len(rows.Entries))
+	for _, r := range rows.Entries {
+		have[same(r)] = true
+	}
+	changed := []config.Reservation{}
+	for _, r := range *p.ReservationShelf {
+		if !have[same(r)] {
+			changed = append(changed, r)
+		}
+	}
+	p.ReservationShelf = &changed
+	return nil
+}
+
 // shelfView is c with the whole shelf in its list, wherever the cluster keeps it. It is for reading and computing: a
 // change that is staged must carry c's own list, see moved.
 func shelfView(nodes []NodeConfig, c config.Cluster) (view config.Cluster, moved bool, err error) {

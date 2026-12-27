@@ -120,3 +120,31 @@ func TestShelfStage_AMoveOnlyMarksTheDevice(t *testing.T) {
 		t.Errorf("staged reservations %v", got)
 	}
 }
+
+func TestStageOnlyShelfChanges(t *testing.T) {
+	same := config.Reservation{MAC: "00:00:5e:00:53:01", IP: "192.0.2.11", Hostname: "a"}
+	edited := config.Reservation{MAC: "00:00:5e:00:53:02", IP: "192.0.2.12", Hostname: "b"}
+	gone := config.Reservation{MAC: "00:00:5e:00:53:03", IP: "192.0.2.13", Hostname: "c"}
+	old := edited
+	old.Hostname = "b-before"
+	upper := same
+	upper.MAC = strings.ToUpper(upper.MAC)
+	for name, tc := range map[string]struct {
+		rows *shelfRows
+		want int
+	}{
+		"rows: only missing and differing": {&shelfRows{Moved: true, Entries: []config.Reservation{same, edited}}, 2},
+		"shelf still in the configuration": {&shelfRows{}, 3},
+		"older core":                       {nil, 3},
+	} {
+		var wrote []string
+		list := []config.Reservation{upper, old, gone}
+		p := configPushPayload{ReservationShelf: &list}
+		if err := stageOnlyShelfChanges(shelfCore(t, tc.rows, http.StatusOK, nil, &wrote), &p); err != nil {
+			t.Fatal(name, err)
+		}
+		if len(*p.ReservationShelf) != tc.want {
+			t.Errorf("%s: staged %v, want %d", name, *p.ReservationShelf, tc.want)
+		}
+	}
+}

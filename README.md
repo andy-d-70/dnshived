@@ -14,10 +14,6 @@ silence over contradictory authority.*
 **Try it:** the project page with an interactive simulator is online at
 [dnshived.dunkl.net](https://dnshived.dunkl.net/).
 
-[![How dnshived works: three cores, permission to serve, the client networks, the optional probe host and what happens when a core fails](artwork/big-picture.svg)](artwork/big-picture.svg?raw=true)
-
-*Click the picture for the full size.*
-
 ## Why
 
 Two DHCP servers. A network partition. Both hand out the same addresses.
@@ -30,6 +26,10 @@ dual-active window can corrupt an entire network.
 dnshived is built so that this failure mode cannot happen: a node serves DHCP for a scope only while it holds quorum, ownership, a valid lease, an unfenced epoch and an exclusive witness token, and every handover closes the old node's DHCP gate before the new one opens. The guarantee rests on those tokens expiring on time. Each core measures how far its clock runs behind the others and closes its gate that much earlier. A clock that is not synchronised is reported and does not stop serving, so run a time service on every node.
 
 ## How it works
+
+[![How dnshived works: three cores, permission to serve, the client networks, the optional probe host and what happens when a core fails](artwork/big-picture.svg)](artwork/big-picture.svg?raw=true)
+
+*Click the picture for the full size.*
 
 Three fully symmetric nodes (core-1/core-2/core-3) — any single one can
 serve 100% of scopes. DHCP is answered by a relay with a DHCP server of its own, DNS by an

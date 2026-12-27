@@ -87,6 +87,7 @@
 - Moving an entry from the shelf into scopes removes it from the shelf only when the change is committed.
 - A second write to the same entry never replaces the first unnoticed, and what a change or delete removes is kept in the database.
 - Backups and exports carry the shelf as before.
+- Fixed: restoring a backup listed every shelf entry as added, also when nothing had changed. It now stages only entries that are missing or differ.
 - Fixed: retrying or dismissing the database import from a core other than the one doing it was refused.
 - Release binaries no longer contain the build machine's source paths.
 
