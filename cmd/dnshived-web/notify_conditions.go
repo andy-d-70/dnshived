@@ -98,7 +98,7 @@ func clearedMessage(key, cluster, link string, now time.Time, loc *time.Location
 	case parts[0] == "STORE:PROBLEM":
 		where = "server " + parts[1]
 	case parts[0] == "PROBEHOST:UNREACHABLE":
-		where = "test station " + parts[1]
+		where = "probe host " + parts[1]
 	case parts[0] == "DHCP:ROGUE" && len(parts) > 2:
 		where = "network " + parts[1] + ", device " + parts[2]
 	default:

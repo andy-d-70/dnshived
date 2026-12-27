@@ -71,6 +71,15 @@ func TestSampleMessage_EveryClassHasItsSubject(t *testing.T) {
 			t.Errorf("%q: %v %q", kind, ok, m.Subject())
 		}
 	}
+	for _, kind := range []string{"", "notify", "warning", "error", "summary"} {
+		m, _ := sampleMessage(kind, "lab", "", "x", at, time.UTC)
+		if !strings.HasPrefix(m.Title, "Test") || strings.Contains(m.Subject(), "backup") {
+			t.Errorf("%q: subject %q does not say it is a test", kind, m.Subject())
+		}
+		if kind != "summary" && !strings.Contains(strings.ToLower(m.Details[0].Rows[0].Value), "test") {
+			t.Errorf("%q: first line %q does not say it is a test", kind, m.Details[0].Rows[0].Value)
+		}
+	}
 	if _, ok := sampleMessage("bogus", "lab", "", "x", at, time.UTC); ok {
 		t.Error("unknown kind accepted")
 	}

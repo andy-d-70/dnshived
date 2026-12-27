@@ -548,8 +548,8 @@ func (d notifyDeps) sendSummary(s notify.Settings, rows []statusRow, st notifySt
 	return total
 }
 
-// sampleMessage is what the test button sends for each class, with invented
-// numbers and a note saying so.
+// sampleMessage is what the test button sends for each class. Its title and
+// first line say that it is a test.
 func sampleMessage(kind, cluster, link, by string, now time.Time, loc *time.Location) (notify.Message, bool) {
 	note := "Test message sent from the Notify page by " + by + ". Nothing is wrong."
 	ev := func(level, prefix, msg string) []notify.Event {
@@ -558,7 +558,10 @@ func sampleMessage(kind, cluster, link, by string, now time.Time, loc *time.Loca
 	var m notify.Message
 	switch kind {
 	case "", "notify":
-		m = notify.Alert(notify.Info, cluster, ev("INFO", "AGENT:BACKUP", "automated backup written: backup-20261121-050040.enc, 48.2 KB, on 3 of 3 cores, checked"), loc, link)
+		m = notify.Say(notify.ClassNotify, notify.LevelOK, cluster, link, "Test message", now, notify.Report{
+			What: "This is a test message, nothing is wrong", Where: "cluster " + cluster,
+			Time: notify.Stamp(now, loc), Effect: "None.",
+		})
 	case "warning":
 		m = notify.Alert(notify.Warning, cluster, ev("WARNING", "AGENT:DRIFT", "gate_vrrp_coherence DHCP gate is open but VRRP state is BACKUP, not MASTER"), loc, link)
 	case "error":
@@ -573,12 +576,17 @@ func sampleMessage(kind, cluster, link, by string, now time.Time, loc *time.Loca
 			Version: "0.9.8.10", Latest: "0.9.9", LatestURL: updateURLPrefix + "latest", UpdateState: "new",
 		}, loc)
 		m.Facts = append(m.Facts, notify.Fact{Label: "Note", Value: note})
+		m.Title, m.Headline = "Test: "+m.Title, "Test: "+m.Headline
 		return m, true
 	default:
 		return m, false
 	}
-	// A test looks exactly like the real one; only the last line says that it is one.
+	// Otherwise a test looks like the real one.
 	rows := m.Details[0].Rows
+	if kind == "warning" || kind == "error" {
+		m.Title, m.Headline = "Test: "+m.Title, "Test: "+m.Headline
+		rows[0].Value = "Test, not real: " + rows[0].Value
+	}
 	rows[len(rows)-1].Value = "Nothing, this is a test sent by " + by + "."
 	return m, true
 }

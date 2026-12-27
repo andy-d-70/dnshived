@@ -39,7 +39,9 @@
 \+ Self-check of the replicated databases across all cores, shown on the dashboard\
 \+ Dashboard warnings are written to the log when they appear and clear\
 \+ Store elections and how each core is judged alive are logged\
+- Send test says in its title and first line that it is a test\
 ~ Warning and error mails use plain words and always the same five lines\
+~ Mails say probe host instead of test station\
 \~ Vendor list updated from the current IEEE data
 
 ### Failover

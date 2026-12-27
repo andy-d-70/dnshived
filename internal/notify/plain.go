@@ -50,7 +50,7 @@ var plainByPrefix = map[string]plainText{
 	"DHCP:ROGUE":            {"An unknown device hands out addresses", "Devices may get wrong addresses and lose access.", "Find that device and switch it off."},
 	"DHCP:UNANSWERED":       {"Devices asking for an address get no answer", "New devices there cannot connect.", "Check the servers and that network."},
 	"STORE:PROBLEM":         {"A server has a problem with its copy of the data", "Service continues on the other servers.", "Open dnshived and check the Database line."},
-	"PROBEHOST:UNREACHABLE": {"A test station does not answer", "Its checks are not running.", "Check that the test station is on and connected."},
+	"PROBEHOST:UNREACHABLE": {"A probe host does not answer", "Its checks are not running.", "Check that the probe host is on and connected."},
 }
 
 // plainByMessage overrides the text of a kind when the event says something else than its usual case.
@@ -133,12 +133,12 @@ func where(events []Event) string {
 		head, _, named := strings.Cut(e.Message, ": ")
 		switch {
 		case named && e.Prefix == "PROBEHOST:UNREACHABLE":
-			return "test station " + head
+			return "probe host " + head
 		case named && e.Prefix == "STORE:PROBLEM":
 			server, _, _ := strings.Cut(head, ",")
 			servers = append(servers, server)
 			continue
-		// A test station's events start with the network they tested.
+		// A probe host's events start with the network they tested.
 		case named && strings.HasPrefix(e.Prefix, "PROBE:") && !strings.Contains(head, " "):
 			networks = append(networks, head)
 		}
