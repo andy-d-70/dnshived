@@ -254,7 +254,9 @@ node directly. See `docs/SECURITY.md`.
 ## Probe hosts
 
 **A probe host is optional.** The cluster serves DHCP and DNS completely
-without one, and no serving decision depends on it. A host running
+without one, and no serving decision depends on it. It is worth adding
+because the cores can only report what they believe they are doing, while a
+probe host sees the networks as a client does. A host running
 `dnshived-probe` adds checks of every scope's real DHCP and DNS from outside
 the cluster, the list of VLANs heard on its trunk, a scope created from a
 VLAN's DHCP offer, and the client search. Probe hosts are API clients, not

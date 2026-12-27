@@ -38,6 +38,7 @@
 \+ A health warning when two cores hold the same service address\
 \+ Self-check of the replicated databases across all cores, shown on the dashboard\
 \+ Dashboard warnings are written to the log when they appear and clear\
++ A picture of how it works in the README, and why a probe host is worth adding\
 \+ Store elections and how each core is judged alive are logged\
 - Send test says in its title and first line that it is a test\
 ~ Warning and error mails use plain words and always the same five lines\

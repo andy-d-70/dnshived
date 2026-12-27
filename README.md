@@ -14,6 +14,10 @@ silence over contradictory authority.*
 **Try it:** the project page with an interactive simulator is online at
 [dnshived.dunkl.net](https://dnshived.dunkl.net/).
 
+[![How dnshived works: three cores, permission to serve, the client networks, the optional probe host and what happens when a core fails](artwork/big-picture.svg)](artwork/big-picture.svg?raw=true)
+
+*Click the picture for the full size.*
+
 ## Why
 
 Two DHCP servers. A network partition. Both hand out the same addresses.
@@ -92,10 +96,13 @@ dnshived-dhcp-probe  CLI DHCP dual-active detector
 A cluster serves DHCP and DNS completely without a probe host. No serving decision depends on one, and it is not a
 cluster member: it only looks from outside and reports.
 
-Adding one (any small Linux host with a trunk port) gives you:
+It is still worth adding. The cores can only tell you what they believe they are doing; a probe host (any small Linux
+host with a trunk port) sees your networks the way your devices do:
 
-- **Checks from outside:** real DHCP and DNS requests on every scope's VLAN, with history, so you see what a client sees.
-- **VLANs seen:** which VLANs carry traffic on the trunk, and which DHCP servers answer there, without sending anything.
+- **Checks from outside:** real DHCP and DNS requests on every scope's VLAN, with history. A wrong switch port or a
+  missing VLAN shows up even when every core looks healthy.
+- **VLANs seen:** which VLANs carry traffic on the trunk, and which DHCP servers answer there, including ones nobody
+  told you about. It only listens.
 - **Scope from a VLAN:** ask a VLAN's DHCP server what it hands out and create a scope from the answer.
 - **Find clients:** on your command only, list the devices on a VLAN and take them over as leases or reservations.
 
